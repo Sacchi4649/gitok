@@ -89,6 +89,8 @@ cargo test -p gitok-core --test agents -- --ignored --nocapture
 | `crates/gitok-app/tests/flows.rs` | Alur kerja di aplikasi sungguhan; skenarionya di `src/app/flows.rs` |
 | `crates/gitok-app/src/platform` | Yang berbeda di setiap OS: jendela, pintasan, folder pengaturan, keluar, dan Trash |
 | `crates/gitok-app/src/components.rs` | Bagian tampilan yang tidak mengenal keadaan aplikasi |
+| `crates/gitok-app/src/theme.rs` | Ukuran teks, jarak, dan arti setiap warna. Tesnya memeriksa kontras di kedua tema |
+| `crates/gitok-app/src/motion.rs` | Durasi gerak, dan latar untuk yang ditunjuk, ditekan, atau dipilih |
 | `scripts` | Pembuatan paket rilis |
 
 Alasan di balik susunan ini ada di [keputusan arsitektur](keputusan.md). Siapa

@@ -17,7 +17,10 @@ use super::{
     operations::typed,
     queue::{Action, Kind},
 };
-use crate::components::{self, blank, button, hint, primary_button};
+use crate::{
+    components::{self, blank, button, hint, primary_button},
+    theme,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
@@ -129,7 +132,7 @@ fn render_row(
             .flex_none()
             .max_w(px(150.))
             .truncate()
-            .text_size(px(11.))
+            .text_size(theme::SMALL)
             .text_color(dim)
             .child(text)
     };
@@ -155,7 +158,7 @@ fn render_row(
         hint(switch, blocked.unwrap_or(tip))
     };
     let (icon, color) = match branch.is_current {
-        true => (IconName::Check, theme.primary),
+        true => (IconName::Check, theme.info),
         false => (IconName::GitBranch, dim),
     };
     components::row(ix, cx)

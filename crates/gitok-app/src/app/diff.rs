@@ -24,6 +24,7 @@ use super::{Gitok, queue::Action};
 use crate::{
     components::{self, ROW, blank, icon_button, link},
     platform::shortcuts,
+    theme,
 };
 
 /// Asal perubahan yang diff-nya dibuka.
@@ -362,15 +363,19 @@ impl Gitok {
                         h_flex()
                             .flex_none()
                             .gap_1()
-                            .text_size(px(11.))
+                            .text_size(theme::SMALL)
                             .when(additions > 0, |this| {
                                 this.child(
-                                    div().text_color(theme.green).child(format!("+{additions}")),
+                                    div()
+                                        .text_color(theme.success)
+                                        .child(format!("+{additions}")),
                                 )
                             })
                             .when(deletions > 0, |this| {
                                 this.child(
-                                    div().text_color(theme.red).child(format!("−{deletions}")),
+                                    div()
+                                        .text_color(theme.danger)
+                                        .child(format!("−{deletions}")),
                                 )
                             }),
                     )

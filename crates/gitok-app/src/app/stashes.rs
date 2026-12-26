@@ -19,9 +19,7 @@ use super::{
     queue::{Action, Kind},
     rules,
 };
-use crate::components::{
-    self, Pressable as _, blank, button, counted, hint, icon_button, primary_button,
-};
+use crate::components::{self, blank, button, counted_button, hint, icon_button};
 
 pub(super) fn title(stash: &Stash) -> String {
     match &stash.message {
@@ -83,12 +81,11 @@ impl Gitok {
         };
         let refusal = self.refusal_of(&repo.path, &self.new_stash(cx));
         let enabled = refusal.is_none();
-        let create = counted(
-            primary_button("create", "Stash changes", enabled, cx).when(enabled, |this| {
+        let count = rules::stashable(status);
+        let create = counted_button("create", "Stash changes", count, enabled, cx)
+            .when(enabled, |this| {
                 this.on_click(cx.listener(|this, _, window, cx| this.create_stash(window, cx)))
-            }),
-            rules::stashable(status),
-        );
+            });
         let blocked = self.refusal(&repo.path, Kind::Stash);
         let owner = cx.entity().downgrade();
         let list = if all.is_empty() {
@@ -189,8 +186,7 @@ fn render_row(
     let (day, time) = (&stash.commit.day, &stash.commit.time);
     let facts = format!("{}  ·  {day} {time}", origin(stash));
     let (opener, target) = (owner.clone(), stash.clone());
-    components::row(ix, cx)
-        .pressable_row(format!("{}, {facts}", title(stash)), cx)
+    components::open_row(ix, false, format!("{}, {facts}", title(stash)), cx)
         .child(components::row_icon(IconName::Archive, dim))
         .child(
             components::row_name(title(stash)).when(stash.message.is_none(), |this| {

@@ -7,9 +7,7 @@ use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _,
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _, h_flex, scroll::Scrollbar, spinner::Spinner, v_flex,
-    },
+    component::{ActiveTheme as _, Icon, Sizable as _, h_flex, spinner::Spinner, v_flex},
     div,
     prelude::FluentBuilder as _,
     px, rgb, uniform_list,
@@ -18,8 +16,10 @@ use gpui_kit::{
 use super::{Gitok, updates};
 use crate::{
     channel,
-    components::{Pressable as _, ROW, button, hint, icon_button},
+    components::{Pressable as _, ROW, button, hint, icon_button, outlined, ringed, scrollbar},
+    motion::Glow,
     platform::{shortcuts, window},
+    theme,
 };
 
 impl Gitok {
@@ -40,8 +40,12 @@ impl Gitok {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    // Sampai ke tepi panel, supaya scrollbar punya jalurnya
+                    // sendiri di kanan baris.
+                    .mr(px(-8.))
+                    .pr(theme::GUTTER)
                     .child(self.render_repositories(cx))
-                    .child(Scrollbar::vertical(&self.repositories_scroll)),
+                    .child(scrollbar(&self.repositories_scroll)),
             )
             .children(self.render_push_all(cx))
             .children(marker)
@@ -52,9 +56,7 @@ impl Gitok {
     /// proyeknya punya submodule.
     fn render_push_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Di mode terang, warna tombol sama dengan warna sidebar.
-        let outlined = |id, label: String, enabled| {
-            button(id, label, enabled, cx).border_color(cx.theme().border)
-        };
+        let outlined = |id, label: String, enabled| outlined(button(id, label, enabled, cx), cx);
         let content = if let Some((repo, left)) = self.operations.pushing_all() {
             let is_stopping = self.operations.is_stopping();
             let label = if is_stopping {
@@ -66,7 +68,7 @@ impl Gitok {
             h_flex()
                 .gap(px(6.))
                 .child(hint(
-                    progress.truncate(),
+                    progress,
                     match left {
                         1 => "This is the last one".to_owned(),
                         _ => format!("{} more after this one", left - 1),
@@ -99,8 +101,6 @@ impl Gitok {
                 ),
             };
             let button = outlined("push-all", label, blocked.is_none())
-                .truncate()
-                .text_center()
                 .when(blocked.is_none(), |this| {
                     this.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
                 });
@@ -164,7 +164,7 @@ impl Gitok {
             .flex_none()
             .px_2()
             .gap_1()
-            .text_size(px(11.))
+            .text_size(theme::SMALL)
             .text_color(cx.theme().muted_foreground)
             .when_some(path, |this, path| {
                 this.child(hint(
@@ -241,7 +241,7 @@ fn brand(cx: &App) -> impl IntoElement {
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(theme::TINY)
                         .line_height(px(13.))
                         .text_color(theme.muted_foreground)
                         .truncate()
@@ -263,7 +263,7 @@ fn repo_item(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
     let name = repo.name();
-    let (highlight, dim) = (theme.muted, theme.muted_foreground);
+    let dim = theme.muted_foreground;
     let (state, description): (AnyElement, String) = match &repo.state {
         _ if let Some(progress) = progress => (
             Spinner::new().xsmall().into_any_element(),
@@ -299,34 +299,34 @@ fn repo_item(
             "could not be read".into(),
         ),
     };
-    let item = h_flex()
-        .id(ix)
+    let glow =
+        Glow::new(theme.muted, theme.secondary_active).selected(active.then_some(theme.border));
+    let item = ringed(h_flex().id(ix))
         .h(px(ROW))
-        .pr_2()
-        .pl(px(8. + 12. * repo.depth as f32))
+        // Bersama tempat cincin fokus, 8 px di kedua sisi.
+        .pr(px(6.))
+        .pl(px(6. + 12. * repo.depth as f32))
         .gap_2()
         .rounded_md()
         .text_size(px(12.5))
         .text_color(if active { theme.foreground } else { dim })
-        .cursor_pointer()
-        .hover(move |style| style.bg(highlight))
-        .when(active, |this| {
-            this.bg(highlight).font_weight(FontWeight::MEDIUM)
-        })
+        .when(active, |this| this.font_weight(FontWeight::MEDIUM))
         .pressable(format!("{name}, {description}"), cx)
+        .aria_selected(active)
+        .child(glow)
         .child(
             Icon::new(match repo.kind {
                 RepoKind::Root => IconName::FolderGit2,
                 RepoKind::Submodule { .. } => IconName::Package,
             })
             .size(px(14.))
-            .text_color(if active { theme.primary } else { dim }),
+            .text_color(if active { theme.info } else { dim }),
         )
         .child(div().flex_1().min_w_0().truncate().child(name))
         .child(
             div()
                 .flex_none()
-                .text_size(px(11.))
+                .text_size(theme::SMALL)
                 .font_weight(FontWeight::NORMAL)
                 .text_color(dim)
                 .child(state),

@@ -8,6 +8,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement,
     Styled, UniformListScrollHandle,
     assets::IconName,
+    black,
     component::{
         ActiveTheme as _, Icon, h_flex,
         input::{Input, InputState},
@@ -16,49 +17,64 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list, white,
+    px, transparent_black, uniform_list, white,
+};
+
+use crate::{
+    motion::Glow,
+    theme::{COMPACT, GUTTER, RING, SMALL, TINY},
 };
 
 /// Tinggi baris di sidebar dan daftar.
 pub(crate) const ROW: f32 = 26.;
+/// Tombol yang belum bisa ditekan. Latarnya juga tidak berubah saat ditunjuk.
+const DISABLED: f32 = 0.45;
 
-/// Bisa ditekan dengan mouse maupun keyboard. Garis fokus hanya muncul saat
-/// berpindah dengan Tab.
+/// Bisa ditekan dengan mouse maupun keyboard.
 pub(crate) trait Pressable: StatefulInteractiveElement {
-    fn pressable(self, label: impl Into<SharedString>, cx: &App) -> Self {
+    /// Cincin fokus hanya muncul saat berpindah dengan Tab. Tempatnya
+    /// disediakan [`ringed`], jadi ukuran elemennya tidak berubah.
+    fn pressable(self, label: impl Into<SharedString>, cx: &App) -> Self
+    where
+        Self: Styled,
+    {
         let ring = cx.theme().ring;
         self.role(Role::Button)
             .aria_label(label)
             .tab_index(0)
-            .focus_visible(move |style| style.border_1().border_color(ring))
-    }
-
-    /// Seperti [`Self::pressable`], untuk [`row`] yang bisa dibuka.
-    fn pressable_row(self, label: impl Into<SharedString>, cx: &App) -> Self
-    where
-        Self: Styled,
-    {
-        let press = cx.theme().border;
-        self.cursor_pointer()
-            .active(move |style| style.bg(press))
-            .pressable(label, cx)
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(ring))
     }
 }
 
 impl<E: StatefulInteractiveElement> Pressable for E {}
 
-/// Bentuk [`button`] dan [`choice`], tanpa warna.
-fn small_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
-    div()
-        .id(id)
+/// Sediakan tempat untuk cincin fokus di tepi dalam elemen; di luar ia bisa
+/// terpotong daftar. Tebalnya ikut dihitung sebagai jarak ke isinya.
+pub(crate) fn ringed(element: Stateful<Div>) -> Stateful<Div> {
+    element
+        .relative()
+        .border(RING)
+        .border_color(transparent_black())
+}
+
+/// Bentuk [`button`] dan [`choice`], tanpa warna. `glow` ada di belakang
+/// tulisannya.
+fn small_button(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    glow: Option<Glow>,
+) -> Stateful<Div> {
+    ringed(div().id(id))
         .flex_none()
-        .px_2()
-        .py(px(2.))
+        .px(px(7.))
+        .py(px(1.))
         .rounded_md()
-        .border_1()
-        .text_size(px(11.5))
+        .text_size(COMPACT)
+        .text_center()
         .whitespace_nowrap()
-        .child(label)
+        .children(glow)
+        .child(div().truncate().child(label))
 }
 
 /// Tombol biasa.
@@ -70,35 +86,43 @@ pub(crate) fn button(
 ) -> Stateful<Div> {
     let label = label.into();
     let theme = cx.theme();
-    let (fill, line) = (theme.secondary, theme.border);
-    let button = small_button(id, label.clone()).bg(fill).border_color(fill);
+    let glow = Glow::new(theme.border, theme.secondary_active);
+    let button = small_button(id, label.clone(), enabled.then_some(glow)).bg(theme.secondary);
     if enabled {
-        button
-            .cursor_pointer()
-            .hover(move |style| style.border_color(line).bg(line))
-            .active(|style| style.opacity(0.65))
-            .pressable(label, cx)
+        button.pressable(label, cx)
     } else {
-        button.opacity(0.45)
+        button.opacity(DISABLED)
     }
 }
 
-/// Satu dari beberapa pilihan yang berdampingan. Yang terpilih tetap berwarna
-/// saat ditunjuk.
+/// Garis tepi untuk [`button`] di atas latar yang sewarna dengannya.
+pub(crate) fn outlined(button: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    button.child(
+        div()
+            .absolute()
+            .inset(-RING)
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border),
+    )
+}
+
+/// Tempat untuk tulisan terpanjang yang akan muncul di sebuah tombol, supaya
+/// tombol di sebelahnya tidak bergeser saat tulisannya berubah.
+pub(crate) fn room_for(widest: impl IntoElement) -> Div {
+    div().h_0().overflow_hidden().invisible().child(widest)
+}
+
+/// Satu dari beberapa pilihan yang berdampingan.
 pub(crate) fn choice(label: &'static str, is_chosen: bool, cx: &App) -> Stateful<Div> {
-    if !is_chosen {
-        return button(label, label, true, cx).aria_selected(false);
-    }
     let theme = cx.theme();
-    let ring = theme.foreground;
-    small_button(label, label.into())
-        .bg(theme.primary)
-        .border_color(theme.primary)
-        .text_color(theme.primary_foreground)
-        .cursor_pointer()
+    let glow = Glow::new(theme.border, theme.secondary_active)
+        .selected(is_chosen.then_some(theme.primary));
+    small_button(label, label.into(), Some(glow))
+        .bg(theme.secondary)
+        .when(is_chosen, |this| this.text_color(theme.primary_foreground))
         .pressable(label, cx)
-        .focus_visible(move |style| style.border_color(ring))
-        .aria_selected(true)
+        .aria_selected(is_chosen)
 }
 
 /// Tombol untuk tindakan utama sebuah halaman.
@@ -109,31 +133,69 @@ pub(crate) fn primary_button(
     cx: &App,
 ) -> Stateful<Div> {
     let label = label.into();
+    primary(id, label.clone(), label, enabled, cx)
+}
+
+/// Seperti [`primary_button`], dengan jumlah yang akan kena, misalnya
+/// "Commit 3".
+pub(crate) fn counted_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    count: usize,
+    enabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let line = |count: usize| {
+        h_flex()
+            .justify_center()
+            .gap(px(6.))
+            .child(label)
+            .when(count > 0, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .min_w(px(16.))
+                        .px(px(4.))
+                        .rounded_full()
+                        .bg(white().opacity(0.24))
+                        .text_center()
+                        .text_size(TINY)
+                        .line_height(px(15.))
+                        .child(count.to_string()),
+                )
+            })
+    };
+    let content = div().child(line(count)).child(room_for(line(99)));
+    primary(id, label.into(), content, enabled, cx)
+}
+
+fn primary(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    content: impl IntoElement,
+    enabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
-    let button = div()
-        .id(id)
+    // Menggelap, supaya tulisan putihnya tetap terbaca.
+    let glow = Glow::new(black().opacity(0.12), black().opacity(0.25));
+    let button = ringed(div().id(id))
         .flex_none()
-        .px_3()
-        .py(px(3.))
+        .px(px(11.))
+        .py(px(2.))
         .rounded_md()
-        .border_1()
-        .border_color(theme.primary)
         .bg(theme.primary)
         .text_sm()
+        .text_center()
         .text_color(theme.primary_foreground)
         .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap();
+        .whitespace_nowrap()
+        .children(enabled.then_some(glow))
+        .child(content);
     if enabled {
-        let ring = theme.foreground;
-        button
-            .cursor_pointer()
-            .hover(|style| style.opacity(0.88))
-            .active(|style| style.opacity(0.75))
-            .pressable(label.clone(), cx)
-            .focus_visible(move |style| style.border_color(ring))
-            .child(label)
+        button.pressable(label, cx)
     } else {
-        button.opacity(0.4).child(label)
+        button.opacity(DISABLED)
     }
 }
 
@@ -152,7 +214,7 @@ pub(crate) fn list(
     div()
         .relative()
         .size_full()
-        .px(px(12.))
+        .px(GUTTER)
         .child(
             uniform_list(id, count, move |range, _, cx| {
                 range.map(|ix| row(ix, cx)).collect()
@@ -160,8 +222,17 @@ pub(crate) fn list(
             .size_full()
             .track_scroll(scroll),
         )
-        .child(Scrollbar::vertical(scroll))
+        .child(scrollbar(scroll))
         .into_any_element()
+}
+
+/// Scrollbar di tepi kanan elemen terdekat yang `relative`, di atas jaraknya.
+pub(crate) fn scrollbar(scroll: &UniformListScrollHandle) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        // Tanpa ini ia mengikuti tepi daftarnya, jadi menutupi baris.
+        .child(Scrollbar::vertical(scroll).viewport_from_layout())
 }
 
 /// Judul kelompok di dalam daftar.
@@ -173,7 +244,7 @@ pub(crate) fn group(title: impl Into<SharedString>, cx: &App) -> Div {
         .pl_3()
         .pr_2()
         .pb_1()
-        .text_size(px(11.))
+        .text_size(SMALL)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(div().flex_1().min_w_0().truncate().child(title.into()))
@@ -182,16 +253,32 @@ pub(crate) fn group(title: impl Into<SharedString>, cx: &App) -> Div {
 /// Kerangka baris daftar.
 pub(crate) fn row(ix: usize, cx: &App) -> Stateful<Div> {
     let hover = cx.theme().list_hover;
-    h_flex()
-        .id(ix)
+    row_with(ix, Glow::new(hover, hover))
+}
+
+/// Baris yang membuka sesuatu; `is_open` selama isinya sedang tampil.
+pub(crate) fn open_row(
+    ix: usize,
+    is_open: bool,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let glow = Glow::new(theme.list_hover, theme.border).selected(is_open.then_some(theme.muted));
+    row_with(ix, glow).pressable(label, cx)
+}
+
+fn row_with(ix: usize, glow: Glow) -> Stateful<Div> {
+    ringed(h_flex().id(ix))
         .w_full()
         .h(px(ROW))
-        .pl_3()
-        .pr_2()
+        // Bersama tempat cincin fokus, 12 px di kiri dan 8 px di kanan.
+        .pl(px(10.))
+        .pr(px(6.))
         .gap_3()
         .rounded_lg()
         .text_sm()
-        .hover(move |style| style.bg(hover))
+        .child(glow.radius(px(8.)))
 }
 
 pub(crate) fn row_icon(icon: IconName, color: Hsla) -> Icon {
@@ -213,7 +300,7 @@ pub(crate) fn row_facts(facts: impl Into<SharedString>, cx: &App) -> Div {
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_size(px(11.))
+        .text_size(SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(facts.into())
 }
@@ -249,28 +336,6 @@ pub(crate) fn row_hint(text: impl Into<SharedString>) -> Stateful<Div> {
     hint(div().id(text.clone()).absolute().inset_0(), text)
 }
 
-/// Tambahkan jumlah yang akan kena ke tombol utama, misalnya "Commit 3".
-pub(crate) fn counted(button: Stateful<Div>, count: usize) -> Stateful<Div> {
-    button
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .when(count > 0, |this| {
-            this.child(
-                div()
-                    .flex_none()
-                    .min_w(px(16.))
-                    .px(px(4.))
-                    .rounded_full()
-                    .bg(white().opacity(0.24))
-                    .text_center()
-                    .text_size(px(10.))
-                    .line_height(px(15.))
-                    .child(count.to_string()),
-            )
-        })
-}
-
 /// Tombol ikon di ujung baris. Redup sampai disorot, supaya daftar yang
 /// panjang tetap mudah dibaca.
 pub(crate) fn icon_button(
@@ -281,19 +346,15 @@ pub(crate) fn icon_button(
 ) -> Stateful<Div> {
     let label = label.into();
     let theme = cx.theme();
-    let (fill, bright) = (theme.border, theme.foreground);
-    let button = div()
-        .id(id)
+    let bright = theme.foreground;
+    let button = ringed(div().id(id))
         .flex_none()
-        .p(px(2.))
+        .p(px(1.))
         .rounded_md()
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
         .text_color(theme.muted_foreground)
-        .cursor_pointer()
-        .hover(move |style| style.bg(fill).text_color(bright))
-        .active(|style| style.opacity(0.65))
+        .hover(move |style| style.text_color(bright))
         .pressable(label.clone(), cx)
+        .child(Glow::new(theme.border, theme.secondary_active))
         .child(Icon::new(icon).size(px(14.)));
     hint(button, label)
 }
@@ -307,17 +368,18 @@ pub(crate) fn link(
     let label = label.into();
     let theme = cx.theme();
     let bright = theme.foreground;
-    div()
-        .id(id)
+    ringed(div().id(id))
         .flex_none()
-        .px_1()
+        .px(px(2.))
+        // Tinggi barisnya tetap setinggi tulisannya.
+        .my(-RING)
         .rounded_sm()
-        .text_size(px(11.))
+        .text_size(SMALL)
         .font_weight(FontWeight::NORMAL)
         .text_color(theme.muted_foreground)
         .whitespace_nowrap()
-        .cursor_pointer()
         .hover(move |style| style.text_color(bright))
+        .active(|style| style.opacity(0.65))
         .pressable(label.clone(), cx)
         .child(label)
 }

@@ -22,8 +22,9 @@ use super::{
     stashes,
 };
 use crate::{
-    components::{self, Pressable as _, ROW, blank, hint, icon_button, link, row_hint},
+    components::{self, ROW, blank, hint, icon_button, link, row_hint},
     platform::shortcuts,
+    theme,
 };
 
 /// Nama branch dan tag yang muat di satu baris; sisanya ada di tooltip.
@@ -210,7 +211,7 @@ impl Gitok {
                             .child(
                                 h_flex()
                                     .gap_1()
-                                    .text_size(px(11.))
+                                    .text_size(theme::SMALL)
                                     .text_color(dim)
                                     .child(div().min_w_0().truncate().child(facts.join("  ·  ")))
                                     .child("·")
@@ -222,7 +223,7 @@ impl Gitok {
                                     .pt_1()
                                     .max_h(px(110.))
                                     .overflow_y_scroll()
-                                    .text_size(px(12.))
+                                    .text_size(theme::MEDIUM)
                                     .child(body)
                             })),
                     )
@@ -247,10 +248,8 @@ impl Gitok {
         components::list("commit-files", count, &tab.commit_scroll, move |ix, cx| {
             let change = &changes[ix];
             let (owner, source, target) = (owner.clone(), source.clone(), change.clone());
-            let fill = cx.theme().muted;
-            change_line(ix, change, cx)
-                .when(active.as_ref() == Some(&change.path), |this| this.bg(fill))
-                .pressable_row(describe(change), cx)
+            let is_open = active.as_ref() == Some(&change.path);
+            change_line(ix, change, is_open, describe(change), cx)
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
                         this.toggle_file(source.clone(), target.clone(), cx);
@@ -284,13 +283,8 @@ fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) 
         }
     };
     let (owner, target) = (owner.clone(), commit.clone());
-    components::row(ix, cx)
-        // Scrollbar muncul di atas tepi kanan daftar.
-        .pr_5()
-        .pressable_row(
-            format!("{}, {}, {}", commit.subject, commit.author, commit.time),
-            cx,
-        )
+    let label = format!("{}, {}, {}", commit.subject, commit.author, commit.time);
+    components::open_row(ix, false, label, cx)
         .child(row_hint(summary(commit)))
         .child(
             div()
@@ -313,7 +307,7 @@ fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) 
                 .flex_none()
                 .w(px(96.))
                 .truncate()
-                .text_size(px(11.))
+                .text_size(theme::SMALL)
                 .text_color(dim)
                 .child(commit.author.clone()),
         )
@@ -322,7 +316,7 @@ fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) 
                 .flex_none()
                 .w(px(34.))
                 .text_right()
-                .text_size(px(11.))
+                .text_size(theme::SMALL)
                 .text_color(dim)
                 .child(commit.time.clone()),
         )
@@ -352,7 +346,7 @@ fn chips(commit: &Commit, limit: usize, cx: &App) -> Vec<Div> {
     let rest = (hidden > 0).then(|| {
         div()
             .flex_none()
-            .text_size(px(10.))
+            .text_size(theme::TINY)
             .text_color(cx.theme().muted_foreground)
             .child(format!("+{hidden}"))
     });
@@ -363,10 +357,10 @@ fn chips(commit: &Commit, limit: usize, cx: &App) -> Vec<Div> {
 fn chip(item: &Ref, cx: &App) -> Div {
     let theme = cx.theme();
     let (icon, color) = match item.kind {
-        RefKind::Head => (IconName::GitBranch, theme.primary),
+        RefKind::Head => (IconName::GitBranch, theme.info),
         RefKind::Branch => (IconName::GitBranch, theme.muted_foreground),
         RefKind::Remote => (IconName::Cloud, theme.muted_foreground),
-        RefKind::Tag => (IconName::Tag, theme.yellow),
+        RefKind::Tag => (IconName::Tag, theme.warning),
     };
     h_flex()
         .flex_none()
@@ -375,7 +369,7 @@ fn chip(item: &Ref, cx: &App) -> Div {
         .gap(px(3.))
         .rounded_sm()
         .bg(theme.secondary)
-        .text_size(px(10.))
+        .text_size(theme::TINY)
         .line_height(px(15.))
         .font_weight(FontWeight::NORMAL)
         .text_color(color)

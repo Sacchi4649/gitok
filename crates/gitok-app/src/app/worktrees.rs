@@ -10,7 +10,6 @@ use gpui_kit::{
     component::{ActiveTheme as _, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 
 use super::{
@@ -22,7 +21,10 @@ use super::{
     repositories::short_path,
     rules,
 };
-use crate::components::{self, blank, button, hint, icon_button, primary_button, row_hint};
+use crate::{
+    components::{self, blank, button, hint, icon_button, primary_button, row_hint},
+    theme,
+};
 
 impl Gitok {
     fn new_worktree(&self, cx: &App) -> Option<Action> {
@@ -135,7 +137,7 @@ impl Gitok {
                     .pt_1()
                     .pb_3()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(explanation),
             )
@@ -169,7 +171,7 @@ fn render_row(
         .file_name()
         .unwrap_or(worktree.path.as_os_str());
     let (icon, color) = match worktree.is_current {
-        true => (IconName::Check, theme.primary),
+        true => (IconName::Check, theme.info),
         false => (IconName::Folder, dim),
     };
     let head = match &worktree.branch {
@@ -185,7 +187,7 @@ fn render_row(
             this.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(theme::SMALL)
                     .text_color(if worktree.is_missing {
                         theme.warning
                     } else {

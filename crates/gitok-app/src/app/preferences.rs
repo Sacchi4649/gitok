@@ -7,13 +7,13 @@ use gpui_kit::{
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 
 use super::{Gitok, notice::Notice, page::heading};
 use crate::{
     components::{button, choice, hint},
     platform::shortcuts,
+    theme,
 };
 
 /// Halaman Settings yang sedang terbuka.
@@ -141,15 +141,20 @@ impl Gitok {
                             .child(div().font_weight(FontWeight::MEDIUM).child("Agent"))
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(theme::SMALL)
                                     .text_color(dim)
                                     .child("Writes the message for Auto Commit."),
                             ),
                     )
                     .child(h_flex().flex_none().gap_1().children(choices)),
             )
-            .child(div().text_size(px(12.)).text_color(dim).child(effect))
-            .children(absent.map(|text| div().text_size(px(12.)).text_color(warning).child(text)))
+            .child(div().text_size(theme::MEDIUM).text_color(dim).child(effect))
+            .children(absent.map(|text| {
+                div()
+                    .text_size(theme::MEDIUM)
+                    .text_color(warning)
+                    .child(text)
+            }))
             .into_any_element()
     }
 }

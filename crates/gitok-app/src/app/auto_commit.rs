@@ -14,14 +14,17 @@ use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, Window,
     component::{ActiveTheme as _, h_flex},
-    div, px,
+    div,
 };
 
 use super::{
     Gitok,
     queue::{Action, Outcome},
 };
-use crate::components::{button, hint, link};
+use crate::{
+    components::{button, hint, link},
+    theme,
+};
 
 const CHANGED: &str = "Nothing was committed, because this repository has changed since it was \
                        shown. Check the changes, then try again.";
@@ -140,7 +143,7 @@ impl Gitok {
         h_flex()
             .pt_1()
             .gap_2()
-            .text_size(px(11.))
+            .text_size(theme::SMALL)
             .text_color(cx.theme().muted_foreground)
             .child(div().min_w_0().truncate().child(text))
             .child(

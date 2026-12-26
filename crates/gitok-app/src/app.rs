@@ -189,6 +189,7 @@ impl Render for Gitok {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .font_features(theme::steady_digits())
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.choose_folder(window, cx)),
             )

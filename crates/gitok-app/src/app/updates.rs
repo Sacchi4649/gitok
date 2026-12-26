@@ -13,7 +13,9 @@ use gpui_kit::{
 use super::Gitok;
 use crate::{
     channel,
-    components::{Pressable as _, hint},
+    components::{Pressable as _, hint, ringed},
+    motion::Glow,
+    theme,
 };
 
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -74,27 +76,18 @@ fn repository() -> Option<String> {
 /// Penanda kecil di sidebar selama ada versi baru, seperti di Togok.
 pub(super) fn marker(version: Version, cx: &mut Context<Gitok>) -> impl IntoElement {
     let theme = cx.theme();
-    let hover = theme.muted;
+    let glow = Glow::new(theme.muted, theme.border);
     hint(
-        h_flex()
-            .id("update")
+        ringed(h_flex().id("update"))
             .flex_none()
             .h(px(24.))
-            .px_2()
+            .px(px(6.))
             .gap_2()
             .rounded_md()
-            .text_size(px(11.))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .active(|style| style.opacity(0.65))
+            .text_size(theme::SMALL)
             .pressable(format!("Update available: v{version}"), cx)
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(theme.primary),
-            )
+            .child(glow)
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(theme.info))
             .child(
                 div()
                     .flex_1()

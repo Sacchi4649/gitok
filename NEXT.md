@@ -121,7 +121,17 @@ Setiap skenario direproduksi dulu pada repo sementara, lalu diperbaiki bersama t
   ```
 
 - [x] `REF-P3.03` Jalankan pemeriksaan di atas pada runner native tiap OS. Gunakan repo sementara dengan submodule dan worktree untuk menguji perpindahan repo saat operasi berjalan, draft commit, partial staging, Sync, Push All, Trash, dan pemulihan setelah gagal. **Selesai 26 Desember 2026** — [21 skenario](crates/gitok-app/src/app/flows.rs) dijalankan di aplikasi sungguhan lewat [CI](https://github.com/srctool/gitok/actions/runs/51895423043), dengan Git yang bisa diperlambat. Semuanya lulus di macOS, Linux X11, dan Linux Wayland. Di Windows 20 lulus dan satu dilewati, karena commit yang sudah berjalan memang belum bisa dibatalkan di sana.
-- [ ] `REF-P3.04` Simpan hasil per target secara terpisah untuk kompilasi, tes, peluncuran GUI, dan integrasi OS. Tandai yang belum diuji secara eksplisit. Sebelum menutup REF-P3, pastikan build aplikasi, tes inti, dan alur buka repo → diff → stage → commit berhasil secara native di ketiga OS.
+- [x] `REF-P3.04` Simpan hasil per target secara terpisah untuk kompilasi, tes, peluncuran GUI, dan integrasi OS. Tandai yang belum diuji secara eksplisit. Sebelum menutup REF-P3, pastikan build aplikasi, tes inti, dan alur buka repo → diff → stage → commit berhasil secara native di ketiga OS. **Selesai 26 Desember 2026** — hasilnya di tabel berikut, dari [CI](https://github.com/srctool/gitok/actions/runs/51909520301). Yang belum diuji ditandai.
+
+  | Target | Kompilasi | Tes | Buka jendela | Alur buka repo → diff → stage → commit | Integrasi OS |
+  | --- | --- | --- | --- | --- | --- |
+  | macOS 15, Apple Silicon | Lulus | Lulus | Lulus | Lulus | Trash, menu, pintasan, dan Quit lulus. Font cadangan dilihat langsung |
+  | macOS, Intel | Lulus | **Belum** | **Belum** | **Belum** | **Belum** |
+  | Windows Server 2025, x64 | Lulus | Lulus | Lulus, perender perangkat lunak | Lulus | Recycle Bin lulus. Title bar, dialog folder, skala layar, dan drive jaringan **belum** |
+  | Ubuntu 24.04, x64, X11 | Lulus | Lulus | Lulus, perender perangkat lunak | Lulus | Trash lulus. Title bar, dialog folder, dan skala layar **belum** |
+  | Ubuntu 24.04, x64, Wayland | Lulus | Lulus | Lulus, perender perangkat lunak | Lulus | Sama seperti X11 |
+
+  Yang belum dilihat langsung di Windows dan Linux tetap terbuka di `REF-P2.01`.
 
 ## Tahap 2 — Pengembangan fitur
 
@@ -129,13 +139,13 @@ Utamakan aplikasi native yang responsif, pengelolaan banyak repo, dan penggunaan
 
 ### FEAT-01 — Settings dan Auto Commit
 
-**Prasyarat** — Seluruh checklist `REF-P0` hingga `REF-P3` selesai.
+**Prasyarat** — Seluruh checklist `REF-P0` hingga `REF-P3` selesai. Dimulai lebih awal atas persetujuan pemilik proyek, selagi `REF-P2.01` masih terbuka.
 
 Tambahkan tombol **Auto Commit** di samping **Commit** pada tab Changes. Satu klik menyiapkan perubahan, membuat pesan, lalu menjalankan commit lokal di repo terpilih. Tombol Commit manual tetap tersedia. Auto Commit tidak melakukan push.
 
 #### Pengaturan agent
 
-- [ ] `FEAT-01.01` Tambahkan **Settings → Agent** dan simpan pilihan antar-sesi. Untuk versi pertama, sediakan empat pilihan berikut.
+- [x] `FEAT-01.01` Tambahkan **Settings → Agent** dan simpan pilihan antar-sesi. Untuk versi pertama, sediakan empat pilihan berikut. **Selesai 26 Desember 2026** — halaman **Settings** dibuka dari tombol gerigi, menu, atau ⌘, / Ctrl+,. Bawaannya **No AI**. Pilihan yang gagal disimpan tidak berlaku, dan alasannya ditampilkan. Setiap pilihan digambar oleh [skenario alur](crates/gitok-app/src/app/flows.rs) di ketiga OS dan dilihat langsung di macOS.
 
   | Pilihan | Cara membuat pesan commit |
   | --- | --- |
@@ -144,8 +154,8 @@ Tambahkan tombol **Auto Commit** di samping **Commit** pada tab Changes. Satu kl
   | OpenCode | OpenCode membuat pesan dari konteks yang sama. |
   | Hermes | Hermes membuat pesan dari konteks yang sama. |
 
-- [ ] `FEAT-01.02` Tampilkan mode aktif dan cakupan perubahan sebelum tombol ditekan. Saat AI dipilih, jelaskan bahwa diff akan diteruskan ke agent tersebut.
-- [ ] `FEAT-01.03` Simpan pengaturan di lokasi konfigurasi pengguna sesuai OS, terpisah untuk kanal Dev dan production. Uji pemanggilan agent dari aplikasi desktop pada tiap OS, termasuk path dengan spasi dan agent yang belum terpasang. Mode lokal harus selalu tersedia.
+- [x] `FEAT-01.02` Tampilkan mode aktif dan cakupan perubahan sebelum tombol ditekan. Saat AI dipilih, jelaskan bahwa diff akan diteruskan ke agent tersebut. **Selesai 26 Desember 2026** — baris di bawah kotak pesan menyebut cakupan dan penulisnya, dan bila memakai agent, bahwa diff dikirim ke sana. Bila Auto Commit tidak bisa dipakai, baris yang sama menyebut alasannya. Dilihat langsung di macOS sampai lebar jendela terkecil, pada mode terang dan gelap.
+- [x] `FEAT-01.03` Simpan pengaturan di lokasi konfigurasi pengguna sesuai OS, terpisah untuk kanal Dev dan production. Uji pemanggilan agent dari aplikasi desktop pada tiap OS, termasuk path dengan spasi dan agent yang belum terpasang. Mode lokal harus selalu tersedia. **Selesai 26 Desember 2026** — letaknya diatur di [folders.rs](crates/gitok-app/src/platform/folders.rs), dan tesnya memeriksa kedua kanal di ketiga OS. Aplikasi sungguhan memanggil agent tiruan di setiap OS lewat [skenario alur](crates/gitok-app/src/app/flows.rs). Folder berspasi dan agent yang tidak ada diperiksa di [tests/agents.rs](crates/gitok-core/tests/agents.rs). Agent sungguhan baru dicoba di macOS.
 
 #### Cakupan perubahan
 
@@ -161,21 +171,21 @@ Aturan awal berikut menjaga pilihan staging pengguna, termasuk ketika hanya seba
 
 #### Pembuatan pesan dan eksekusi
 
-- [ ] `FEAT-01.04` Ambil daftar file, jenis perubahan, dan diff dari perubahan yang benar-benar akan di-commit. Gunakan konteks yang sama untuk menyusun pesan dan memverifikasi isi commit.
-- [ ] `FEAT-01.05` **Tanpa AI** — Buat pesan sederhana dan konsisten dari jenis perubahan serta nama file. Contoh untuk satu file adalah `Update src/history.rs`. Untuk banyak file, gunakan ringkasan seperti `Update 3 files, delete 1 file` dan rincian path di badan pesan. Hindari menebak tujuan perubahan.
-- [ ] `FEAT-01.06` **Dengan AI** — Minta agent terpilih merangkum perubahan sesuai konteks. Batasi input pada diff yang relevan, tangani file biner dan diff besar, dan minta keluaran berupa teks pesan saja. Gitok tetap menjalankan operasi Git. Agent tidak perlu mengedit file atau menjalankan perintah Git.
-- [ ] `FEAT-01.07` Jalankan proses di latar belakang melalui antrean Tahap 1. Cegah klik ganda, pertahankan draft manual, dan periksa kembali repo, branch, HEAD, serta isi staging sebelum commit. Jika target berubah, hentikan proses dan minta pengguna mencoba lagi.
-- [ ] `FEAT-01.08` Jika agent tidak tersedia, gagal, melewati batas waktu, atau memberi pesan kosong, hentikan commit. Tawarkan **Coba lagi** atau **Gunakan pesan tanpa AI**. Jangan beralih mode secara diam-diam.
-- [ ] `FEAT-01.09` **Pemulihan staging.** Jika Auto Commit batal, agent gagal, atau hook menolak commit, pertahankan staging awal dan semua edit lokal. Batalkan hanya staging buatan Gitok jika aman. Bila pengguna atau hook sudah mengubah index, pertahankan versi terbaru dan tampilkan perbedaannya.
-- [ ] `FEAT-01.10` Gunakan jalur commit yang ada agar hook dan signing Git tetap berlaku. Tampilkan hasil atau alasan kegagalan, pertahankan perubahan pengguna, dan perbarui tampilan Changes serta History.
+- [x] `FEAT-01.04` Ambil daftar file, jenis perubahan, dan diff dari perubahan yang benar-benar akan di-commit. Gunakan konteks yang sama untuk menyusun pesan dan memverifikasi isi commit. **Selesai 26 Desember 2026** — [proposal.rs](crates/gitok-core/src/proposal.rs) menghitung isi commit sekali. Pesan, diff untuk agent, dan pemeriksaan sebelum commit memakai hasil yang sama. Tes `details_describe_exactly_what_will_be_committed`.
+- [x] `FEAT-01.05` **Tanpa AI** — Buat pesan sederhana dan konsisten dari jenis perubahan serta nama file. Contoh untuk satu file adalah `Update src/history.rs`. Untuk banyak file, gunakan ringkasan seperti `Update 3 files, delete 1 file` dan rincian path di badan pesan. Hindari menebak tujuan perubahan. **Selesai 26 Desember 2026** — contohnya `Update src/history.rs` dan `Update 3 files, delete 1 file` dengan rincian di badan pesan. Diperiksa di [tests/proposals.rs](crates/gitok-core/tests/proposals.rs).
+- [x] `FEAT-01.06` **Dengan AI** — Minta agent terpilih merangkum perubahan sesuai konteks. Batasi input pada diff yang relevan, tangani file biner dan diff besar, dan minta keluaran berupa teks pesan saja. Gitok tetap menjalankan operasi Git. Agent tidak perlu mengedit file atau menjalankan perintah Git. **Selesai 26 Desember 2026** — agent berjalan di folder kosong dengan semua alat dimatikan, lihat [keputusan 8](docs/keputusan.md). Diff dibatasi 64 KB dan 8 KB per file, dan isi file biner tidak ikut. Claude dan Hermes sungguhan mengabaikan perintah yang diselipkan di dalam diff.
+- [x] `FEAT-01.07` Jalankan proses di latar belakang melalui antrean Tahap 1. Cegah klik ganda, pertahankan draft manual, dan periksa kembali repo, branch, HEAD, serta isi staging sebelum commit. Jika target berubah, hentikan proses dan minta pengguna mencoba lagi. **Selesai 26 Desember 2026** — pesan ditulis di jalur antrean tersendiri, jadi stage tetap bisa dipakai. [tests/proposals.rs](crates/gitok-core/tests/proposals.rs) mengubah repo dengan sepuluh cara selagi pesan ditulis, dan tidak satu pun menghasilkan commit. Klik ganda dan draft manual diperiksa [skenario alur](crates/gitok-app/src/app/flows.rs).
+- [x] `FEAT-01.08` Jika agent tidak tersedia, gagal, melewati batas waktu, atau memberi pesan kosong, hentikan commit. Tawarkan **Coba lagi** atau **Gunakan pesan tanpa AI**. Jangan beralih mode secara diam-diam. **Selesai 26 Desember 2026** — keempat keadaan itu diperiksa di [tests/agents.rs](crates/gitok-core/tests/agents.rs). Tombol **Try again** dan **Use a message without AI** muncul bersama alasannya, dan [skenario alur](crates/gitok-app/src/app/flows.rs) memastikan tidak ada commit sebelum pengguna memilih.
+- [x] `FEAT-01.09` **Pemulihan staging.** Jika Auto Commit batal, agent gagal, atau hook menolak commit, pertahankan staging awal dan semua edit lokal. Batalkan hanya staging buatan Gitok jika aman. Bila pengguna atau hook sudah mengubah index, pertahankan versi terbaru dan tampilkan perbedaannya. **Selesai 26 Desember 2026** — area stage tidak disentuh sampai commit-nya berhasil, jadi tidak ada yang perlu dikembalikan. Bila hook yang menolak sudah mengubah area stage, versi terbarunya dibiarkan dan file yang berbeda disebutkan. Tes `a_rejected_commit_leaves_everything_as_it_was` dan `a_rejecting_hook_that_staged_something_is_reported`.
+- [x] `FEAT-01.10` Gunakan jalur commit yang ada agar hook dan signing Git tetap berlaku. Tampilkan hasil atau alasan kegagalan, pertahankan perubahan pengguna, dan perbarui tampilan Changes serta History. **Selesai 26 Desember 2026** — memakai fungsi yang sama dengan Commit manual, yang hook dan signing-nya sudah diperiksa di [tests/launch.rs](crates/gitok-core/tests/launch.rs). Hook yang menolak, mengubah isi, atau menambah pesan diperiksa lagi untuk Auto Commit. Hasilnya tampil sebagai **Committed** beserta judulnya.
 
 #### Kriteria selesai
 
-- [ ] `FEAT-01.11` Uji mode tanpa AI secara offline untuk satu file, banyak file, penghapusan, rename yang sudah di-stage, dan campuran tracked serta untracked. Pastikan tidak ada agent yang dipanggil.
-- [ ] `FEAT-01.12` Uji setiap pilihan agent dengan respons simulasi, termasuk respons kosong, gagal, dan timeout. Verifikasi integrasi nyata untuk Claude, OpenCode, dan Hermes sebelum rilis.
-- [ ] `FEAT-01.13` Uji partial staging, perubahan branch atau staging selama generasi, konflik, penolakan hook, klik ganda, dan perpindahan repo. Periksa isi commit serta perubahan yang tertinggal menggunakan Git.
-- [ ] `FEAT-01.14` Bandingkan isi staging dan working tree sebelum dan sesudah kegagalan dengan staging awal kosong, sebagian, serta perubahan dari terminal saat agent berjalan. Pastikan tidak ada edit pengguna yang tertimpa atau commit ganda saat dicoba ulang.
-- [ ] `FEAT-01.15` Pastikan pilihan agent tersimpan setelah aplikasi dibuka ulang, Commit manual tetap berfungsi, dan Auto Commit tidak menjalankan push.
+- [x] `FEAT-01.11` Uji mode tanpa AI secara offline untuk satu file, banyak file, penghapusan, rename yang sudah di-stage, dan campuran tracked serta untracked. Pastikan tidak ada agent yang dipanggil. **Selesai 26 Desember 2026** — semuanya ada di [tests/proposals.rs](crates/gitok-core/tests/proposals.rs), hanya memakai repo lokal. Di aplikasi, [skenario alur](crates/gitok-app/src/app/flows.rs) memasang agent tiruan dan memastikan ia tidak pernah dipanggil.
+- [ ] `FEAT-01.12` Uji setiap pilihan agent dengan respons simulasi, termasuk respons kosong, gagal, dan timeout. Verifikasi integrasi nyata untuk Claude, OpenCode, dan Hermes sebelum rilis. **Belum selesai** — respons simulasi untuk ketiga agent lulus di ketiga OS, termasuk kosong, gagal, dan melewati batas waktu. Claude dan Hermes sungguhan menulis pesan yang benar di macOS, masing-masing dalam 6 dan 14 detik. OpenCode belum terbukti: di komputer uji, model yang dipilihnya meminta API key yang belum diisi. Ulangi dengan [perintah ini](docs/pengembangan.md#agent-sungguhan) setelah OpenCode bisa dipakai di terminal.
+- [x] `FEAT-01.13` Uji partial staging, perubahan branch atau staging selama generasi, konflik, penolakan hook, klik ganda, dan perpindahan repo. Periksa isi commit serta perubahan yang tertinggal menggunakan Git. **Selesai 26 Desember 2026** — [tests/proposals.rs](crates/gitok-core/tests/proposals.rs) membandingkan isi commit dan perubahan yang tertinggal lewat Git. Klik ganda, perpindahan repo, dan stage selagi agent menulis dijalankan di aplikasi sungguhan lewat [skenario alur](crates/gitok-app/src/app/flows.rs).
+- [x] `FEAT-01.14` Bandingkan isi staging dan working tree sebelum dan sesudah kegagalan dengan staging awal kosong, sebagian, serta perubahan dari terminal saat agent berjalan. Pastikan tidak ada edit pengguna yang tertimpa atau commit ganda saat dicoba ulang. **Selesai 26 Desember 2026** — area stage, folder kerja, dan riwayat dibandingkan sebelum dan sesudah setiap kegagalan di [tests/proposals.rs](crates/gitok-core/tests/proposals.rs), dengan area stage kosong maupun sebagian. Mencoba lagi menghasilkan tepat satu commit.
+- [x] `FEAT-01.15` Pastikan pilihan agent tersimpan setelah aplikasi dibuka ulang, Commit manual tetap berfungsi, dan Auto Commit tidak menjalankan push. **Selesai 26 Desember 2026** — pilihan agent bertahan setelah aplikasi dibuka ulang di macOS, dan pembacaannya dari file diperiksa di ketiga OS. [skenario alur](crates/gitok-app/src/app/flows.rs) memastikan Commit manual tetap berfungsi dan remote tidak berubah.
 
 ### FEAT-02 — Auto Refresh dan Auto Fetch
 
@@ -186,6 +196,7 @@ Aturan awal berikut menjaga pilihan staging pengguna, termasuk ketika hanya seba
 
 - [ ] `FEAT-03.01` Tampilkan repo terakhir dan favorit. Sediakan opsi membuka kembali workspace terakhir saat Gitok dijalankan. Tangani folder yang berpindah atau hilang.
 - [ ] `FEAT-03.02` Dukung drag and drop folder serta aksi membuka repo di pengelola file bawaan (Finder, File Explorer, atau pengelola file Linux), terminal, dan editor. Simpan pilihan terminal dan editor di Settings.
+- [ ] `FEAT-03.03` Sediakan pemilih proyek di [sidebar](crates/gitok-app/src/app/repositories.rs) untuk berpindah antarproyek dalam satu jendela. Tetapkan apakah membuka folder baru mengganti proyek aktif, menambahkannya ke daftar, atau membuka jendela baru (`FEAT-34`). Pertahankan draft dan pilihan repo tiap proyek, dan pastikan operasi yang masih berjalan tetap terlihat serta tidak salah sasaran saat berpindah.
 
 ### FEAT-04 — Command Palette dan pencarian
 
@@ -262,8 +273,9 @@ Aturan awal berikut menjaga pilihan staging pengguna, termasuk ketika hanya seba
 
 ### UX-01 — Konsistensi visual dan respons tombol
 
-- [ ] `UX-01.01` Pakai satu set nilai durasi, kurva, jarak, dan warna status di layer UI. Mulai dari [tema Gitok](crates/gitok-app/themes/gitok.json) dan [komponen bersama](crates/gitok-app/src/components.rs). Sesuaikan angka awal di bawah setelah mencoba build native.
-- [ ] `UX-01.02` Bedakan hover, pilihan aktif, fokus keyboard, dan tombol nonaktif di tema terang maupun gelap. Tampilkan fokus segera. Jaga lebar tombol, perataan ikon, dan posisi angka agar label tidak bergeser saat status berubah.
+- [x] `UX-01.01` Pakai satu set nilai durasi, kurva, jarak, dan warna status di layer UI. Mulai dari [tema Gitok](crates/gitok-app/themes/gitok.json) dan [komponen bersama](crates/gitok-app/src/components.rs). Sesuaikan angka awal di bawah setelah mencoba build native. **Selesai 26 Desember 2026** — warna, ukuran teks, dan jarak ada di [theme.rs](crates/gitok-app/src/theme.rs), sedangkan durasi dan kurva di [motion.rs](crates/gitok-app/src/motion.rs): 90 ms saat ditunjuk atau dilepas, langsung saat ditekan, dan 130 ms saat pilihan berpindah. Setiap status punya satu nama warna, dan paletnya kini sama dengan Togok. Tes `every_state_can_be_read_in_both_themes` memastikan kontras tulisannya minimal 4,5 di setiap latar. Durasi untuk diff, stage, dan hasil operasi ditambahkan bersama `UX-02` dan `UX-03`.
+- [x] `UX-01.02` Bedakan hover, pilihan aktif, fokus keyboard, dan tombol nonaktif di tema terang maupun gelap. Tampilkan fokus segera. Jaga lebar tombol, perataan ikon, dan posisi angka agar label tidak bergeser saat status berubah. **Selesai 26 Desember 2026** — dilihat di macOS pada kedua tema, di semua halaman. Dua bug diperbaiki: cincin fokus menggeser isi 1 px, dan hilang saat mouse berada di atasnya. Tempat cincin itu kini selalu tersedia. Tombol Pull, Push, Publish, Commit, dan Stash menyediakan tempat untuk dua angka, dan semua angka sama lebar. Urutan kekuatan warna biasa, ditunjuk, dipilih, dan ditekan diperiksa oleh tes yang sama.
+- [x] `UX-01.03` Pastikan scrollbar tidak menutupi teks, angka, atau tombol di sidebar, semua daftar, diff, dan isi commit. Mulai dari [sidebar](crates/gitok-app/src/app/repositories.rs): jarak kanan barisnya 8 px, sedangkan batang scrollbar menempati sekitar 4–12 px dari tepi yang sama. Uji dengan nama panjang, panel sempit, dan skala 100% hingga 200%. **Selesai 26 Desember 2026** — scrollbar punya jalur sendiri selebar 12 px di tepi panel, di luar baris. Di diff, yang jaraknya tidak bisa diatur, batangnya muat di 8 px yang tersedia. Dilihat di macOS dengan 28 submodule bernama panjang, 100 file, diff yang dilipat, dan pesan commit panjang, pada lebar jendela dan sidebar terkecil. Skala 100%, 125%, 150%, dan 200% dicoba dengan menggambar jendela yang sama pada skala itu. Layar Windows dan Linux sungguhan ikut `REF-P2.01`.
 
 | Interaksi | Respons visual | Durasi awal |
 | --- | --- | --- |

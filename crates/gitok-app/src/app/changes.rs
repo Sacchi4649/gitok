@@ -21,7 +21,10 @@ use super::{
     Gitok, diff::Source, discard::discardable, queue::Action, repositories::drift_label,
     rules::is_ready_without_changes,
 };
-use crate::components::{self, Pressable as _, blank, hint, icon_button, link, row_hint};
+use crate::{
+    components::{self, blank, hint, icon_button, link, row_hint},
+    theme,
+};
 
 const DETACHED: &str = "HEAD is detached. Commits made here belong to no branch and are easy to \
                         lose, so switch to a branch before committing.";
@@ -322,9 +325,7 @@ fn render_row(
                 .then(|| discard_button(change, owner, cx));
             let toggle = stage_button(*area, change, owner, cx);
             let (owner, area, target) = (owner.clone(), *area, change.clone());
-            let line = change_line(ix, change, cx)
-                .when(active, |this| this.bg(theme.muted))
-                .pressable_row(describe(change), cx)
+            let line = change_line(ix, change, active, describe(change), cx)
                 .child(h_flex().flex_none().children(discard).child(toggle))
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
@@ -343,31 +344,36 @@ fn render_row(
             let toggle = stage_button(*area, change, owner, cx);
             let update = can_update.then(|| update_button(change, owner, cx));
             let (owner, repo) = (owner.clone(), repo.clone());
-            let line = change_line(ix, change, cx)
-                .pressable_row(format!("{}, {note}", describe(change)), cx)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1()
-                        .text_size(px(11.))
-                        .text_color(theme.muted_foreground)
-                        .child(note.clone())
-                        .child(Icon::new(IconName::ChevronRight).size(px(12.))),
-                )
-                .children(update)
-                .child(toggle)
-                .on_click(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        // Submodule yang dihapus tidak lagi punya node.
-                        if this
-                            .project
-                            .workspace()
-                            .is_some_and(|workspace| workspace.find(&repo).is_some())
-                        {
-                            this.select(repo.clone(), window, cx);
-                        }
-                    });
+            let line = change_line(
+                ix,
+                change,
+                false,
+                format!("{}, {note}", describe(change)),
+                cx,
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .text_size(theme::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .child(note.clone())
+                    .child(Icon::new(IconName::ChevronRight).size(px(12.))),
+            )
+            .children(update)
+            .child(toggle)
+            .on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    // Submodule yang dihapus tidak lagi punya node.
+                    if this
+                        .project
+                        .workspace()
+                        .is_some_and(|workspace| workspace.find(&repo).is_some())
+                    {
+                        this.select(repo.clone(), window, cx);
+                    }
                 });
+            });
             line.into_any_element()
         }
     }
@@ -427,15 +433,21 @@ fn stage_button(
 }
 
 /// Huruf status, lalu path dengan nama filenya ditebalkan.
-pub(super) fn change_line(ix: usize, change: &Change, cx: &App) -> gpui_kit::Stateful<Div> {
+pub(super) fn change_line(
+    ix: usize,
+    change: &Change,
+    is_open: bool,
+    label: String,
+    cx: &App,
+) -> gpui_kit::Stateful<Div> {
     let (letter, color) = badge(change.kind, cx);
-    components::row(ix, cx)
+    components::open_row(ix, is_open, label, cx)
         .child(row_hint(describe(change)))
         .child(
             div()
                 .flex_none()
                 .w(px(8.))
-                .text_size(px(11.5))
+                .text_size(theme::COMPACT)
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_color(color)
                 .child(letter),
@@ -470,13 +482,13 @@ pub(super) fn describe(change: &Change) -> String {
 fn badge(kind: ChangeKind, cx: &App) -> (&'static str, Hsla) {
     let theme = cx.theme();
     match kind {
-        ChangeKind::Added => ("A", theme.green),
-        ChangeKind::Modified => ("M", theme.yellow),
-        ChangeKind::Deleted => ("D", theme.red),
-        ChangeKind::Renamed => ("R", theme.blue),
-        ChangeKind::Copied => ("C", theme.blue),
-        ChangeKind::TypeChanged => ("T", theme.yellow),
-        ChangeKind::Untracked => ("U", theme.green),
-        ChangeKind::Conflicted => ("!", theme.red),
+        ChangeKind::Added => ("A", theme.success),
+        ChangeKind::Modified => ("M", theme.warning),
+        ChangeKind::Deleted => ("D", theme.danger),
+        ChangeKind::Renamed => ("R", theme.info),
+        ChangeKind::Copied => ("C", theme.info),
+        ChangeKind::TypeChanged => ("T", theme.warning),
+        ChangeKind::Untracked => ("U", theme.success),
+        ChangeKind::Conflicted => ("!", theme.danger),
     }
 }

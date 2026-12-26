@@ -17,8 +17,12 @@ use super::{
     repositories::{branch_label, drift_label},
 };
 use crate::{
-    components::{Pressable as _, blank, button, counted, hint, primary_button},
+    components::{
+        Pressable as _, blank, button, counted_button, hint, primary_button, ringed, room_for,
+    },
+    motion::Glow,
     platform::shortcuts,
+    theme,
 };
 
 impl Gitok {
@@ -89,7 +93,7 @@ impl Gitok {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (fill, bright, dim) = (theme.muted, theme.foreground, theme.muted_foreground);
+        let (bright, dim) = (theme.foreground, theme.muted_foreground);
         h_flex()
             .flex_none()
             .px_6()
@@ -99,18 +103,19 @@ impl Gitok {
             .gap(px(2.))
             .children(Page::ALL.map(|page| {
                 let active = self.navigation.page() == page;
-                div()
-                    .id(page.title())
-                    .px_2()
-                    .py(px(2.))
+                let glow = Glow::new(theme.list_hover, theme.border)
+                    .selected(active.then_some(theme.muted));
+                ringed(div().id(page.title()))
+                    .px(px(6.))
                     .rounded_md()
-                    .text_size(px(12.))
+                    .text_size(theme::MEDIUM)
+                    // Tebalnya tetap, supaya tab lain tidak bergeser.
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if active { bright } else { dim })
-                    .cursor_pointer()
                     .hover(move |style| style.text_color(bright))
-                    .when(active, |this| this.bg(fill).font_weight(FontWeight::MEDIUM))
                     .pressable(page.title(), cx)
                     .aria_selected(active)
+                    .child(glow)
                     .child(page.title())
                     .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
             }))
@@ -153,7 +158,7 @@ impl Gitok {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(theme::MEDIUM)
                     .text_color(cx.theme().muted_foreground)
                     .child(notes.join("  ·  ")),
             )
@@ -172,25 +177,35 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let branch = &status.branch;
-        let label = |name: &str, arrow: char, count: u32| match count {
-            0 => name.to_owned(),
-            _ => format!("{name} {arrow}{count}"),
+        // Tulisannya, dan yang terpanjang yang diberi tempat.
+        let label = |name: &str, arrow: char, count: u32| {
+            let with = |count| format!("{name} {arrow}{count}");
+            match count {
+                0 => (name.to_owned(), with(99)),
+                _ => (with(count), with(99)),
+            }
         };
+        let fixed = |name: &str| (name.to_owned(), String::new());
         let mut buttons = Vec::new();
-        let mut add = |id: &'static str, label: String, tip: &'static str, action: Action| {
+        let mut add = |id: &'static str,
+                       (label, widest): (String, String),
+                       tip: &'static str,
+                       action: Action| {
             let blocked = self.refusal_of(&repo.path, &action);
             let path = repo.path.clone();
-            let button = button(id, label, blocked.is_none(), cx).when(blocked.is_none(), |this| {
-                this.on_click(cx.listener(move |this, _, window, cx| {
-                    this.act(path.clone(), action.clone(), window, cx);
-                }))
-            });
+            let button = button(id, label, blocked.is_none(), cx)
+                .child(room_for(widest))
+                .when(blocked.is_none(), |this| {
+                    this.on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(path.clone(), action.clone(), window, cx);
+                    }))
+                });
             buttons.push(hint(button, blocked.unwrap_or(tip)));
         };
         if branch.has_remote {
             add(
                 "fetch",
-                "Fetch".into(),
+                fixed("Fetch"),
                 "Check the remote for new commits without changing your files",
                 Action::Fetch,
             );
@@ -214,7 +229,7 @@ impl Gitok {
                     "Send your commits to the remote",
                     Action::Push(target.clone()),
                 );
-                add("sync", "Sync".into(), "Pull, then push", pull(true));
+                add("sync", fixed("Sync"), "Pull, then push", pull(true));
             } else if branch.has_remote {
                 add(
                     "publish",
@@ -296,10 +311,8 @@ impl Gitok {
                     let blocked = self
                         .new_commit(cx)
                         .and_then(|action| self.refusal_of(&repo.path, &action));
-                    let commit = counted(
-                        primary_button("commit", "Commit", blocked.is_none(), cx),
-                        status.staged.len(),
-                    );
+                    let count = status.staged.len();
+                    let commit = counted_button("commit", "Commit", count, blocked.is_none(), cx);
                     let commit = commit.when(blocked.is_none(), |this| {
                         this.on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
                     });
@@ -334,7 +347,7 @@ pub(super) fn heading(title: impl Into<SharedString>) -> Div {
                 .min_w_0()
                 .max_w_1_2()
                 .truncate()
-                .text_size(px(18.))
+                .text_size(theme::TITLE)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.into()),
         )

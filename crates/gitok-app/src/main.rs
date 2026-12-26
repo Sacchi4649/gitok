@@ -5,6 +5,7 @@ mod app;
 mod channel;
 mod check;
 mod components;
+mod motion;
 mod platform;
 mod settings;
 mod theme;

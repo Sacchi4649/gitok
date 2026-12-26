@@ -33,4 +33,6 @@ Ini akan menjadi rilis pertama, v0.1.0.
   commit, alasannya ditampilkan.
 - Riwayat commit, ganti dan buat branch, worktree, serta stash.
 - Penanda di sidebar saat ada versi baru.
+- Tampilan terang dan gelap yang mengikuti sistem. Yang ditunjuk, dipilih, dan
+  difokus dengan keyboard terlihat berbeda.
 - Gitok Dev untuk build lokal, terpisah dari Gitok yang terpasang.

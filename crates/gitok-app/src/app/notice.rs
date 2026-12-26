@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::Gitok;
-use crate::components::{button, message_with};
+use crate::components::{button, message_with, outlined};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Kind {
@@ -66,18 +66,19 @@ impl Gitok {
 fn render_choices(repo: PathBuf, cx: &mut Context<Gitok>) -> AnyElement {
     let again = repo.clone();
     // Bergaris tepi, karena latar kotak pesannya sewarna dengan tombol.
-    let line = cx.theme().border;
-    let again = button("try-again", "Try again", true, cx)
-        .border_color(line)
-        .on_click(cx.listener(move |this, _, window, cx| {
+    let again = outlined(button("try-again", "Try again", true, cx), cx).on_click(cx.listener(
+        move |this, _, window, cx| {
             let agent = this.settings.agent();
             this.auto_commit(again.clone(), agent, window, cx);
-        }));
-    let without = button("without-ai", "Use a message without AI", true, cx)
-        .border_color(line)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.auto_commit(repo.clone(), None, window, cx);
-        }));
+        },
+    ));
+    let without = outlined(
+        button("without-ai", "Use a message without AI", true, cx),
+        cx,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.auto_commit(repo.clone(), None, window, cx);
+    }));
     h_flex()
         .flex_none()
         .gap(px(6.))
