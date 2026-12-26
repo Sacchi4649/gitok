@@ -71,6 +71,7 @@ fn command(dir: &Path) -> Command {
         command.env("PATH", path);
     }
     environment::detach(&mut command);
+    environment::refuse_questions(&mut command);
     command
 }
 
@@ -109,7 +110,11 @@ fn advice(message: &str) -> Option<&'static str> {
             "The server did not accept an SSH key. If yours has a passphrase, add it with ssh-add \
              first, then retry.",
         )
-    } else if has(&["gpg failed to sign", "Enter passphrase for"]) {
+    } else if has(&[
+        "gpg failed to sign",
+        "Enter passphrase for",
+        "incorrect passphrase supplied",
+    ]) {
         Some(
             "The commit could not be signed. If your key has a passphrase, unlock it once from a \
              terminal, then retry.",

@@ -53,6 +53,23 @@ pub(crate) fn detach(command: &mut Command) {
     }
 }
 
+/// Di Windows git selalu mendapat konsol, walau tersembunyi: `git.exe` di PATH
+/// hanya perantara yang membuatkannya. SSH bawaan Windows bertanya di sana dan
+/// menunggu selamanya, kecuali diberi program lain untuk bertanya.
+pub(crate) fn refuse_questions(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        // Milik pengguna biasanya membuka jendela, jadi tetap bisa dijawab.
+        if std::env::var_os("SSH_ASKPASS").is_none() {
+            // Ada di Git for Windows, dan artinya selalu tidak menjawab.
+            command.env("SSH_ASKPASS", "false");
+        }
+        command.env("SSH_ASKPASS_REQUIRE", "force");
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// Jadikan `command` kepala dari kelompok prosesnya sendiri, supaya [`stop`]
 /// juga sampai ke SSH dan hook yang dijalankannya.
 pub(crate) fn own_group(command: &mut Command) {

@@ -1,6 +1,5 @@
 //! Git, hook, dan alat yang dipanggilnya harus berjalan sama, baik Gitok
 //! dibuka dari Finder atau peluncur desktop maupun dari terminal.
-#![cfg(unix)]
 
 mod common;
 
@@ -9,7 +8,6 @@ use std::{
     fs,
     io::{BufRead as _, BufReader, Read as _, Write as _},
     net::TcpListener,
-    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -17,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{commit, fetch, git, hook, repository, write};
+use common::{Remotes, commit, fetch, git, hook, push, repository, write};
 use gitok_core::{Workspace, stage};
 use tempfile::TempDir;
 
@@ -27,7 +25,7 @@ const REPO: &str = "GITOK_TEST_REPO";
 const STEPS: &str = "GITOK_TEST_STEPS";
 /// Jauh di atas yang dibutuhkan, tetapi tetap terbatas bila ada yang menunggu
 /// jawaban.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(if cfg!(windows) { 60 } else { 20 });
 
 #[test]
 #[ignore = "dijalankan oleh tes lain di berkas ini"]
@@ -42,6 +40,7 @@ fn probe() {
                 .and_then(|workspace| stage(&repo, &workspace.root().status().unwrap().unstaged)),
             "commit" => commit(&repo, "dari Gitok"),
             "fetch" => fetch(&repo),
+            "push" => push(&repo),
             "open" => Workspace::open(&repo).map(drop),
             _ => unreachable!("{step}"),
         };
@@ -76,21 +75,55 @@ impl Computer {
         hook(&self.tools().join(name), script);
     }
 
-    fn log(&self) -> String {
-        fs::read_to_string(self.home.path().join("log")).unwrap_or_default()
+    fn with_tools(&self, path: OsString) -> OsString {
+        let paths = std::env::split_paths(&path);
+        std::env::join_paths([self.tools()].into_iter().chain(paths)).unwrap()
     }
 
     fn probe(&self, steps: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "probe", "--ignored", "--nocapture"]);
+        // Windows membutuhkan sebagian isinya untuk bisa berjalan.
+        #[cfg(windows)]
+        for name in ["DISPLAY", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK"] {
+            command.env_remove(name);
+        }
+        #[cfg(unix)]
+        command.env_clear();
         command
-            .args(["--exact", "probe", "--ignored", "--nocapture"])
-            .env_clear()
             .env("HOME", self.home.path())
             // Keychain dan pengaturan komputer ini tidak ikut diuji.
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env(REPO, self.repo.path())
             .env(STEPS, steps);
         command
+    }
+
+    /// Kunci SSH baru yang dibuat dengan `program`.
+    fn key(&self, program: &str, name: &str, password: &str) -> String {
+        let key = forward(&self.home.path().join(name));
+        let make = format!("alias.buat=!'{program}' -q -t ed25519 -N '{password}' -f '{key}'");
+        git(self.repo.path(), &["-c", &make, "buat"]);
+        key
+    }
+
+    /// Tanda tangani commit dengan kunci SSH.
+    fn sign_with(&self, program: &str, key: &str) {
+        for (name, value) in [
+            ("gpg.format", "ssh"),
+            ("gpg.ssh.program", program),
+            ("user.signingkey", key),
+            ("commit.gpgsign", "true"),
+        ] {
+            git(self.repo.path(), &["config", name, value]);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Computer {
+    fn log(&self) -> String {
+        fs::read_to_string(self.home.path().join("log")).unwrap_or_default()
     }
 
     /// Seperti dari Finder: tanpa `TERM`, dengan PATH bawaan sistem.
@@ -113,6 +146,7 @@ impl Computer {
     /// dijawab.
     fn in_terminal(&self, steps: &str) -> String {
         use rustix::{process, pty};
+        use std::os::unix::process::CommandExt as _;
         let control = pty::openpt(pty::OpenptFlags::RDWR | pty::OpenptFlags::NOCTTY).unwrap();
         pty::grantpt(&control).unwrap();
         pty::unlockpt(&control).unwrap();
@@ -121,14 +155,11 @@ impl Computer {
         let terminal = fs::File::options().read(true).write(true).open(&name);
         let terminal = terminal.unwrap();
 
-        let mut path = self.tools().into_os_string();
-        path.push(":");
-        path.push(std::env::var_os("PATH").unwrap());
         let mut command = self.probe(steps);
         command
             .env("TERM", "xterm")
             .env("GPG_TTY", name)
-            .env("PATH", path);
+            .env("PATH", self.with_tools(std::env::var_os("PATH").unwrap()));
         // SAFETY: keduanya hanya system call.
         unsafe {
             command.pre_exec(move || {
@@ -137,6 +168,37 @@ impl Computer {
                 Ok(())
             });
         }
+        run(command)
+    }
+}
+
+#[cfg(windows)]
+impl Computer {
+    /// Seperti dari menu Start: tanpa konsol, dengan PATH yang dibuat pemasang
+    /// Git for Windows. `git.exe` di sana hanya perantara.
+    fn on_desktop(&self, steps: &str) -> String {
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let programs = git(self.repo.path(), &["--exec-path"]);
+        let install = Path::new(&programs).ancestors().nth(3).unwrap();
+        let wrapper = install.join("cmd");
+        assert!(wrapper.join("git.exe").is_file(), "{wrapper:?}");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let path = std::env::join_paths([wrapper, system.join("System32"), system]).unwrap();
+        self.start(steps, path, DETACHED_PROCESS)
+    }
+
+    /// Seperti diketik di terminal, dengan konsol yang tidak pernah dijawab.
+    fn in_terminal(&self, steps: &str) -> String {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        self.start(steps, std::env::var_os("PATH").unwrap(), CREATE_NO_WINDOW)
+    }
+
+    fn start(&self, steps: &str, path: OsString, console: u32) -> String {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = self.probe(steps);
+        command
+            .env("PATH", self.with_tools(path))
+            .creation_flags(console);
         run(command)
     }
 }
@@ -158,17 +220,44 @@ fn run(mut command: Command) -> String {
         let _ = sender.send(output);
     });
     let output = receiver.recv_timeout(PATIENCE);
+    // Tanpa ini, yang menunggu tetap berjalan dan menahan folder tesnya.
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .output();
     let _ = child.kill();
     let _ = child.wait();
     output.unwrap_or_else(|_| panic!("masih menunggu setelah {:?}", start.elapsed()))
 }
 
+/// Bentuk path yang sama artinya bagi git, shell, dan Windows.
+fn forward(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
+/// `ssh-keygen` yang mungkin dipakai: yang ditemukan git, dan di Windows juga
+/// bawaan sistemnya. Cara bertanyanya sama dengan `ssh` di sebelahnya.
+fn ssh_programs() -> Vec<String> {
+    let mut programs = vec!["ssh-keygen".to_owned()];
+    if cfg!(windows) {
+        let system = std::env::var("SystemRoot").unwrap();
+        let program = Path::new(&system).join(r"System32\OpenSSH\ssh-keygen.exe");
+        // Fitur opsional, jadi tidak ada di setiap komputer.
+        if program.is_file() || std::env::var_os("CI").is_some() {
+            programs.push(forward(&program));
+        }
+    }
+    programs
+}
+
+#[cfg(unix)]
 fn real_git() -> OsString {
     let output = Command::new("git").arg("--exec-path").output().unwrap();
     let folder = String::from_utf8(output.stdout).unwrap();
     Path::new(folder.trim()).join("git").into_os_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn tools_from_the_login_shell_are_used() {
     let computer = Computer::new();
@@ -222,6 +311,52 @@ fn tools_from_the_login_shell_are_used() {
     assert_eq!(git(dir, &["show", "HEAD:besar.bin"]), "pointer");
     assert!(git(dir, &["cat-file", "commit", "HEAD"]).contains("gpgsig"));
     git(dir, &["rev-parse", "origin/main"]);
+}
+
+/// Dengan Git LFS dan OpenSSH sungguhan, termasuk hook yang dipasang LFS.
+#[test]
+fn large_files_and_signatures_work() {
+    let computer = Computer::new();
+    let dir = computer.repo.path();
+    // Alat ini opsional bagi yang mengembangkan Gitok, tetapi selalu ada di CI.
+    if std::env::var_os("CI").is_none()
+        && !Command::new("git")
+            .args(["lfs", "version"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    {
+        eprintln!("dilewati: Git LFS tidak terpasang");
+        return;
+    }
+    git(dir, &["lfs", "install", "--local"]);
+    let remotes = Remotes::new(&["app"]);
+    git(dir, &["remote", "add", "origin", &remotes.url("app")]);
+    let key = computer.key("ssh-keygen", "kunci", "");
+    computer.sign_with("ssh-keygen", &key);
+    write(dir, ".gitattributes", "*.bin filter=lfs -text\n");
+    write(dir, "besar.bin", "isi asli\n");
+
+    // PATH desktop di Unix tidak memuat Git LFS yang terpasang di sini; itu
+    // sudah diuji dengan penggantinya.
+    let steps = "stage commit push";
+    let output = if cfg!(windows) {
+        computer.on_desktop(steps)
+    } else {
+        computer.in_terminal(steps)
+    };
+    for step in steps.split(' ') {
+        assert!(output.contains(&format!("[{step}] ok")), "{output}");
+    }
+    let pointer = git(dir, &["show", "HEAD:besar.bin"]);
+    assert!(
+        pointer.starts_with("version https://git-lfs"),
+        "{pointer:?}"
+    );
+    assert!(git(dir, &["cat-file", "commit", "HEAD"]).contains("BEGIN SSH SIGNATURE"));
+    // Isinya dikirim oleh hook pre-push milik LFS, bukan oleh git.
+    let remote = remotes.path().join("app.git");
+    assert_eq!(git(&remote, &["show", "main:besar.bin"]), pointer);
+    assert!(remote.join("lfs/objects").is_dir());
 }
 
 /// Server yang meminta password; mengembalikan alamatnya dan `Authorization`
@@ -282,18 +417,71 @@ fn questions_in_the_terminal_are_refused() {
     assert!(output.contains("[commit] gagal"), "{output}");
     assert!(output.contains("from a terminal"), "{output}");
 
-    // GPG membaca terminal yang disebut `GPG_TTY`, bukan `/dev/tty`.
+    // Kunci SSH yang terkunci, untuk menandatangani dan untuk server.
     fs::remove_file(pre_commit).unwrap();
+    git(dir, &["remote", "add", "origin", "ssh://tes/app.git"]);
+    git(dir, &["config", "ssh.variant", "simple"]);
+    for (index, program) in ssh_programs().iter().enumerate() {
+        let key = computer.key(program, &format!("terkunci{index}"), "rahasia");
+        computer.sign_with(program, &key);
+        let ask = format!("'{program}' -y -f '{key}' </dev/null #");
+        git(dir, &["config", "core.sshCommand", &ask]);
+        for output in [
+            computer.on_desktop("commit fetch"),
+            computer.in_terminal("commit fetch"),
+        ] {
+            assert!(output.contains("could not be signed"), "{output}");
+            assert!(output.contains("[fetch] gagal"), "{output}");
+        }
+    }
+}
+
+/// Alasan Gitok memasang `SSH_ASKPASS` di Windows. Bila tes ini gagal, SSH
+/// bawaan Windows sudah berubah dan pengalihannya mungkin tidak perlu lagi.
+#[cfg(windows)]
+#[test]
+fn windows_ssh_waits_on_a_hidden_console() {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let computer = Computer::new();
+    for program in ssh_programs().iter().skip(1) {
+        let key = computer.key(program, "terkunci", "rahasia");
+        let mut child = Command::new(program)
+            .args(["-y", "-f", &key])
+            .env_remove("DISPLAY")
+            .env_remove("SSH_ASKPASS")
+            .env_remove("SSH_ASKPASS_REQUIRE")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_secs(3));
+        let status = child.try_wait().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(status.is_none(), "{status:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn questions_from_gpg_and_ssh_are_refused() {
+    let computer = Computer::new();
+    let dir = computer.repo.path();
+    write(dir, "a.txt", "ubah\n");
+    // GPG membaca terminal yang disebut `GPG_TTY`, bukan `/dev/tty`.
     computer.tool(
         "gpg",
         "[ -n \"$GPG_TTY\" ] && read sandi <\"$GPG_TTY\"\n\
          echo 'gpg: signing failed: Inappropriate ioctl for device' >&2\nexit 2",
     );
     git(dir, &["config", "commit.gpgsign", "true"]);
-    let output = computer.in_terminal("commit");
+    let output = computer.in_terminal("stage commit");
     assert!(output.contains("could not be signed"), "{output}");
 
-    // Begitu juga SSH yang meminta password atau persetujuan.
+    // Begitu juga SSH yang meminta persetujuan.
     computer.tool(
         "ssh",
         "read jawaban </dev/tty\necho 'Host key verification failed.' >&2\nexit 255",
