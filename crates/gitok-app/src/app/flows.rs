@@ -913,6 +913,14 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
     write(&[]);
     git(repo, &["add", "luar.txt"]);
     git(repo, &["commit", "--quiet", "-m", "File dari luar"]);
+    // Supaya riwayatnya lebih panjang daripada jendelanya.
+    for number in 1..=40 {
+        let subject = format!("Lama {number}");
+        git(
+            repo,
+            &["commit", "--quiet", "--allow-empty", "-m", &subject],
+        );
+    }
     write(&[10]);
     flow.select(repo);
     flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
@@ -946,6 +954,8 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
     flow.listed().await;
     flow.draw();
     flow.with(|this, _, _| this.navigation.tab().listing_place.make_room(4));
+    // Yang tidak mungkin digulir akan dikembalikan ke atas di sini.
+    flow.draw();
     let read = flow.top_commit();
     git(repo, &["commit", "--quiet", "-am", "Dari terminal"]);
     let is_listed = |this: &mut Gitok| match &this.navigation.tab().listing {
@@ -955,6 +965,7 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
         _ => false,
     };
     flow.until("the commit made elsewhere", is_listed).await;
+    flow.draw();
     let still = flow.top_commit();
     flow.check(
         "a commit made elsewhere does not move the history being read",
