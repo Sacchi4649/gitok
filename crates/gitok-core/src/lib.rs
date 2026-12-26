@@ -23,6 +23,7 @@ mod stash;
 mod status;
 mod submodule;
 pub mod update;
+mod watch;
 mod workspace;
 mod worktree;
 
@@ -38,11 +39,12 @@ pub use hunk::{Hunk, Span, discard_hunk, hunks, stage_hunk, unstage_hunk};
 pub use index::{commit, stage, unstage};
 pub use ongoing::Ongoing;
 pub use proposal::{Proposal, Scope};
-pub use remote::{Pulled, PushTarget, fetch, pull, push};
+pub use remote::{Pulled, PushTarget, fetch, fetch_unasked, pull, push};
 pub use stash::{
     Restored, Stash, apply_stash, drop_stash, pop_stash, stash, stash_details, stashes,
 };
 pub use status::{Area, Branch, Change, ChangeKind, Head, RepoStatus, Snapshot};
 pub use submodule::update as update_submodule;
+pub use watch::{Changed, News, Watch};
 pub use workspace::{Drift, RepoKind, RepoNode, RepoState, Workspace};
 pub use worktree::{Worktree, Worktrees, add_worktree, outermost, remove_worktree, worktrees};

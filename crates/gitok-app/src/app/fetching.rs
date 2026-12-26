@@ -1,0 +1,263 @@
+//! Auto Fetch: ambil commit baru secara berkala, tanpa menahan yang diminta
+//! pengguna.
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use gitok_core::{Cancel, GitError};
+use gpui_kit::{
+    AppContext as _, AsyncWindowContext, Context, SharedString, Task, WeakEntity, Window,
+};
+
+use super::{Gitok, queue::Job, watching::refresh_when_ready};
+
+/// Berhenti dari git biasanya selesai seketika.
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// Auto Fetch untuk proyek yang sedang dibuka.
+#[derive(Default)]
+pub(super) struct Fetching {
+    /// Kosong bila dimatikan.
+    waiting: Option<Task<()>>,
+    /// Sedang mengambil dari repo satu per satu.
+    is_busy: bool,
+    running: Option<Running>,
+    /// Kapan putaran terakhir selesai.
+    last: Option<Instant>,
+    /// Yang terakhir kali tidak bisa diambil, dan alasannya.
+    problems: Vec<(PathBuf, SharedString)>,
+}
+
+struct Running {
+    repo: PathBuf,
+    cancel: Cancel,
+}
+
+/// Proyek lain dibuka, jadi hasilnya tidak ditunggu lagi.
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.cancel.request();
+    }
+}
+
+impl Fetching {
+    pub(super) fn is_on(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    pub(super) fn problems(&self) -> &[(PathBuf, SharedString)] {
+        &self.problems
+    }
+
+    pub(super) fn problem(&self, repo: &Path) -> Option<&SharedString> {
+        let mut problems = self.problems.iter();
+        problems.find_map(|(path, problem)| (path == repo).then_some(problem))
+    }
+
+    /// `repo` baru saja berhasil dihubungi.
+    pub(super) fn has_reached(&mut self, repo: &Path) {
+        self.problems.retain(|(path, _)| path != repo);
+    }
+
+    /// `true` selama `job` harus menunggu. Yang diminta pengguna didahulukan,
+    /// karena dua git di repo yang sama saling mengunci.
+    pub(super) fn makes_wait(&self, job: &Job) -> bool {
+        let running = self.running.as_ref();
+        let running = running.filter(|one| one.repo == job.repo && job.action.exchanges());
+        running.is_some_and(|one| one.cancel.request())
+    }
+}
+
+/// Dipakai oleh skenario alur.
+#[cfg(not(feature = "production"))]
+impl Fetching {
+    pub(super) fn is_fetching(&self, repo: &Path) -> bool {
+        self.running.as_ref().is_some_and(|one| one.repo == repo)
+    }
+
+    pub(super) fn is_resting(&self) -> bool {
+        !self.is_busy && (self.waiting.is_none() || self.last.is_some())
+    }
+
+    pub(super) fn forget_last(&mut self) {
+        self.last = None;
+    }
+}
+
+impl Gitok {
+    /// Mulai, atur ulang, atau hentikan sesuai pilihan di Settings.
+    pub(super) fn follow_auto_fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_on = self.settings.auto_fetch().is_some();
+        let fetching = &mut self.project.fetching;
+        if !is_on {
+            fetching.problems.clear();
+            if let Some(running) = &fetching.running {
+                running.cancel.request();
+            }
+        }
+        // Putaran yang sedang berjalan membaca pilihannya sendiri.
+        if fetching.is_busy {
+            return;
+        }
+        fetching.waiting = is_on.then(|| {
+            cx.spawn_in(window, async move |this, cx| {
+                keep_fetching(&this, cx).await;
+            })
+        });
+    }
+
+    /// Petunjuk tombol Fetch.
+    pub(super) fn fetch_hint(&self, repo: &Path) -> SharedString {
+        match self.project.fetching.problem(repo) {
+            None => "Check the remote for new commits without changing your files".into(),
+            Some(problem) => format!("Auto Fetch could not reach this remote. {problem}").into(),
+        }
+    }
+
+    /// Sisa waktu sampai putaran berikutnya; `None` bila dimatikan.
+    fn until_next_fetch(&self) -> Option<Duration> {
+        let every = self.settings.auto_fetch()?;
+        let last = self.project.fetching.last;
+        Some(last.map_or(Duration::ZERO, |last| every.saturating_sub(last.elapsed())))
+    }
+
+    fn begin_fetching(&mut self) -> Vec<PathBuf> {
+        let all = self.project.workspace().map(|all| all.repos.iter());
+        let repos = all.into_iter().flatten().filter(|repo| {
+            let status = repo.status();
+            status.is_some_and(|status| status.branch.has_remote)
+        });
+        let repos = repos.map(|repo| repo.path.clone()).collect::<Vec<_>>();
+        let fetching = &mut self.project.fetching;
+        fetching.is_busy = true;
+        fetching.problems.retain(|(repo, _)| repos.contains(repo));
+        repos
+    }
+
+    /// `None` bila `repo` harus dilewati kali ini.
+    fn begin_fetch(&mut self, repo: &Path) -> Option<Cancel> {
+        let is_free = self.settings.auto_fetch().is_some()
+            && !self.operations.is_closing()
+            && !self.operations.is_exchanging(repo);
+        is_free.then(|| {
+            let cancel = Cancel::default();
+            self.project.fetching.running = Some(Running {
+                repo: repo.to_owned(),
+                cancel: cancel.clone(),
+            });
+            cancel
+        })
+    }
+
+    /// `true` bila berhasil. Kegagalan tidak mengganggu yang sedang dikerjakan:
+    /// alasannya hanya ada di tombol Fetch dan di Settings.
+    fn finish_fetch(
+        &mut self,
+        repo: PathBuf,
+        result: Result<bool, GitError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_on = self.settings.auto_fetch().is_some();
+        let fetching = &mut self.project.fetching;
+        fetching.running = None;
+        let before = fetching.problems.clone();
+        let is_done = matches!(result, Ok(true));
+        match result {
+            Ok(true) => fetching.has_reached(&repo),
+            Err(error) if is_on => {
+                fetching.has_reached(&repo);
+                fetching.problems.push((repo, brief(&error).into()));
+            }
+            Ok(false) | Err(_) => {}
+        }
+        if fetching.problems != before {
+            cx.notify();
+        }
+        is_done
+    }
+}
+
+/// Penyebabnya saja. Selengkapnya ditampilkan bila pengguna menekan Fetch.
+fn brief(error: &GitError) -> String {
+    let text = error.to_string();
+    let mut lines = text.lines().map(str::trim);
+    let first = lines.find(|line| !line.is_empty()).unwrap_or_default();
+    first.strip_prefix("fatal: ").unwrap_or(first).to_owned()
+}
+
+/// `None` bila jendelanya sudah ditutup, atau Auto Fetch dimatikan.
+async fn keep_fetching(this: &WeakEntity<Gitok>, cx: &mut AsyncWindowContext) -> Option<()> {
+    loop {
+        let left = this.read_with(cx, |this, _| this.until_next_fetch());
+        let left = left.ok()??;
+        if left.is_zero() {
+            fetch_all(this, cx).await?;
+        } else {
+            cx.background_executor().timer(left).await;
+        }
+    }
+}
+
+/// Satu per satu, supaya jaringan yang lambat masih bisa dipakai yang lain.
+async fn fetch_all(this: &WeakEntity<Gitok>, cx: &mut AsyncWindowContext) -> Option<()> {
+    let repos = this.update(cx, |this, _| this.begin_fetching()).ok()?;
+    let mut has_fetched = false;
+    for repo in repos {
+        let cancel = this.update(cx, |this, _| this.begin_fetch(&repo)).ok()?;
+        let Some(cancel) = cancel else { continue };
+        let path = repo.clone();
+        let result = cx
+            .background_spawn(async move { gitok_core::fetch_unasked(&path, &cancel) })
+            .await;
+        has_fetched |= this
+            .update(cx, |this, cx| this.finish_fetch(repo, result, cx))
+            .ok()?;
+    }
+    if has_fetched {
+        refresh_when_ready(this, None, cx).await?;
+    }
+    let end = |this: &mut Gitok| {
+        this.project.fetching.is_busy = false;
+        this.project.fetching.last = Some(Instant::now());
+    };
+    this.update(cx, |this, _| end(this)).ok()
+}
+
+/// Tunggu sampai `job` tidak lagi bersamaan dengan Auto Fetch di repo-nya.
+pub(super) async fn make_way(
+    this: &WeakEntity<Gitok>,
+    job: &Job,
+    cx: &AsyncWindowContext,
+) -> Option<()> {
+    loop {
+        let must_wait = this.read_with(cx, |this, _| this.project.fetching.makes_wait(job));
+        if !must_wait.ok()? {
+            return Some(());
+        }
+        cx.background_executor().timer(PAUSE).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_cause_is_mentioned() {
+        for (full, short) in [
+            (
+                "fatal: unable to access 'https://example.com/': Could not resolve host",
+                "unable to access 'https://example.com/': Could not resolve host",
+            ),
+            (
+                "\ngit@example.com: Permission denied (publickey).\r\nfatal: Could not read",
+                "git@example.com: Permission denied (publickey).",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(brief(&GitError::Failed(full.into())), short);
+        }
+    }
+}

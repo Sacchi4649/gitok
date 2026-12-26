@@ -96,9 +96,12 @@ impl Gitok {
             )
             .into_any_element()
         } else {
-            components::list("stashes", all.len(), &tab.listing_scroll, move |ix, cx| {
-                render_row(ix, &all[ix], blocked, &owner, cx)
-            })
+            components::list(
+                "stashes",
+                all.len(),
+                &tab.listing_place.scroll,
+                move |ix, cx| render_row(ix, &all[ix], blocked, &owner, cx),
+            )
         };
         v_flex()
             .size_full()

@@ -31,6 +31,8 @@ diubah lewat fungsinya sendiri.
 | [navigation.rs](../crates/gitok-app/src/app/navigation.rs) | Repo dan tab yang dilihat, beserta daftar, diff, dan commit yang terbuka |
 | [drafts.rs](../crates/gitok-app/src/app/drafts.rs) | Pesan commit yang sedang ditulis di setiap repo |
 | [queue.rs](../crates/gitok-app/src/app/queue.rs) | Tindakan yang berjalan dan yang menunggu |
+| [watching.rs](../crates/gitok-app/src/app/watching.rs) | Pengawas proyek, yang membaca ulang saat ada yang berubah dari luar |
+| [fetching.rs](../crates/gitok-app/src/app/fetching.rs) | Auto Fetch: repo yang sedang diambil, dan yang terakhir gagal |
 | [settings.rs](../crates/gitok-app/src/settings.rs) | Pilihan pengguna, disimpan di folder konfigurasi milik kanalnya |
 | [notice.rs](../crates/gitok-app/src/app/notice.rs) | Masalah atau hasil terakhir, beserta pilihan untuk melanjutkan |
 
@@ -82,6 +84,24 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
   sebelum file berubah, dan commit di macOS dan Linux.
 
 Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
+
+## Yang berjalan sendiri
+
+Pengawas dan Auto Fetch tidak diminta pengguna, jadi keduanya tidak boleh terasa.
+
+- Pembacaan ulangnya memakai `refresh_quietly`: tanpa keterangan, tidak menghapus
+  pesan yang sedang dibaca, dan tidak menggambar ulang bila hasilnya sama. Bila
+  gagal, data lama tetap tampil. Alasannya baru muncul bila percobaan berikutnya
+  juga gagal.
+- Pengawas menunggu sampai tidak ada tindakan di jalur `Files` dan tidak ada Git
+  lain yang memegang `index.lock`. Yang terbaca di tengahnya hanya akan berkedip.
+- Perubahan beruntun digabung, dan jeda sesudahnya mengikuti lamanya membaca. Repo
+  yang lambat tidak membuat komputer terus sibuk.
+- Auto Fetch berada di luar antrean, supaya tombol tidak ikut redup. Tindakan yang
+  menghubungi remote (`Action::exchanges`) menghentikannya lebih dulu di `make_way`.
+
+Skenario alur mematikan pengawas, supaya urutannya pasti. Yang mengujinya
+menyalakannya sendiri.
 
 ## Auto Commit
 

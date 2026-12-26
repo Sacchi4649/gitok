@@ -9,6 +9,7 @@ mod dialog;
 mod diff;
 mod discard;
 mod drafts;
+mod fetching;
 #[cfg(not(feature = "production"))]
 pub(crate) mod flows;
 mod history;
@@ -24,6 +25,7 @@ mod repositories;
 mod rules;
 mod stashes;
 mod updates;
+mod watching;
 mod worktrees;
 
 use std::path::PathBuf;
@@ -84,6 +86,8 @@ pub(crate) struct Gitok {
     settings: Settings,
     /// Halaman Settings; `None` bila tidak sedang terbuka.
     preferences: Option<Preferences>,
+    /// Proyek dibaca ulang sendiri saat berubah dari luar.
+    keeps_up: bool,
     update: Option<Version>,
     repositories_place: ListPlace,
     /// Lebar daftar file di sebelah diff, juga setelah diff-nya ditutup.
@@ -176,6 +180,7 @@ impl Gitok {
             push_failure: None,
             settings,
             preferences: None,
+            keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),
             file_panels: cx.new(|_| ResizableState::default()),

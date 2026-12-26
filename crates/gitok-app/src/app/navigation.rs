@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use gitok_core::{Area, Change, GitError, Stash};
-use gpui_kit::{Context, Task, UniformListScrollHandle, Window};
+use gpui_kit::{Context, Task, Window};
 
 use super::{
     Gitok,
@@ -77,7 +77,7 @@ pub(super) struct Tab {
     moved: Vec<(Area, PathBuf)>,
     pub(super) arrivals: Vec<Arrival>,
     pub(super) changes_place: ListPlace,
-    pub(super) listing_scroll: UniformListScrollHandle,
+    pub(super) listing_place: ListPlace,
     pub(super) commit_place: ListPlace,
 }
 
@@ -93,7 +93,7 @@ impl Default for Tab {
             moved: Vec::new(),
             arrivals: Vec::new(),
             changes_place: ListPlace::default(),
-            listing_scroll: UniformListScrollHandle::new(),
+            listing_place: ListPlace::default(),
             commit_place: ListPlace::default(),
         }
     }

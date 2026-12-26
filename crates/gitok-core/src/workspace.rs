@@ -137,6 +137,13 @@ impl Workspace {
         found
     }
 
+    /// Letak semua repo yang sudah punya isi, dimulai dari repo utama.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let repos = self.repos.iter();
+        let repos = repos.filter(|repo| repo.state != RepoState::Uninitialized);
+        repos.map(|repo| repo.path.clone()).collect()
+    }
+
     pub fn find(&self, path: &Path) -> Option<&RepoNode> {
         self.repos.iter().find(|repo| repo.path == path)
     }

@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{self, ErrorKind, Write as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gitok_core::Agent;
@@ -12,6 +13,9 @@ use serde_json::{Map, Value};
 
 const FILE: &str = "settings.json";
 
+/// Pilihan jeda Auto Fetch, dalam menit.
+pub(crate) const AUTO_FETCH: [u64; 3] = [5, 15, 60];
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Content {
@@ -19,6 +23,8 @@ struct Content {
     agent: Option<String>,
     /// Bila tidak, preferensi sistem yang berlaku.
     reduce_motion: bool,
+    /// Dalam menit; `None` berarti dimatikan.
+    auto_fetch: Option<u64>,
     /// Milik versi Gitok lain. Disimpan kembali apa adanya.
     #[serde(flatten)]
     others: Map<String, Value>,
@@ -69,6 +75,22 @@ impl Settings {
     pub(crate) fn set_reduce_motion(&mut self, reduce_motion: bool) -> Result<(), String> {
         self.save(Content {
             reduce_motion,
+            ..self.content.clone()
+        })
+    }
+
+    /// Jeda di antara dua Auto Fetch; `None` bila dimatikan. Jeda yang tidak
+    /// dikenal versi ini juga dianggap dimatikan.
+    pub(crate) fn auto_fetch(&self) -> Option<Duration> {
+        let minutes = self.content.auto_fetch?;
+        let is_known = AUTO_FETCH.contains(&minutes);
+        is_known.then(|| Duration::from_secs(minutes * 60))
+    }
+
+    /// `minutes` adalah salah satu dari [`AUTO_FETCH`].
+    pub(crate) fn set_auto_fetch(&mut self, minutes: Option<u64>) -> Result<(), String> {
+        self.save(Content {
+            auto_fetch: minutes,
             ..self.content.clone()
         })
     }
@@ -133,6 +155,12 @@ mod tests {
             assert_eq!(saved.reduces_motion(), reduce);
             assert_eq!(saved.agent(), Some(Agent::Claude), "tidak ikut berubah");
         }
+        assert_eq!(settings.auto_fetch(), None, "tidak pernah menyala sendiri");
+        for minutes in AUTO_FETCH.map(Some).into_iter().chain([None]) {
+            settings.set_auto_fetch(minutes).unwrap();
+            let expected = minutes.map(|minutes| Duration::from_secs(minutes * 60));
+            assert_eq!(load(&folder).0.auto_fetch(), expected);
+        }
         // Tidak ada file sementara yang tertinggal.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
@@ -151,6 +179,12 @@ mod tests {
         fs::write(&file, r#"{"agent": "masa depan"}"#).unwrap();
         let (settings, problem) = load(temp.path());
         assert_eq!((settings.agent(), problem), (None, None));
+        // Nol berarti tanpa jeda sama sekali.
+        for unknown in [0, 7, u64::MAX] {
+            fs::write(&file, format!(r#"{{"auto_fetch": {unknown}}}"#)).unwrap();
+            let (settings, problem) = load(temp.path());
+            assert_eq!((settings.auto_fetch(), problem), (None, None));
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gitok_core::{BranchEntry, RepoStatus, Stash, Worktrees};
+use gitok_core::{BranchEntry, GitError, RepoStatus, Stash, Worktrees};
 use gpui_kit::{AppContext as _, Context, Task};
 
 use super::{
@@ -25,6 +25,13 @@ pub(super) enum Listing {
     Branches(Arc<Vec<BranchEntry>>),
     Stashes(Arc<Vec<Stash>>),
     Worktrees(Arc<Worktrees>),
+}
+
+fn history_of(listing: &Option<Result<Listing, GitError>>) -> Option<&[HistoryRow]> {
+    match listing {
+        Some(Ok(Listing::History { rows, .. })) => Some(rows),
+        _ => None,
+    }
 }
 
 impl Gitok {
@@ -72,7 +79,22 @@ impl Gitok {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.navigation.set_listing(Some(result));
+                let result = Some(result);
+                let tab = this.navigation.tab();
+                if tab.listing == result {
+                    return;
+                }
+                // Commit baru di atasnya tidak boleh mendorong yang sedang
+                // dibaca.
+                if let (Some(top), Some(before), Some(after)) = (
+                    tab.listing_place.top_row(),
+                    history_of(&tab.listing),
+                    history_of(&result),
+                ) && let Some(rows) = history::moved_by(before, top, after)
+                {
+                    tab.listing_place.make_room(rows);
+                }
+                this.navigation.set_listing(result);
                 cx.notify();
             });
         });

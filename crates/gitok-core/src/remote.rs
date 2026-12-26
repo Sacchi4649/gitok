@@ -1,6 +1,6 @@
 //! Bertukar commit dengan remote: fetch, pull, dan push.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use crate::{
     cancel::Cancel,
@@ -36,6 +36,23 @@ const PUSH_CANCELLED: &str = "The push was cancelled, but the remote may already
 /// Ambil commit baru dari remote tanpa mengubah branch atau file.
 pub fn fetch(repo: &Path, cancel: &Cancel) -> Result<(), GitError> {
     fetch_or(repo, cancel, FETCH_CANCELLED)
+}
+
+/// Seperti [`fetch`], untuk yang berjalan sendiri: tidak pernah bertanya, dan
+/// tidak mengubah apa yang mungkin sedang dipakai pengguna di terminal. `false`
+/// bila dihentikan lewat `cancel`.
+pub fn fetch_unasked(repo: &Path, cancel: &Cancel) -> Result<bool, GitError> {
+    /// Sambungan yang putus tanpa kabar tidak boleh menahan repo lain.
+    const LONGEST: Duration = Duration::from_secs(10 * 60);
+    let arguments = [
+        "fetch",
+        "--quiet",
+        "--no-write-fetch-head",
+        // Setiap submodule diambil sendiri, dengan pembatalannya sendiri.
+        "--no-recurse-submodules",
+    ];
+    let finished = git::write_unasked(repo, arguments, cancel, LONGEST)?;
+    Ok(finished.is_some())
 }
 
 fn fetch_or(repo: &Path, cancel: &Cancel, cancelled: &'static str) -> Result<(), GitError> {

@@ -3,7 +3,7 @@
 //! Sengaja tidak mengenal GPUI, supaya bisa diuji tanpa jendela.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     fmt,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -234,6 +234,11 @@ impl Action {
             Self::Push(_) => Kind::Push,
             Self::AddWorktree { .. } | Self::RemoveWorktree(_) => Kind::Worktree,
         }
+    }
+
+    /// Bisa mengambil atau mengirim commit.
+    pub(super) fn exchanges(&self) -> bool {
+        self.kind().uses_remote() || matches!(self, Self::UpdateSubmodule { .. })
     }
 
     /// Menghentikan yang lain bisa meninggalkan file setengah jadi.
@@ -508,7 +513,8 @@ pub(super) struct Operations {
     stops_push_all: bool,
     /// Repo yang commit-nya baru berubah, sedangkan isinya belum dibaca ulang.
     /// Yang terlihat pengguna masih keadaan sebelumnya.
-    outdated: HashSet<PathBuf>,
+    /// Beserta kapan tindakan terakhirnya selesai.
+    outdated: HashMap<PathBuf, Instant>,
     is_closing: bool,
 }
 
@@ -534,12 +540,20 @@ impl Operations {
 
     /// `new` akan memakai keadaan `repo` yang sudah tidak berlaku.
     pub(super) fn is_outdated(&self, repo: &Path, new: Kind) -> bool {
-        (new.moves_head() || new == Kind::Push) && self.outdated.contains(repo)
+        (new.moves_head() || new == Kind::Push) && self.outdated.contains_key(repo)
     }
 
-    /// Semua repo sudah dibaca ulang.
-    pub(super) fn has_been_read(&mut self) {
-        self.outdated.clear();
+    /// Semua repo sudah dibaca ulang, dimulai pada `started`. `true` bila ada
+    /// tindakan yang karenanya bisa dipakai lagi.
+    pub(super) fn has_been_read(&mut self, started: Instant) -> bool {
+        let count = self.outdated.len();
+        self.outdated.retain(|_, finished| *finished > started);
+        self.outdated.len() < count
+    }
+
+    /// Git sedang mengubah file atau area stage, atas permintaan Gitok.
+    pub(super) fn is_changing_files(&self) -> bool {
+        self.lanes.keys().any(|(_, lane)| *lane == Lane::Files)
     }
 
     fn kinds(&self, repo: Option<&Path>) -> impl Iterator<Item = Kind> {
@@ -547,6 +561,12 @@ impl Operations {
             .iter()
             .filter(move |((path, _), _)| repo.is_none_or(|repo| repo == path))
             .flat_map(|(_, queue)| queue.iter().map(|job| job.action.kind()))
+    }
+
+    /// Ada yang sedang atau akan bertukar commit di `repo`.
+    pub(super) fn is_exchanging(&self, repo: &Path) -> bool {
+        let mut queues = self.lanes.iter().filter(|((path, _), _)| path == repo);
+        queues.any(|(_, queue)| queue.iter().any(|job| job.action.exchanges()))
     }
 
     pub(super) fn is_doing(&self, repo: &Path, kind: Kind) -> bool {
@@ -604,7 +624,7 @@ impl Operations {
             finished.is_stale = kind != Kind::Compose || has_stopped;
         }
         if !has_stopped && kind != Kind::Compose && (kind.moves_head() || kind == Kind::Push) {
-            self.outdated.insert(job.repo.clone());
+            self.outdated.insert(job.repo.clone(), Instant::now());
         }
         match (&job.action, ending) {
             (

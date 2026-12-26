@@ -4,14 +4,20 @@ mod common;
 
 use std::{
     fs,
+    io::{Read as _, Write as _},
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::Command,
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
 };
 
 use common::{Remotes, commit, configure, fetch, git, hook, pull, push, save, status};
 
 use gitok_core::{
-    Cancel, GitError, Ongoing, Pulled, PushTarget, Workspace, push as push_chosen, stage,
+    Cancel, GitError, Ongoing, Pulled, PushTarget, Workspace, fetch_unasked, push as push_chosen,
+    stage,
 };
 
 /// (ahead, behind)
@@ -48,6 +54,133 @@ fn fetch_only_updates_the_counters() {
     pull_all(&second);
     assert_eq!(distance(&second), (0, 0));
     assert!(second.join("b.txt").exists());
+}
+
+/// Alamat server di komputer ini yang menyerahkan setiap sambungan ke `answer`,
+/// dan kabar setiap kali ada yang tersambung.
+fn serve(answer: impl Fn(TcpStream) + Send + 'static) -> (String, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, connected) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let _ = sender.send(());
+            answer(stream.unwrap());
+        }
+    });
+    (format!("http://{address}/app.git"), connected)
+}
+
+/// Selalu meminta kata sandi, dan menolak semuanya.
+fn ask_for_a_password(mut stream: TcpStream) {
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) > 0 {
+        request.extend(byte);
+    }
+    let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tes\"\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(answer.as_bytes());
+}
+
+/// Repo dengan remote di `url`, tanpa kredensial dan proxy milik komputer ini.
+fn with_remote(url: &str) -> tempfile::TempDir {
+    let repo = common::repository(&[("a.txt", b"awal\n")]);
+    for (key, value) in [
+        ("remote.origin.url", url),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("credential.helper", ""),
+        ("http.proxy", ""),
+    ] {
+        git(repo.path(), &["config", key, value]);
+    }
+    repo
+}
+
+#[test]
+fn an_unasked_fetch_only_updates_the_counters() {
+    let remotes = Remotes::new(&["app"]);
+    let (first, second) = remotes.pair("app");
+    save(&first, "b.txt", "baru\n");
+    push(&first).unwrap();
+    // Pengguna sedang memakai ini di terminal.
+    let kept = second.join(".git/FETCH_HEAD");
+    fs::write(&kept, "milik pengguna\n").unwrap();
+
+    let before = head(&second);
+    assert_eq!(fetch_unasked(&second, &Cancel::default()), Ok(true));
+    assert_eq!(distance(&second), (0, 1));
+    assert_eq!(head(&second), before);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "milik pengguna\n");
+
+    let cancel = Cancel::default();
+    cancel.request();
+    assert_eq!(fetch_unasked(&second, &cancel), Ok(false));
+
+    fs::rename(remotes.url("app"), remotes.url("pindah")).unwrap();
+    let error = fetch_unasked(&second, &Cancel::default()).unwrap_err();
+    assert!(matches!(error, GitError::Failed(_)), "{error}");
+}
+
+#[test]
+fn an_unasked_fetch_never_asks_for_a_password() {
+    let (url, _connected) = serve(ask_for_a_password);
+    let repo = with_remote(&url);
+    let script = repo.path().join("tanya.sh");
+    let asked = repo.path().join("ditanya");
+    hook(
+        &script,
+        r#"echo ya >> "$(dirname "$0")/ditanya"; echo rahasia"#,
+    );
+    git(
+        repo.path(),
+        &["config", "core.askPass", script.to_str().unwrap()],
+    );
+
+    let error = fetch_unasked(repo.path(), &Cancel::default()).unwrap_err();
+    assert!(matches!(error, GitError::Failed(_)), "{error}");
+    assert!(!asked.exists(), "pengguna tidak boleh ditanya");
+    // Yang diminta pengguna tetap boleh bertanya.
+    fetch(repo.path()).unwrap_err();
+    if std::env::var_os("GIT_ASKPASS").is_none() {
+        assert!(asked.exists(), "tesnya sendiri tidak pernah bertanya");
+    }
+}
+
+#[test]
+fn an_unasked_fetch_never_asks_through_ssh() {
+    let repo = with_remote("ssh://tes@example.invalid/app.git");
+    let script = repo.path().join("ssh.sh");
+    hook(
+        &script,
+        r#"echo "$SSH_ASKPASS $SSH_ASKPASS_REQUIRE" > "$(dirname "$0")/ssh"; exit 1"#,
+    );
+    // Dijalankan lewat shell, yang membuang garis miring terbalik.
+    let command = format!("'{}'", script.to_str().unwrap().replace('\\', "/"));
+    git(repo.path(), &["config", "core.sshCommand", &command]);
+    fetch_unasked(repo.path(), &Cancel::default()).unwrap_err();
+    let seen = fs::read_to_string(repo.path().join("ssh")).unwrap();
+    assert_eq!(seen.trim(), "false force");
+}
+
+#[test]
+fn an_unasked_fetch_makes_way_at_once() {
+    let (url, connected) = serve(|stream| {
+        // Tersambung, lalu diam.
+        thread::sleep(Duration::from_secs(60));
+        drop(stream);
+    });
+    let repo = with_remote(&url);
+    let cancel = Cancel::default();
+    let fetching = {
+        let (path, cancel) = (repo.path().to_owned(), cancel.clone());
+        thread::spawn(move || fetch_unasked(&path, &cancel))
+    };
+    connected.recv_timeout(Duration::from_secs(30)).unwrap();
+    let asked = Instant::now();
+    assert!(cancel.request());
+    assert_eq!(fetching.join().unwrap(), Ok(false));
+    assert!(asked.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

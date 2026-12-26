@@ -5,7 +5,10 @@ use std::{path::PathBuf, time::Instant};
 use gitok_core::{RepoNode, Workspace};
 use gpui_kit::{AppContext as _, Context, PathPromptOptions, Task, Window};
 
-use super::{Gitok, navigation::Navigation, operations::redraw_after, queue::QUIET};
+use super::{
+    Gitok, fetching::Fetching, navigation::Navigation, navigation::Page, operations::redraw_after,
+    queue::QUIET, watching::Watching,
+};
 
 #[derive(Default)]
 pub(super) struct Project {
@@ -13,6 +16,12 @@ pub(super) struct Project {
     folder: Option<PathBuf>,
     workspace: Option<Workspace>,
     reading: Option<Reading>,
+    /// Saat pembacaan terakhir yang berhasil dimulai.
+    read_at: Option<Instant>,
+    /// Pembacaan otomatis yang terakhir gagal, dan belum diterangkan.
+    has_failed_quietly: bool,
+    pub(super) watching: Option<Watching>,
+    pub(super) fetching: Fetching,
 }
 
 /// Pembacaan yang sedang berjalan. Menggantinya membatalkan yang lama, jadi
@@ -20,6 +29,8 @@ pub(super) struct Project {
 struct Reading {
     /// Sejak kapan, termasuk pembacaan sebelumnya yang dibatalkan.
     since: Instant,
+    /// Tidak diminta pengguna, jadi tidak perlu diterangkan.
+    is_quiet: bool,
     _task: Task<()>,
     _redraw: Task<()>,
 }
@@ -40,8 +51,17 @@ impl Project {
 
     /// Sudah cukup lama untuk diterangkan.
     pub(super) fn is_slow(&self) -> bool {
-        let reading = self.reading.as_ref();
+        let reading = self.reading.as_ref().filter(|reading| !reading.is_quiet);
         reading.is_some_and(|reading| reading.since.elapsed() >= QUIET)
+    }
+
+    /// Yang tampil sudah memuat semua yang berubah sampai `moment`.
+    pub(super) fn has_read_since(&self, moment: Instant) -> bool {
+        self.read_at.is_some_and(|read_at| read_at > moment)
+    }
+
+    pub(super) fn take_quiet_failure(&mut self) -> bool {
+        std::mem::take(&mut self.has_failed_quietly)
     }
 }
 
@@ -76,22 +96,58 @@ impl Gitok {
     /// Baca ulang semua repo di latar belakang. Data lama tetap tampil sampai
     /// hasil baru siap, supaya daftar tidak berkedip.
     pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read(false, window, cx);
+        cx.notify();
+    }
+
+    /// Seperti [`Self::refresh`], tanpa diterangkan, dan tanpa menggambar ulang
+    /// bila tidak ada yang berubah.
+    pub(super) fn refresh_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read(true, window, cx);
+    }
+
+    fn read(&mut self, is_quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.project.folder.clone() else {
             return;
         };
-        let since = self.project.reading.as_ref();
-        let since = since.map_or_else(Instant::now, |reading| reading.since);
+        let started = Instant::now();
+        let asked = self.project.reading.as_ref();
+        let asked = asked.filter(|reading| !reading.is_quiet && !is_quiet);
+        let since = asked.map_or(started, |reading| reading.since);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move { Workspace::open(&folder) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.project.reading = None;
-                this.operations.has_been_read();
+                // Terbaca di tengah perubahan. Yang mengubahnya akan membaca
+                // ulang setelah selesai.
+                if is_quiet && this.operations.is_changing_files() {
+                    return;
+                }
                 match result {
-                    Ok(workspace) => this.install(workspace, window, cx),
+                    Ok(workspace) => {
+                        this.project.read_at = Some(started);
+                        let was_outdated = this.operations.has_been_read(started);
+                        let is_same = this.project.workspace() == Some(&workspace);
+                        if is_quiet && is_same && !was_outdated {
+                            // Branch atau stash bisa berubah tanpa terlihat di
+                            // status.
+                            if this.navigation.page() != Page::Changes {
+                                this.load_listing(cx);
+                            }
+                            return;
+                        }
+                        this.install(workspace, window, cx);
+                    }
+                    Err(_) if is_quiet => {
+                        this.project.has_failed_quietly = true;
+                        return;
+                    }
                     Err(error) => {
                         this.project.workspace = None;
+                        this.project.watching = None;
+                        this.project.fetching = Fetching::default();
                         this.navigation.reset();
                         this.notice = Some(error.to_string().into());
                     }
@@ -101,10 +157,13 @@ impl Gitok {
         });
         self.project.reading = Some(Reading {
             since,
+            is_quiet,
             _task: task,
-            _redraw: redraw_after(QUIET.saturating_sub(since.elapsed()), cx),
+            _redraw: match is_quiet {
+                true => Task::ready(()),
+                false => redraw_after(QUIET.saturating_sub(since.elapsed()), cx),
+            },
         });
-        cx.notify();
     }
 
     fn install(&mut self, workspace: Workspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,6 +181,10 @@ impl Gitok {
         self.show_arrivals(cx);
         self.follow_file(cx);
         self.load_listing(cx);
+        self.watch(window, cx);
+        if !self.project.fetching.is_on() {
+            self.follow_auto_fetch(window, cx);
+        }
     }
 
     pub(super) fn selected_repo(&self) -> Option<&RepoNode> {

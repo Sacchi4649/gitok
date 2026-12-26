@@ -1,9 +1,11 @@
 //! Halaman Settings. Isinya disimpan oleh [`crate::settings`].
 
+use std::time::Duration;
+
 use gitok_core::Agent;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, FontWeight, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -11,9 +13,10 @@ use gpui_kit::{
 
 use super::{Gitok, notice::Notice, page::heading};
 use crate::{
-    components::{button, choice, hint},
+    components::{button, choice, group, hint},
     motion,
     platform::shortcuts,
+    settings::AUTO_FETCH,
     theme,
 };
 
@@ -70,6 +73,18 @@ impl Gitok {
         cx.notify();
     }
 
+    pub(super) fn choose_auto_fetch(
+        &mut self,
+        minutes: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.settings.set_auto_fetch(minutes);
+        self.notice = saved.err().map(Notice::from);
+        self.follow_auto_fetch(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn render_settings(
         &self,
         preferences: &Preferences,
@@ -90,8 +105,11 @@ impl Gitok {
                 ),
             )
             .children(self.render_notices(cx))
-            .child(self.render_agents(preferences, cx))
+            .child(section("General", cx))
+            .child(self.render_auto_fetch(cx))
             .child(self.render_motion(cx))
+            .child(section("Auto Commit", cx))
+            .child(self.render_agents(preferences, cx))
             .into_any_element()
     }
 
@@ -101,8 +119,7 @@ impl Gitok {
             let installed = preferences.installed.as_ref();
             installed.is_some_and(|installed| !installed.contains(&agent))
         };
-        let theme = cx.theme();
-        let (dim, warning) = (theme.muted_foreground, theme.warning);
+        let dim = cx.theme().muted_foreground;
         let choices = [None].into_iter().chain(Agent::ALL.map(Some));
         let choices = choices.map(|agent| {
             let label = agent.map_or("No AI", Agent::name);
@@ -136,12 +153,6 @@ impl Gitok {
                 agent.name()
             )
         });
-        let absent = absent.map(|text| {
-            div()
-                .text_size(theme::MEDIUM)
-                .text_color(warning)
-                .child(text)
-        });
         setting(
             "Agent",
             "Writes the message for Auto Commit.",
@@ -149,8 +160,43 @@ impl Gitok {
             effect,
             cx,
         )
-        .children(absent)
+        .children(absent.map(|text| warning(text, cx)))
         .into_any_element()
+    }
+
+    fn render_auto_fetch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.settings.auto_fetch();
+        let choices = [None].into_iter().chain(AUTO_FETCH.map(Some));
+        let choices = choices.map(|minutes| {
+            let is_chosen = minutes.map(|minutes| Duration::from_secs(minutes * 60)) == chosen;
+            let label = minutes.map_or("Off".into(), |minutes| format!("{minutes} min"));
+            choice(label, is_chosen, cx).on_click(cx.listener(move |this, _, window, cx| {
+                this.choose_auto_fetch(minutes, window, cx);
+            }))
+        });
+        let choices = choices.collect::<Vec<_>>();
+        let effect = match chosen {
+            None => "Remotes are only contacted when you ask for it.",
+            Some(_) => {
+                "Gitok contacts the remote of every repository in the open project. Your branches \
+                 and files stay as they are. It never asks for a password: a remote that needs one \
+                 is skipped."
+            }
+        };
+        let problems = self.project.fetching.problems();
+        let problem = problems.first().map(|(_, reason)| {
+            let names = problems.iter().map(|(repo, _)| self.repo_name(repo));
+            let names = names.collect::<Vec<_>>().join(", ");
+            warning(format!("Not reached last time: {names}. {reason}"), cx)
+        });
+        setting(
+            "Auto Fetch",
+            "Checks for new commits while Gitok is open.",
+            choices,
+            effect,
+            cx,
+        )
+        .children(problem)
     }
 
     fn render_motion(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -175,6 +221,19 @@ impl Gitok {
             cx,
         )
     }
+}
+
+/// Judul beberapa pilihan yang berkaitan, sejajar dengan isinya.
+fn section(title: &'static str, cx: &App) -> Div {
+    group(title, cx).pl_6()
+}
+
+/// Yang perlu diperhatikan dari sebuah pilihan.
+fn warning(text: String, cx: &App) -> Div {
+    div()
+        .text_size(theme::MEDIUM)
+        .text_color(cx.theme().warning)
+        .child(text)
 }
 
 /// Satu pilihan pengguna, dengan penjelasan akibatnya di bawah.

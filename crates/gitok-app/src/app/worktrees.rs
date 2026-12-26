@@ -117,9 +117,12 @@ impl Gitok {
         };
         let owner = cx.entity().downgrade();
         let count = all.entries.len();
-        let list = components::list("worktrees", count, &tab.listing_scroll, move |ix, cx| {
-            render_row(ix, &all.entries[ix], blocked.is_some(), &owner, cx)
-        });
+        let list = components::list(
+            "worktrees",
+            count,
+            &tab.listing_place.scroll,
+            move |ix, cx| render_row(ix, &all.entries[ix], blocked.is_some(), &owner, cx),
+        );
         v_flex()
             .size_full()
             .child(components::entry(

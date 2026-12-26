@@ -192,7 +192,7 @@ impl Gitok {
         let mut buttons = Vec::new();
         let mut add = |id: &'static str,
                        (label, widest): (String, String),
-                       tip: &'static str,
+                       tip: SharedString,
                        action: Action| {
             let blocked = self.refusal_of(&repo.path, &action);
             let path = repo.path.clone();
@@ -203,13 +203,13 @@ impl Gitok {
                         this.act(path.clone(), action.clone(), window, cx);
                     }))
                 });
-            buttons.push(hint(button, blocked.unwrap_or(tip)));
+            buttons.push(hint(button, blocked.map_or(tip, SharedString::from)));
         };
         if branch.has_remote {
             add(
                 "fetch",
                 fixed("Fetch"),
-                "Check the remote for new commits without changing your files",
+                self.fetch_hint(&repo.path),
                 Action::Fetch,
             );
         }
@@ -223,21 +223,21 @@ impl Gitok {
                 add(
                     "pull",
                     label("Pull", '↓', branch.behind),
-                    "Get new commits and merge them into this branch",
+                    "Get new commits and merge them into this branch".into(),
                     pull(false),
                 );
                 add(
                     "push",
                     label("Push", '↑', branch.ahead),
-                    "Send your commits to the remote",
+                    "Send your commits to the remote".into(),
                     Action::Push(target.clone()),
                 );
-                add("sync", fixed("Sync"), "Pull, then push", pull(true));
+                add("sync", fixed("Sync"), "Pull, then push".into(), pull(true));
             } else if branch.has_remote {
                 add(
                     "publish",
                     label("Publish", '↑', branch.ahead),
-                    "Create this branch on the remote and push its commits",
+                    "Create this branch on the remote and push its commits".into(),
                     Action::Push(target.clone()),
                 );
             }
@@ -307,11 +307,8 @@ impl Gitok {
                 .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             )
             .child(
-                hint(
-                    button("refresh", "Refresh", true, cx),
-                    shortcuts::with_key("Read every repository again", shortcuts::REFRESH),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                hint(button("refresh", "Refresh", true, cx), self.refresh_hint())
+                    .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
             )
             .when_some(
                 repo.status()

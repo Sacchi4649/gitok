@@ -31,10 +31,8 @@ pub(crate) fn run(
     if !input.is_empty() {
         command.stdin(complete(input)?);
     }
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = environment::hearing_signals(|| command.spawn())?;
     let stdout = child.stdout.take().map(Collected::start);
     let stderr = child.stderr.take().map(Collected::start);
     let (status, timed_out) = wait(&mut child, cancel, timeout)?;
@@ -142,5 +140,50 @@ impl Collected {
         const LEFTOVERS: Duration = Duration::from_millis(500);
         let _ = self.done.recv_timeout(LEFTOVERS);
         std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{mem::MaybeUninit, os::unix::process::ExitStatusExt as _, ptr};
+
+    use super::*;
+
+    /// Seperti thread yang dipakai GPUI di macOS untuk pekerjaan latar belakang.
+    fn block_signals() {
+        let mut all = MaybeUninit::uninit();
+        // SAFETY: `all` diisi `sigfillset` sebelum dibaca.
+        unsafe {
+            libc::sigfillset(all.as_mut_ptr());
+            libc::pthread_sigmask(libc::SIG_SETMASK, all.as_ptr(), ptr::null_mut());
+        }
+    }
+
+    fn is_blocked(signal: i32) -> bool {
+        let mut now = MaybeUninit::uninit();
+        // SAFETY: tanpa masker baru, `now` hanya diisi dengan yang berlaku.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, ptr::null(), now.as_mut_ptr());
+            libc::sigismember(now.as_ptr(), signal) == 1
+        }
+    }
+
+    #[test]
+    fn a_request_to_stop_is_heard_from_any_thread() {
+        let stop = || {
+            block_signals();
+            let mut command = Command::new("sleep");
+            command.arg("30").stdin(Stdio::null());
+            environment::own_group(&mut command);
+            let cancel = Cancel::default();
+            cancel.request();
+            let started = Instant::now();
+            let ran = run(command, &[], Some(&cancel), None).unwrap();
+            assert!(is_blocked(libc::SIGTERM), "thread ini tidak boleh berubah");
+            (ran.output.status.signal(), started.elapsed())
+        };
+        let (signal, time) = thread::spawn(stop).join().unwrap();
+        assert_eq!(signal, Some(libc::SIGTERM), "dihentikan paksa");
+        assert!(time < Duration::from_secs(3), "{time:?}");
     }
 }

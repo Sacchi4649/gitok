@@ -23,9 +23,13 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Keterangan tahap yang sedang berjalan, lalu hasilnya di tempat yang sama:
   misalnya hash commit yang baru dibuat. Push all menyebut urutannya, dan
   kegagalannya tetap terlihat sampai Anda menanganinya.
-- Settings untuk memilih agent dan mengurangi gerak, lewat tombol gerigi atau ⌘,
-  (Ctrl+, di Windows dan Linux). Bila sistem Anda sudah meminta gerak dikurangi,
-  Gitok mengikutinya.
+- Perubahan dari editor atau terminal muncul sendiri, tanpa memindahkan file yang
+  dibuka, posisi baca, atau pesan yang sedang ditulis.
+- Auto Fetch, bila dinyalakan di Settings, memeriksa commit baru setiap 5, 15, atau
+  60 menit. Tidak pernah meminta kata sandi, dan mengalah pada yang Anda kerjakan.
+- Settings untuk Auto Fetch, memilih agent, dan mengurangi gerak, lewat tombol gerigi
+  atau ⌘, (Ctrl+, di Windows dan Linux). Bila sistem Anda sudah meminta gerak
+  dikurangi, Gitok mengikutinya.
 - Discard dengan konfirmasi. File baru dipindah ke Trash atau Recycle Bin, bukan
   dihapus. Bila gagal di tengah jalan, Gitok menyebut nasib setiap file.
 - Fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu. Bila

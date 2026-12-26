@@ -1,6 +1,6 @@
 //! Tab History: daftar commit, dan isi satu commit.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use gitok_core::{Change, Commit, CommitDetails, GitError, Log, Ref, RefKind, Stash};
 use gpui_kit::{
@@ -67,6 +67,21 @@ pub(super) fn rows(log: Log) -> Vec<HistoryRow> {
     rows
 }
 
+/// Berapa jauh commit yang terlihat bergeser di `after`. `top` adalah baris
+/// teratas yang terlihat di `before`.
+pub(super) fn moved_by(before: &[HistoryRow], top: usize, after: &[HistoryRow]) -> Option<isize> {
+    let commits = |rows| {
+        let rows = <[HistoryRow]>::iter(rows).enumerate();
+        rows.filter_map(|(ix, row)| match row {
+            HistoryRow::Commit(commit) => Some((commit.oid.as_str(), ix)),
+            _ => None,
+        })
+    };
+    let after = commits(after).collect::<HashMap<_, _>>();
+    let mut seen = commits(before).filter(|(_, ix)| *ix >= top);
+    seen.find_map(|(oid, ix)| Some(*after.get(oid)? as isize - ix as isize))
+}
+
 impl Gitok {
     pub(super) fn open_stash(&mut self, stash: Stash, cx: &mut Context<Self>) {
         self.open_details(stash.commit.clone(), Some(stash), cx);
@@ -121,9 +136,12 @@ impl Gitok {
             return blank("No commits yet.", cx).into_any_element();
         }
         let owner = cx.entity().downgrade();
-        components::list("history", rows.len(), &tab.listing_scroll, move |ix, cx| {
-            render_row(ix, &rows[ix], &owner, cx)
-        })
+        components::list(
+            "history",
+            rows.len(),
+            &tab.listing_place.scroll,
+            move |ix, cx| render_row(ix, &rows[ix], &owner, cx),
+        )
     }
 
     /// Isi satu commit: pesannya, lalu file yang berubah.
@@ -414,6 +432,38 @@ mod tests {
         assert_eq!(branches(1), "a1b2c3d  ·  Tes  ·  b0");
         assert!(branches(MORE_REFS).ends_with("b11"));
         assert!(branches(46).ends_with("b11  ·  +34"));
+    }
+
+    #[test]
+    fn new_commits_push_the_visible_ones_down() {
+        let list = |commits: &[(&str, &str)]| {
+            let commits = commits.iter().map(|(oid, day)| commit(oid, day));
+            rows(Log {
+                commits: commits.collect(),
+                has_more: false,
+            })
+        };
+        let before = list(&[("c", "2 Jan"), ("b", "2 Jan"), ("a", "1 Jan")]);
+        let same_day = list(&[
+            ("d", "2 Jan"),
+            ("c", "2 Jan"),
+            ("b", "2 Jan"),
+            ("a", "1 Jan"),
+        ]);
+        assert_eq!(moved_by(&before, 2, &same_day), Some(1));
+        // Judul harinya juga menambah satu baris.
+        let next_day = list(&[
+            ("d", "3 Jan"),
+            ("c", "2 Jan"),
+            ("b", "2 Jan"),
+            ("a", "1 Jan"),
+        ]);
+        assert_eq!(moved_by(&before, 2, &next_day), Some(2));
+        assert_eq!(moved_by(&next_day, 4, &before), Some(-2));
+        // Yang teratas sudah diganti, misalnya oleh amend.
+        let amended = list(&[("e", "2 Jan"), ("a", "1 Jan")]);
+        assert_eq!(moved_by(&before, 1, &amended), Some(-1));
+        assert_eq!(moved_by(&before, 0, &list(&[("x", "1 Jan")])), None);
     }
 
     #[test]

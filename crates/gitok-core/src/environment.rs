@@ -75,6 +75,18 @@ pub(crate) fn refuse_questions(command: &mut Command) {
     let _ = command;
 }
 
+/// Seperti [`refuse_questions`], juga bagi yang bertanya lewat jendela atau
+/// browser. Untuk pekerjaan yang tidak diminta pengguna.
+pub(crate) fn refuse_every_question(command: &mut Command) {
+    command
+        .env("SSH_ASKPASS", "false")
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        // Kosong berarti tidak ada, dan mengalahkan `core.askPass`.
+        .env("GIT_ASKPASS", "")
+        // Git Credential Manager versi lama tidak membaca pengaturan git-nya.
+        .env("GCM_INTERACTIVE", "false");
+}
+
 /// Jadikan `command` kepala dari kelompok prosesnya sendiri, supaya [`stop`]
 /// juga sampai ke SSH dan hook yang dijalankannya.
 pub(crate) fn own_group(command: &mut Command) {
@@ -86,6 +98,34 @@ pub(crate) fn own_group(command: &mut Command) {
     }
     #[cfg(not(unix))]
     let _ = command;
+}
+
+/// Jalankan `start`, yang memulai sebuah proses, supaya proses itu menerima
+/// semua sinyal. Thread latar belakang di macOS memblokir hampir semuanya, dan
+/// proses baru mewarisinya: git tidak bisa diminta berhenti dengan [`stop`], dan
+/// hook pengguna tidak menerima sinyalnya sendiri.
+#[cfg(unix)]
+pub(crate) fn hearing_signals<T>(start: impl FnOnce() -> T) -> T {
+    use std::{mem::MaybeUninit, ptr};
+    let mut none = MaybeUninit::uninit();
+    let mut before = MaybeUninit::uninit();
+    // SAFETY: `none` diisi `sigemptyset`, yang tidak bisa gagal, sebelum
+    // dibaca. Hanya thread ini yang berubah.
+    let is_changed = unsafe {
+        libc::sigemptyset(none.as_mut_ptr());
+        libc::pthread_sigmask(libc::SIG_SETMASK, none.as_ptr(), before.as_mut_ptr()) == 0
+    };
+    let result = start();
+    if is_changed {
+        // SAFETY: `before` sudah diisi oleh panggilan yang berhasil di atas.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, before.as_ptr(), ptr::null_mut()) };
+    }
+    result
+}
+
+#[cfg(not(unix))]
+pub(crate) fn hearing_signals<T>(start: impl FnOnce() -> T) -> T {
+    start()
 }
 
 /// Hentikan `child`, yang dijalankan dengan [`own_group`], beserta semua yang
@@ -170,15 +210,15 @@ pub(crate) fn path() -> Option<&'static OsStr> {
 }
 
 fn login_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
-    let mut child = Command::new(shell)
+    let mut command = Command::new(shell);
+    command
         // Interaktif, karena banyak alat menambah PATH di .zshrc atau .bashrc.
         .args(["-l", "-i", "-c"])
         .arg(format!("echo {MARKER}; printenv PATH; echo {MARKER}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = hearing_signals(|| command.spawn()).ok()?;
     let stdout = child.stdout.take()?;
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {

@@ -1921,6 +1921,8 @@ dependencies = [
 name = "gitok-core"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "notify",
  "rustix",
  "tempfile",
 ]

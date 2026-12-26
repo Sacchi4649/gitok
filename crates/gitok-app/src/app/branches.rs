@@ -82,7 +82,7 @@ impl Gitok {
             components::list(
                 "branches",
                 rows.len(),
-                &tab.listing_scroll,
+                &tab.listing_place.scroll,
                 move |ix, cx| render_row(ix, &rows[ix], blocked, &owner, cx),
             )
         };

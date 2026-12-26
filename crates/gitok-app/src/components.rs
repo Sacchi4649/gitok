@@ -5,8 +5,8 @@ use std::{cell::RefCell, collections::HashMap, ops::Range, path::Path, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Role, ScrollStrategy, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, ScrollStrategy,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
     assets::IconName,
     black,
     component::{
@@ -122,11 +122,12 @@ pub(crate) fn room_for(widest: impl IntoElement) -> Div {
 }
 
 /// Satu dari beberapa pilihan yang berdampingan.
-pub(crate) fn choice(label: &'static str, is_chosen: bool, cx: &App) -> Stateful<Div> {
+pub(crate) fn choice(label: impl Into<SharedString>, is_chosen: bool, cx: &App) -> Stateful<Div> {
+    let label = label.into();
     let theme = cx.theme();
     let glow = Glow::new(theme.border, theme.secondary_active)
         .selected(is_chosen.then_some(theme.primary));
-    small_button(label, label.into(), Some(glow))
+    small_button(label.clone(), label.clone(), Some(glow))
         .bg(theme.secondary)
         .when(is_chosen, |this| this.text_color(theme.primary_foreground))
         .pressable(label, cx)
@@ -208,8 +209,13 @@ fn primary(
 }
 
 pub(crate) fn hint(element: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    /// Yang lebih panjang dilipat, supaya tidak keluar dari jendela.
+    const WIDEST: Pixels = px(420.);
     let text = text.into();
-    element.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+    element.tooltip(move |window, cx| {
+        let tooltip = Tooltip::new(text.clone()).max_w(WIDEST);
+        tooltip.build(window, cx)
+    })
 }
 
 /// Fokus elemen yang ditandai dengan urutannya. Disimpan di luar elemennya,

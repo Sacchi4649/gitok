@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
+    time::Duration,
 };
 
 use crate::{cancel::Cancel, environment, paths::path_from_bytes, process};
@@ -127,7 +128,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    finish(reader(dir).args(args).output().map_err(unavailable)?)
+    let mut command = reader(dir);
+    command.args(args);
+    let output = environment::hearing_signals(|| command.output());
+    finish(output.map_err(unavailable)?)
+}
+
+/// Seperti [`read`], dengan `input` sebagai stdin.
+pub(crate) fn ask<I, S>(dir: &Path, args: I, input: &[u8]) -> Result<Vec<u8>, GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = reader(dir);
+    command.args(args);
+    finish(run(command, input, None)?)
 }
 
 /// Jumlah commit di sebuah rentang `git rev-list`.
@@ -174,12 +189,13 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = reader(dir)
+    let mut command = reader(dir);
+    command
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(unavailable)?;
+        .stderr(Stdio::piped());
+    let child = environment::hearing_signals(|| command.spawn());
+    let mut child = child.map_err(unavailable)?;
     let (mut output, mut errors) = (child.stdout.take(), child.stderr.take());
     let (stdout, stderr) = thread::scope(|scope| {
         let errors = scope.spawn(move || {
@@ -252,6 +268,39 @@ where
         return Err(GitError::Cancelled(cancelled));
     }
     finish(output).map(drop)
+}
+
+/// Seperti [`write_until`], untuk yang tidak diminta pengguna: langsung gagal
+/// bila ada yang harus dijawab, dan `None` bila dihentikan lewat `cancel`.
+pub(crate) fn write_unasked<I, S>(
+    dir: &Path,
+    args: I,
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<Option<()>, GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = command(dir);
+    command.args(["-c", "credential.interactive=false"]);
+    command.args(args);
+    environment::refuse_every_question(&mut command);
+    environment::own_group(&mut command);
+    let ran = process::run(command, &[], Some(cancel), Some(timeout)).map_err(unavailable)?;
+    if ran.output.status.success() {
+        return Ok(Some(()));
+    }
+    if ran.timed_out {
+        let minutes = timeout.as_secs() / 60;
+        return Err(GitError::Failed(format!(
+            "The remote did not finish answering within {minutes} minutes."
+        )));
+    }
+    if cancel.is_requested() {
+        return Ok(None);
+    }
+    finish(ran.output).map(|_| Some(()))
 }
 
 fn run(command: Command, input: &[u8], cancel: Option<&Cancel>) -> Result<Output, GitError> {

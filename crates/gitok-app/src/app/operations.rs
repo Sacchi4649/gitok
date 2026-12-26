@@ -10,6 +10,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::i
 
 use super::{
     Gitok,
+    fetching::make_way,
     notice::{self, Done, Notice, Place, PushFailure},
     queue::{Action, Ending, Finished, Job, Kind, LaneKey, Outcome},
     rules,
@@ -95,6 +96,9 @@ impl Gitok {
             loop {
                 let job = this.read_with(cx, |this, _| this.operations.next(&lane));
                 let Ok(Some(job)) = job else { return };
+                if make_way(&this, &job, cx).await.is_none() {
+                    return;
+                }
                 // Saat itulah keterangan prosesnya muncul, bila masih berjalan.
                 let _redraw = this.update(cx, |_, cx| redraw_after(job.quiet_left(), cx));
                 let running = job.clone();
@@ -120,6 +124,9 @@ impl Gitok {
     ) {
         let repo = &job.repo;
         let finished = self.operations.finish(lane, Ending::from(&result));
+        if result.is_ok() && job.action.exchanges() {
+            self.project.fetching.has_reached(repo);
+        }
         if finished.is_stale {
             self.refresh(window, cx);
         }

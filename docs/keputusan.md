@@ -106,6 +106,8 @@ bermenit-menit dengan benar. Batas berapa pun akan menggagalkan salah satunya.
 - Push yang dibatalkan mungkin sudah diterima remote. Pesannya meminta fetch dulu,
   dan Gitok tidak pernah mengulanginya sendiri.
 - Hook yang mengabaikan permintaan berhenti dipaksa setelah lima detik.
+- Auto Fetch adalah pengecualian dan dihentikan setelah sepuluh menit. Tidak ada
+  pengguna yang menunggunya, jadi tidak ada pula yang akan membatalkannya.
 
 ## 7. Masukan untuk Git harus lengkap lebih dulu
 
@@ -156,3 +158,41 @@ bekerja selama itu. Pesan harus menjelaskan isi yang benar-benar di-commit.
 - Bila tidak ada yang di-stage, file baru dan pointer submodule tidak ikut.
   Keduanya harus di-stage sendiri.
 - Hook tetap berjalan dan boleh mengubah isi commit, sama seperti commit biasa.
+
+## 10. Mengawasi file, bukan memeriksa berkala
+
+**Keputusan.** Perubahan dari luar diketahui dari sistem operasi lewat `notify`,
+yang sudah dipakai GPUI. Git baru dijalankan bila ada yang berubah, dan hanya bila
+file itu tidak diabaikan Git.
+
+**Alasan.** `git status` di repo besar tidak murah. Memeriksanya setiap beberapa
+detik menghabiskan baterai saat tidak ada yang terjadi, dan tetap terasa terlambat
+saat ada.
+
+**Akibat.**
+
+- macOS dan Windows mengawasi seluruh isi folder sekaligus. Linux harus mengawasi
+  setiap folder dan membatasi jumlahnya, jadi folder yang diabaikan tidak ikut.
+- Bila batas itu tercapai, atau foldernya tidak bisa diawasi, petunjuk tombol
+  **Refresh** mengatakannya. Proyek tetap dibaca ulang saat jendelanya aktif lagi.
+- Perubahan di folder jaringan yang dibuat komputer lain mungkin tidak terdengar.
+
+## 11. Auto Fetch tidak bertanya dan selalu mengalah
+
+**Keputusan.** Auto Fetch mati sampai pengguna menyalakannya. Repo diambil satu per
+satu. Bila perlu kata sandi atau konfirmasi, fetch itu gagal tanpa bertanya. Bila
+pengguna menghubungi remote yang sama, Auto Fetch dihentikan lebih dulu.
+
+**Alasan.** Jendela kata sandi yang muncul tiba-tiba mengganggu, dan membiasakan
+pengguna mengisinya tanpa tahu siapa yang meminta. Dua Git di satu repo juga saling
+mengunci, sehingga push yang diminta pengguna bisa gagal karenanya.
+
+**Akibat.**
+
+- Semua cara Git dan SSH untuk bertanya dimatikan, termasuk Git Credential Manager.
+  Yang tidak bisa dicegah adalah persetujuan dari agent SSH sendiri, misalnya yang
+  meminta sidik jari setiap kali kuncinya dipakai.
+- Kegagalan, termasuk saat offline, hanya disebut di petunjuk tombol **Fetch** dan
+  di Settings. Percobaan berikutnya mengikuti jeda biasa.
+- `FETCH_HEAD` tidak ditimpa, karena bisa sedang dipakai di terminal. Ini
+  membutuhkan Git 2.29 (2020) atau yang lebih baru.

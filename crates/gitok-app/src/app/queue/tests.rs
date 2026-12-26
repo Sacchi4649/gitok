@@ -60,7 +60,7 @@ fn one_repository_works_in_the_order_of_the_clicks() {
 
     for left in [&["unstage", "commit"][..], &["commit"], &[]] {
         let finished = all.finish(&lane, Ending::Done);
-        all.has_been_read();
+        all.has_been_read(Instant::now());
         assert_eq!(names(&all, &lane), left);
         assert_eq!(finished.is_stale, left.is_empty());
         assert!(finished.dropped.is_empty() && finished.then.is_none());
@@ -151,11 +151,15 @@ fn nothing_uses_what_was_shown_before_the_last_commit() {
         kinds.map(|kind| all.refusal(repo.as_ref(), kind))
     };
     let lane = begin(&mut all, "a", commit());
+    let before = Instant::now();
     assert!(all.finish(&lane, Ending::Done).is_stale);
     let waiting = Some(OUTDATED);
     assert_eq!(ask(&all, "a"), [waiting, waiting, waiting, None]);
     assert_eq!(ask(&all, "b"), [None; 4]);
-    all.has_been_read();
+    // Yang mulai dibaca sebelum commit selesai belum tentu memuatnya.
+    assert!(!all.has_been_read(before));
+    assert_eq!(ask(&all, "a"), [waiting, waiting, waiting, None]);
+    assert!(all.has_been_read(Instant::now()));
     assert_eq!(ask(&all, "a"), [None; 4]);
 
     // Yang gagal tidak mengubah apa pun, jadi bisa langsung diulangi.
@@ -409,7 +413,7 @@ fn nothing_new_is_accepted_while_closing() {
     assert!(all.is_idle() && all.is_closing());
 
     all.keep_open();
-    all.has_been_read();
+    all.has_been_read(Instant::now());
     assert_eq!(all.refusal("a".as_ref(), Kind::Edit), None);
 }
 

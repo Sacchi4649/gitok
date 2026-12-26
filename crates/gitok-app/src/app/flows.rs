@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gitok_core::{Agent, Area, Change, RepoStatus};
+use gitok_core::{Agent, Area, Change, RepoStatus, Workspace};
 use gpui_kit::{
     AsyncWindowContext, Context, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
     ScrollStrategy, WeakEntity, Window,
@@ -33,7 +33,7 @@ use crate::{
     check,
     components::ROW,
     platform::{folders, shortcuts},
-    settings::Settings,
+    settings::{AUTO_FETCH, Settings},
 };
 
 /// Berisi lama jeda dan potongan perintah git yang harus diperlambat.
@@ -61,6 +61,9 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
             agent: agent.into(),
             failures: 0,
         };
+        // Pembacaan yang datang sendiri akan mengacaukan skenario yang bergantung
+        // pada urutan. Itu diuji di `from_outside`.
+        flow.with(|this, _, _| this.keeps_up = false);
         flow.idle().await;
         let Some(root) = flow.with(|this, _, _| this.navigation.repo().cloned()) else {
             check::fail("the project could not be opened");
@@ -86,6 +89,8 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         discard(&mut flow, &repos).await;
         in_a_hurry(&mut flow, &repos).await;
         long_list(&mut flow, &repos.inti).await;
+        from_outside(&mut flow, &repos.root).await;
+        auto_fetch(&mut flow, &repos).await;
         pages(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
@@ -848,6 +853,192 @@ async fn long_list(flow: &mut Flow<'_>, repo: &Path) {
     flow.reload().await;
 }
 
+/// Berubah oleh editor atau terminal selagi Gitok dipakai.
+async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
+    let file = Path::new("luar.txt");
+    let write = |changed: &[usize]| {
+        let lines = (1..=80).map(|line| match changed.contains(&line) {
+            true => format!("baris {line}, diubah\n"),
+            false => format!("baris {line}\n"),
+        });
+        fs::write(repo.join(file), lines.collect::<String>()).expect("file uji");
+    };
+    write(&[]);
+    git(repo, &["add", "luar.txt"]);
+    git(repo, &["commit", "--quiet", "-m", "File dari luar"]);
+    write(&[10]);
+    flow.select(repo);
+    flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
+    flow.reload().await;
+    flow.write(repo, "draf yang belum selesai");
+    flow.open_file(file);
+    let parts = |count: usize| {
+        move |this: &mut Gitok| {
+            let opened = this.navigation.tab().file.as_ref();
+            opened.is_some_and(|opened| opened.parts.len() == count)
+        }
+    };
+    flow.until("the diff", parts(1)).await;
+    let watch = |this: &mut Gitok, window: &mut Window, cx: &mut Context<Gitok>| {
+        this.keeps_up = true;
+        this.watch(window, cx);
+    };
+    flow.with(watch);
+    flow.read_since(Instant::now()).await;
+
+    write(&[10, 60]);
+    flow.until("the change made elsewhere", parts(2)).await;
+    let (message, error) = (flow.message(repo), flow.error());
+    flow.check(
+        "a change made elsewhere shows by itself, and the draft stays",
+        message == "draf yang belum selesai" && error.is_empty(),
+        format_args!("{message:?}, error {error:?}"),
+    );
+
+    flow.with(|this, _, cx| this.show_page(Page::History, cx));
+    flow.listed().await;
+    flow.draw();
+    flow.with(|this, _, _| this.navigation.tab().listing_place.make_room(4));
+    let read = flow.top_commit();
+    git(repo, &["commit", "--quiet", "-am", "Dari terminal"]);
+    let is_listed = |this: &mut Gitok| match &this.navigation.tab().listing {
+        Some(Ok(Listing::History { rows, .. })) => rows.iter().any(
+            |row| matches!(row, HistoryRow::Commit(commit) if commit.subject == "Dari terminal"),
+        ),
+        _ => false,
+    };
+    flow.until("the commit made elsewhere", is_listed).await;
+    let still = flow.top_commit();
+    flow.check(
+        "a commit made elsewhere does not move the history being read",
+        read.is_some() && still == read,
+        format_args!("{read:?} → {still:?}"),
+    );
+    flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
+    // Sisa kabar dari commit tadi.
+    flow.pause(Duration::from_secs(2)).await;
+
+    fs::write(repo.join(".git/info/exclude"), "keluaran/\n").expect("file uji");
+    flow.read_since(Instant::now() - PAUSE).await;
+    flow.pause(Duration::from_secs(2)).await;
+    flow.count_git(&["proyek ", " status "]);
+    let folder = repo.join("keluaran");
+    fs::create_dir(&folder).expect("folder uji");
+    for ix in 0..300 {
+        fs::write(folder.join(format!("{ix}.o")), "hasil").expect("file uji");
+    }
+    flow.pause(Duration::from_secs(2)).await;
+    let (during_build, _) = flow.slow_counts();
+    for line in 1..=30 {
+        write(&[line]);
+        flow.pause(Duration::from_millis(100)).await;
+    }
+    flow.pause(Duration::from_secs(2)).await;
+    let (during_edits, _) = flow.slow_counts();
+    let shown = flow.status(repo).unstaged;
+    let now = Workspace::open(repo).ok();
+    let now = now.and_then(|all| all.root().status().map(|status| status.unstaged.clone()));
+    flow.check(
+        "builds are ignored, and many edits are read only a few times",
+        during_build == 0 && (1..=6).contains(&during_edits) && now.as_ref() == Some(&shown),
+        format_args!("read {during_build} times, then {during_edits}: {shown:?}"),
+    );
+    fs::remove_dir_all(folder).expect("folder uji");
+    git(repo, &["checkout", "--quiet", "--", "luar.txt"]);
+    flow.with(|this, _, _| {
+        this.keeps_up = false;
+        this.project.watching = None;
+    });
+    flow.write(repo, "");
+    flow.stop_counting();
+    flow.reload().await;
+}
+
+/// Commit baru diambil sendiri, tetapi selalu mengalah pada pengguna.
+async fn auto_fetch(flow: &mut Flow<'_>, repos: &Repos) {
+    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    git(&friend, &["pull", "--quiet"]);
+    save(&friend, "otomatis.txt", "dari teman\n");
+    git(&friend, &["push", "--quiet"]);
+    flow.reload().await;
+    flow.select(auth);
+    let before = (flow.status(auth).branch.behind, head(auth));
+    flow.choose_auto_fetch(Some(5));
+    flow.until("the commit fetched by itself", |this| {
+        let repo = this.project.workspace().and_then(|all| all.find(auth));
+        let status = repo.and_then(|repo| repo.status());
+        status.is_some_and(|status| status.branch.behind == 1)
+    })
+    .await;
+    let (after, error, done) = (head(auth), flow.error(), flow.done());
+    flow.check(
+        "Auto Fetch counts new commits, and changes nothing else",
+        before == (0, after) && error.is_empty() && done.is_none(),
+        format_args!("before {before:?}, error {error:?}, {done:?}"),
+    );
+    flow.fetched_everything().await;
+
+    // Putaran berikutnya tertahan di repo yang sedang dipakai.
+    flow.choose_auto_fetch(None);
+    flow.sync().await;
+    save(auth, "didahulukan.txt", "dari sini\n");
+    flow.reload().await;
+    flow.slow_down_by(SLOW * 10, &["auth ", " fetch ", "--no-write-fetch-head"]);
+    flow.fetch_again();
+    flow.slow_started().await;
+    let staged = {
+        fs::write(auth.join("lokal.txt"), "baru\n").expect("file uji");
+        flow.reload().await;
+        flow.stage(auth).await;
+        flow.status(auth).staged.len()
+    };
+    let is_waiting = flow.with(|this, _, _| this.project.fetching.is_fetching(auth));
+    let started = Instant::now();
+    flow.with(|this, window, cx| {
+        let status = this.selected_repo().and_then(|repo| repo.status());
+        let target = status.and_then(|status| status.branch.push_target());
+        let target = target.expect("yang akan dikirim");
+        this.act(auth.clone(), Action::Push(target), window, cx);
+    });
+    flow.idle().await;
+    let waited = started.elapsed();
+    let (_, finished) = flow.slow_counts();
+    let (error, remote) = (flow.error(), head(&repos.beside("auth.git")));
+    // Lebih lama dari ini berarti git harus dihentikan paksa.
+    let is_first = finished == 0 && waited < Duration::from_secs(5);
+    flow.check(
+        "work goes on during Auto Fetch, and a push goes first",
+        staged == 1 && is_waiting && is_first && error.is_empty() && remote == head(auth),
+        format_args!("{staged} staged, fetching {is_waiting}, {waited:?}, error {error:?}"),
+    );
+    flow.stop_counting();
+    flow.choose_auto_fetch(None);
+    flow.fetched_everything().await;
+
+    // Seperti saat jaringannya putus.
+    let (remote, away) = (repos.beside("auth.git"), repos.beside("jauh.git"));
+    fs::rename(&remote, &away).expect("remote uji");
+    flow.fetch_again();
+    flow.fetched_everything().await;
+    let (error, problem) = (flow.error(), flow.auto_fetch_problem(auth));
+    flow.with(|this, _, cx| this.open_settings(cx));
+    flow.draw();
+    flow.with(|this, _, cx| this.close_settings(cx));
+    fs::rename(&away, &remote).expect("remote uji");
+    flow.with(|this, window, cx| this.act(auth.clone(), Action::Fetch, window, cx));
+    flow.idle().await;
+    let (still, now) = (flow.auto_fetch_problem(auth), flow.error());
+    flow.check(
+        "an unreachable remote is only mentioned at its button, until it answers",
+        error.is_empty() && problem.is_some() && still.is_none() && now.is_empty(),
+        format_args!("error {error:?}, {problem:?}, then {still:?}, {now:?}"),
+    );
+    flow.choose_auto_fetch(None);
+    git(auth, &["rm", "--quiet", "--cached", "--force", "lokal.txt"]);
+    fs::remove_file(auth.join("lokal.txt")).expect("file uji");
+    flow.reload().await;
+}
+
 async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
     let mut errors = Vec::new();
     for repo in [&repos.root, &repos.auth, &repos.inti] {
@@ -895,6 +1086,11 @@ async fn settings(flow: &mut Flow<'_>) {
         flow.draw();
     }
     flow.with(|this, _, cx| this.choose_agent(None, cx));
+    for minutes in AUTO_FETCH.map(Some).into_iter().chain([None]) {
+        flow.choose_auto_fetch(minutes);
+        flow.draw();
+    }
+    flow.fetched_everything().await;
     let error = flow.error();
     let was_open = flow.with(|this, _, cx| this.close_settings(cx));
     flow.check(
@@ -1141,6 +1337,21 @@ impl Flow<'_> {
     }
 
     /// Isi tab yang tampil, dalam satu baris.
+    /// Commit teratas yang terlihat di History yang sudah digulir.
+    fn top_commit(&mut self) -> Option<String> {
+        self.with(|this, _, _| {
+            let tab = this.navigation.tab();
+            let Some(Ok(Listing::History { rows, .. })) = &tab.listing else {
+                return None;
+            };
+            let mut seen = rows.iter().skip(tab.listing_place.top_row()?);
+            seen.find_map(|row| match row {
+                HistoryRow::Commit(commit) => Some(commit.subject.clone()),
+                _ => None,
+            })
+        })
+    }
+
     fn listing(&mut self) -> String {
         self.with(|this, _, _| match &this.navigation.tab().listing {
             None => "unread".into(),
@@ -1163,9 +1374,56 @@ impl Flow<'_> {
 
     /// Perlambat perintah git yang memuat semua `parts`.
     fn slow_down(&mut self, parts: &[&str]) {
+        self.slow_down_by(SLOW, parts);
+    }
+
+    fn slow_down_by(&mut self, time: Duration, parts: &[&str]) {
         let _ = fs::remove_file(self.slow_log());
-        let rule = format!("{}\t{}", SLOW.as_millis(), parts.join("\t"));
+        let rule = format!("{}\t{}", time.as_millis(), parts.join("\t"));
         fs::write(&self.slow, rule).expect("aturan git lambat");
+    }
+
+    /// Hitung perintah git yang memuat semua `parts`, tanpa memperlambatnya.
+    fn count_git(&mut self, parts: &[&str]) {
+        self.slow_down_by(Duration::ZERO, parts);
+    }
+
+    fn stop_counting(&mut self) {
+        let _ = fs::remove_file(&self.slow);
+        let _ = fs::remove_file(self.slow_log());
+    }
+
+    /// Sampai semua yang berubah sebelum `moment` sudah terbaca dengan
+    /// sendirinya.
+    async fn read_since(&mut self, moment: Instant) {
+        self.until("the project to be read by itself", |this| {
+            this.project.has_read_since(moment) && !this.project.is_reading()
+        })
+        .await;
+    }
+
+    fn choose_auto_fetch(&mut self, minutes: Option<u64>) {
+        self.with(|this, window, cx| this.choose_auto_fetch(minutes, window, cx));
+    }
+
+    /// Seolah-olah jedanya sudah lewat.
+    fn fetch_again(&mut self) {
+        self.with(|this, _, _| this.project.fetching.forget_last());
+        self.choose_auto_fetch(Some(5));
+    }
+
+    async fn fetched_everything(&mut self) {
+        self.until("Auto Fetch to finish", |this| {
+            this.project.fetching.is_resting()
+        })
+        .await;
+    }
+
+    fn auto_fetch_problem(&mut self, repo: &Path) -> Option<String> {
+        self.with(|this, _, _| {
+            let problem = this.project.fetching.problem(repo);
+            problem.map(ToString::to_string)
+        })
     }
 
     fn agent_answers(&self, after: Duration, code: u8, answer: &str) {
