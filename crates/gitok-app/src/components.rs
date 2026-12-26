@@ -4,13 +4,19 @@
 use std::path::Path;
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement, Styled as _,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, UniformListScrollHandle,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, h_flex, tooltip::Tooltip},
+    component::{
+        ActiveTheme as _, Icon, h_flex,
+        input::{Input, InputState},
+        scroll::Scrollbar,
+        tooltip::Tooltip,
+    },
     div,
     prelude::FluentBuilder as _,
-    px, white,
+    px, uniform_list, white,
 };
 
 /// Tinggi baris di sidebar dan daftar.
@@ -25,6 +31,17 @@ pub(crate) trait Pressable: StatefulInteractiveElement {
             .aria_label(label)
             .tab_index(0)
             .focus_visible(move |style| style.border_1().border_color(ring))
+    }
+
+    /// Seperti [`Self::pressable`], untuk [`row`] yang bisa dibuka.
+    fn pressable_row(self, label: impl Into<SharedString>, cx: &App) -> Self
+    where
+        Self: Styled,
+    {
+        let press = cx.theme().border;
+        self.cursor_pointer()
+            .active(move |style| style.bg(press))
+            .pressable(label, cx)
     }
 }
 
@@ -102,6 +119,103 @@ pub(crate) fn primary_button(
 pub(crate) fn hint(element: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     element.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+}
+
+/// Daftar panjang beserta scrollbar-nya. Hanya baris yang terlihat yang dibuat.
+pub(crate) fn list(
+    id: &'static str,
+    count: usize,
+    scroll: &UniformListScrollHandle,
+    row: impl Fn(usize, &App) -> AnyElement + 'static,
+) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .px(px(12.))
+        .child(
+            uniform_list(id, count, move |range, _, cx| {
+                range.map(|ix| row(ix, cx)).collect()
+            })
+            .size_full()
+            .track_scroll(scroll),
+        )
+        .child(Scrollbar::vertical(scroll))
+        .into_any_element()
+}
+
+/// Judul kelompok di dalam daftar.
+pub(crate) fn group(title: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .h(px(ROW))
+        .items_end()
+        .pl_3()
+        .pr_2()
+        .pb_1()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(div().flex_1().min_w_0().truncate().child(title.into()))
+}
+
+/// Kerangka baris daftar.
+pub(crate) fn row(ix: usize, cx: &App) -> Stateful<Div> {
+    let hover = cx.theme().list_hover;
+    h_flex()
+        .id(ix)
+        .w_full()
+        .h(px(ROW))
+        .pl_3()
+        .pr_2()
+        .gap_3()
+        .rounded_lg()
+        .text_sm()
+        .hover(move |style| style.bg(hover))
+}
+
+pub(crate) fn row_icon(icon: IconName, color: Hsla) -> Icon {
+    Icon::new(icon).size(px(13.)).flex_none().text_color(color)
+}
+
+pub(crate) fn row_name(name: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .max_w_1_2()
+        .truncate()
+        .font_weight(FontWeight::MEDIUM)
+        .child(name.into())
+}
+
+/// Keterangan setelah nama, yang mengisi sisa baris.
+pub(crate) fn row_facts(facts: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(px(11.))
+        .text_color(cx.theme().muted_foreground)
+        .child(facts.into())
+}
+
+/// Kotak isian dan tombol yang memakai isinya, di atas sebuah daftar.
+pub(crate) fn entry(
+    input: &Entity<InputState>,
+    label: &'static str,
+    button: impl IntoElement,
+) -> Div {
+    h_flex()
+        .flex_none()
+        .px_6()
+        .gap_2()
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(input)
+                    .cleanable(true)
+                    .text_sm()
+                    .aria_label(label),
+            ),
+        )
+        .child(button)
 }
 
 /// Tooltip untuk baris daftar, dipasang sebagai isi pertamanya.

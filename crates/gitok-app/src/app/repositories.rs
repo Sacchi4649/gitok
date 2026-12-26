@@ -15,15 +15,15 @@ use gpui_kit::{
     px, rgb, uniform_list,
 };
 
+use super::{Gitok, updates};
 use crate::{
-    app::Gitok,
     channel,
     components::{Pressable as _, ROW, button, hint},
-    updates, window,
+    platform::window,
 };
 
 impl Gitok {
-    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let marker = self
             .update
             .map(|version| updates::marker(version, cx).into_any_element());
@@ -181,7 +181,7 @@ impl Gitok {
 }
 
 /// Path dengan folder home disingkat menjadi `~`.
-pub(crate) fn short_path(path: &Path) -> String {
+pub(super) fn short_path(path: &Path) -> String {
     match std::env::home_dir().and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned())) {
         Some(inside) => format!("~/{}", inside.display()),
         None => path.display().to_string(),
@@ -321,7 +321,7 @@ fn repo_item(
 }
 
 /// Nama branch, atau commit-nya bila HEAD terlepas.
-pub(crate) fn branch_label(branch: &Branch) -> String {
+pub(super) fn branch_label(branch: &Branch) -> String {
     if branch.is_detached() {
         format!("detached at {}", branch.label())
     } else {
@@ -330,7 +330,7 @@ pub(crate) fn branch_label(branch: &Branch) -> String {
 }
 
 /// Commit yang belum di-pull (↓) dan belum di-push (↑), bila ada.
-pub(crate) fn sync_label(branch: &Branch) -> Option<String> {
+pub(super) fn sync_label(branch: &Branch) -> Option<String> {
     let parts = [('↓', branch.behind), ('↑', branch.ahead)]
         .into_iter()
         .filter(|(_, count)| *count > 0)
@@ -340,7 +340,7 @@ pub(crate) fn sync_label(branch: &Branch) -> Option<String> {
 }
 
 /// Selisih pointer submodule dalam kata-kata, bukan hash.
-pub(crate) fn drift_label(drift: Option<Drift>) -> String {
+pub(super) fn drift_label(drift: Option<Drift>) -> String {
     let commits = |count: u32, kind: &str| match count {
         1 => format!("1 {kind} commit"),
         _ => format!("{count} {kind} commits"),

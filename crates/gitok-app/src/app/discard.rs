@@ -3,11 +3,12 @@
 use gitok_core::{Area, Change, ChangeKind, Hunk};
 use gpui_kit::{Context, Window};
 
-use crate::{app::Gitok, dialog::Question, queue::Action, trash};
+use super::{Gitok, dialog::Question, queue::Action};
+use crate::platform::trash;
 
 impl Gitok {
     /// Buang perubahan satu file.
-    pub(crate) fn discard_file(
+    pub(super) fn discard_file(
         &mut self,
         change: &Change,
         window: &mut Window,
@@ -28,7 +29,7 @@ impl Gitok {
 
     /// Buang semua yang belum di-stage di repo ini, seperti yang terlihat saat
     /// tombolnya ditekan.
-    pub(crate) fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changes = self
             .selected_repo()
             .and_then(|repo| repo.status())
@@ -41,7 +42,7 @@ impl Gitok {
         self.confirm(question, repo, Action::Discard(changes), window, cx);
     }
 
-    pub(crate) fn discard_part(
+    pub(super) fn discard_part(
         &mut self,
         change: &Change,
         hunk: Hunk,
@@ -75,7 +76,7 @@ impl Gitok {
     }
 }
 
-pub(crate) fn discardable(changes: &[Change]) -> Vec<Change> {
+pub(super) fn discardable(changes: &[Change]) -> Vec<Change> {
     let found = changes.iter().filter(|change| change.can_discard());
     found.cloned().collect()
 }

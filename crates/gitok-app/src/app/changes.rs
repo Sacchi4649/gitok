@@ -4,29 +4,24 @@ use std::path::{Path, PathBuf};
 
 use gitok_core::{Area, Change, ChangeKind, Drift, RepoNode, RepoStatus};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    AnyElement, App, Context, Div, Entity, Hsla, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, h_flex,
         input::{Textarea, TextareaState},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px,
 };
 
-use crate::{
-    app::Gitok,
-    components::{self, Pressable as _, ROW, blank, hint, icon_button, link, row_hint},
-    diff::Source,
-    discard::discardable,
-    queue::Action,
-    repositories::drift_label,
+use super::{
+    Gitok, diff::Source, discard::discardable, queue::Action, repositories::drift_label,
     rules::is_ready_without_changes,
 };
+use crate::components::{self, Pressable as _, blank, hint, icon_button, link, row_hint};
 
 const DETACHED: &str = "HEAD is detached. Commits made here belong to no branch and are easy to \
                         lose, so switch to a branch before committing.";
@@ -123,7 +118,7 @@ fn is_outdated(submodule: &RepoNode) -> bool {
 }
 
 /// Ringkasan di footer.
-pub(crate) fn summary(status: &RepoStatus) -> String {
+pub(super) fn summary(status: &RepoStatus) -> String {
     let parts = [
         (status.conflicts.len(), "in conflict"),
         (status.staged.len(), "staged"),
@@ -144,7 +139,7 @@ pub(crate) fn summary(status: &RepoStatus) -> String {
 
 impl Gitok {
     /// Daftar perubahan dan kotak pesan commit.
-    pub(crate) fn render_changes(
+    pub(super) fn render_changes(
         &self,
         repo: &RepoNode,
         status: &RepoStatus,
@@ -201,26 +196,15 @@ impl Gitok {
     ) -> AnyElement {
         let rows = rows(repo, status, |path| self.project.workspace()?.find(path));
         let owner = cx.entity().downgrade();
-        let tab = &self.navigation.tab;
+        let tab = self.navigation.tab();
         let opened = tab
             .file
             .as_ref()
             .map(|opened| (opened.source.clone(), opened.change.path.clone()));
-        let list = div()
-            .relative()
-            .size_full()
-            .px(px(12.))
-            .child(
-                uniform_list("changes", rows.len(), move |range, _, cx| {
-                    range
-                        .map(|ix| render_row(ix, &rows[ix], opened.as_ref(), &owner, cx))
-                        .collect()
-                })
-                .size_full()
-                .track_scroll(&tab.changes_scroll),
-            )
-            .child(Scrollbar::vertical(&tab.changes_scroll));
-        self.render_files(list.into_any_element(), cx)
+        let list = components::list("changes", rows.len(), &tab.changes_scroll, move |ix, cx| {
+            render_row(ix, &rows[ix], opened.as_ref(), &owner, cx)
+        });
+        self.render_files(list, cx)
     }
 
     /// Pindahkan submodule ke commit yang dicatat repo terpilih.
@@ -278,7 +262,6 @@ fn render_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (hover, press) = (theme.list_hover, theme.border);
     match row {
         Row::Group {
             area,
@@ -294,28 +277,10 @@ fn render_row(
                 Area::Staged => ("Staged", Some("Unstage all")),
                 Area::Unstaged => ("Changes", Some("Stage all")),
             };
-            h_flex()
-                .w_full()
-                .h(px(ROW))
-                .items_end()
-                .justify_between()
-                .pl_3()
-                .pr_2()
-                .pb_1()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if area == Area::Conflicts {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
+            components::group(format!("{title} ({count})"), cx)
+                .when(area == Area::Conflicts, |this| {
+                    this.text_color(theme.danger)
                 })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(format!("{title} ({count})")),
-                )
                 .when(!submodules.is_empty(), |this| {
                     let update =
                         link("update", "Update submodules", cx).on_click(move |_, window, cx| {
@@ -353,11 +318,8 @@ fn render_row(
             let toggle = stage_button(*area, change, owner, cx);
             let (owner, area, target) = (owner.clone(), *area, change.clone());
             let line = change_line(ix, change, cx)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(press))
                 .when(active, |this| this.bg(theme.muted))
-                .pressable(describe(change), cx)
+                .pressable_row(describe(change), cx)
                 .child(h_flex().flex_none().children(discard).child(toggle))
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
@@ -377,10 +339,7 @@ fn render_row(
             let update = can_update.then(|| update_button(change, owner, cx));
             let (owner, repo) = (owner.clone(), repo.clone());
             let line = change_line(ix, change, cx)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(press))
-                .pressable(format!("{}, {note}", describe(change)), cx)
+                .pressable_row(format!("{}, {note}", describe(change)), cx)
                 .child(
                     h_flex()
                         .flex_none()
@@ -463,16 +422,9 @@ fn stage_button(
 }
 
 /// Huruf status, lalu path dengan nama filenya ditebalkan.
-pub(crate) fn change_line(ix: usize, change: &Change, cx: &App) -> gpui_kit::Stateful<Div> {
+pub(super) fn change_line(ix: usize, change: &Change, cx: &App) -> gpui_kit::Stateful<Div> {
     let (letter, color) = badge(change.kind, cx);
-    h_flex()
-        .id(ix)
-        .w_full()
-        .h(px(ROW))
-        .pl_3()
-        .pr_2()
-        .gap_3()
-        .rounded_lg()
+    components::row(ix, cx)
         .child(row_hint(describe(change)))
         .child(
             div()
@@ -491,7 +443,7 @@ pub(crate) fn change_line(ix: usize, change: &Change, cx: &App) -> gpui_kit::Sta
 }
 
 /// Path lengkap dan apa yang terjadi padanya.
-pub(crate) fn describe(change: &Change) -> String {
+pub(super) fn describe(change: &Change) -> String {
     let kind = match change.kind {
         ChangeKind::Added => "added",
         ChangeKind::Modified => "modified",

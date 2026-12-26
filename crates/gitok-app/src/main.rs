@@ -2,40 +2,21 @@
 extern crate gpui_kit as gpui;
 
 mod app;
-mod branches;
-mod changes;
 mod channel;
 mod check;
-mod closing;
 mod components;
-mod dialog;
-mod diff;
-mod discard;
-mod drafts;
-mod history;
-mod listing;
-mod navigation;
-mod operations;
-mod page;
-mod project;
-mod queue;
-mod repositories;
-mod rules;
-mod shortcuts;
-mod stashes;
-mod termination;
+mod platform;
 mod theme;
-mod trash;
-mod updates;
-mod window;
-mod worktrees;
 
 use std::path::PathBuf;
 
 use gpui_kit::{App, AppContext as _, QuitMode, TaskExt as _, Window};
 
 use app::Gitok;
-use shortcuts::Quit;
+use platform::{
+    shortcuts::{self, Quit},
+    termination, window,
+};
 
 const USAGE: &str = "Usage: gitok [folder]";
 

@@ -14,10 +14,10 @@ use gitok_core::{
     Stash,
 };
 
-use crate::trash::SystemTrash;
+use crate::platform::trash::SystemTrash;
 
 #[derive(Clone)]
-pub(crate) enum Action {
+pub(super) enum Action {
     Stage(Vec<Change>),
     Unstage(Vec<Change>),
     /// Kembalikan ke versi yang di-stage atau di-commit.
@@ -59,7 +59,7 @@ pub(crate) enum Action {
 }
 
 /// Akhir dari tindakan yang tidak gagal.
-pub(crate) enum Outcome {
+pub(super) enum Outcome {
     Done,
     Pulled(PushTarget),
     /// Pull berhenti di tengah merge; ini pesan commit untuk menyelesaikannya.
@@ -87,7 +87,7 @@ impl From<Restored> for Outcome {
 
 /// Golongan tindakan. Semua aturan hanya bergantung pada ini.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub(super) enum Kind {
     /// Stage, unstage, dan discard. Sebanyak apa pun boleh mengantre.
     Edit,
     Commit,
@@ -106,7 +106,7 @@ pub(crate) enum Kind {
 /// karena git mengunci area stage selama menulis. Jalur dan repo yang berbeda
 /// tidak saling menunggu, supaya push yang lambat tidak menahan stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Lane {
+pub(super) enum Lane {
     /// Mengubah file atau area stage.
     Files,
     /// Hanya bertukar commit dengan remote.
@@ -115,7 +115,7 @@ pub(crate) enum Lane {
     Worktrees,
 }
 
-pub(crate) type LaneKey = (PathBuf, Lane);
+pub(super) type LaneKey = (PathBuf, Lane);
 
 impl Kind {
     fn lane(self) -> Lane {
@@ -176,7 +176,7 @@ const IS_CLOSING: &str = "Gitok is about to quit";
 const IN_PUSH_ALL: &str = "Wait for Push all to finish";
 
 impl Action {
-    pub(crate) fn kind(&self) -> Kind {
+    pub(super) fn kind(&self) -> Kind {
         match self {
             Self::Stage(_)
             | Self::Unstage(_)
@@ -261,7 +261,7 @@ impl Action {
     }
 
     /// Sebutannya di tengah kalimat, misalnya "commit".
-    pub(crate) fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Stage(_) | Self::StageHunk(..) => "stage",
             Self::Unstage(_) | Self::UnstageHunk(..) => "unstage",
@@ -285,9 +285,9 @@ impl Action {
 }
 
 /// Satu tindakan yang sudah diterima.
-pub(crate) struct Job {
-    pub(crate) repo: PathBuf,
-    pub(crate) action: Action,
+pub(super) struct Job {
+    pub(super) repo: PathBuf,
+    pub(super) action: Action,
     cancel: Cancel,
     started: OnceLock<Instant>,
 }
@@ -296,11 +296,11 @@ pub(crate) struct Job {
 const SLOW: Duration = Duration::from_secs(10);
 
 impl Job {
-    pub(crate) fn run(&self) -> Result<Outcome, GitError> {
+    pub(super) fn run(&self) -> Result<Outcome, GitError> {
         self.action.run(&self.repo, &self.cancel)
     }
 
-    pub(crate) fn can_cancel(&self) -> bool {
+    pub(super) fn can_cancel(&self) -> bool {
         self.action.can_cancel() && self.cancel.is_open()
     }
 
@@ -309,7 +309,7 @@ impl Job {
     }
 
     /// Misalnya "Pushing... 1:05".
-    pub(crate) fn progress(&self) -> Option<String> {
+    pub(super) fn progress(&self) -> Option<String> {
         let progress = self.action.progress()?;
         Some(if self.cancel.is_requested() {
             "Cancelling...".into()
@@ -323,7 +323,7 @@ impl Job {
 }
 
 /// Bagaimana sebuah tindakan berakhir, sejauh yang penting bagi antrean.
-pub(crate) enum Ending {
+pub(super) enum Ending {
     Done,
     /// Yang sekarang bisa dikirim, bila pull ini bagian dari Sync.
     Pulled(PushTarget),
@@ -343,20 +343,20 @@ impl From<&Result<Outcome, GitError>> for Ending {
 
 /// Yang berubah setelah sebuah tindakan selesai.
 #[derive(Default)]
-pub(crate) struct Finished {
+pub(super) struct Finished {
     /// Tidak ada lagi yang mengantre di jalurnya.
-    pub(crate) is_idle: bool,
+    pub(super) is_idle: bool,
     /// Langkah berikutnya, yang sudah termasuk dalam permintaan pengguna.
-    pub(crate) then: Option<(PathBuf, Action)>,
+    pub(super) then: Option<(PathBuf, Action)>,
     /// Tidak jadi dikerjakan, karena mengandalkan yang baru saja gagal.
-    pub(crate) dropped: Vec<&'static str>,
+    pub(super) dropped: Vec<&'static str>,
     /// Sisa Push All yang tidak jadi dikirim.
-    pub(crate) not_pushed: Vec<PathBuf>,
+    pub(super) not_pushed: Vec<PathBuf>,
 }
 
 /// Semua tindakan yang belum selesai.
 #[derive(Default)]
-pub(crate) struct Operations {
+pub(super) struct Operations {
     /// Yang terdepan sedang dikerjakan. Jalur yang kosong tidak disimpan.
     lanes: HashMap<LaneKey, VecDeque<Arc<Job>>>,
     /// Sisa Push All; yang terdepan sedang dikirim.
@@ -369,7 +369,7 @@ pub(crate) struct Operations {
 impl Operations {
     /// Alasan tindakan baru belum bisa diterima. Dipakai oleh tombol maupun
     /// saat menerima tindakannya, supaya keduanya tidak pernah berbeda.
-    pub(crate) fn refusal(&self, repo: &Path, new: Kind) -> Option<&'static str> {
+    pub(super) fn refusal(&self, repo: &Path, new: Kind) -> Option<&'static str> {
         if self.is_closing {
             return Some(IS_CLOSING);
         }
@@ -392,13 +392,13 @@ impl Operations {
             .flat_map(|(_, queue)| queue.iter().map(|job| job.action.kind()))
     }
 
-    pub(crate) fn is_doing(&self, repo: &Path, kind: Kind) -> bool {
+    pub(super) fn is_doing(&self, repo: &Path, kind: Kind) -> bool {
         self.kinds(Some(repo)).any(|active| active == kind)
     }
 
     /// Masukkan ke antrean tanpa memeriksa aturannya; itu tugas pemanggil.
     /// Mengembalikan jalurnya bila belum ada yang mengerjakannya.
-    pub(crate) fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
+    pub(super) fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
         let lane = (repo.clone(), action.kind().lane());
         let queue = self.lanes.entry(lane.clone()).or_default();
         queue.push_back(Arc::new(Job {
@@ -411,14 +411,14 @@ impl Operations {
     }
 
     /// Yang harus dikerjakan sekarang di jalur ini.
-    pub(crate) fn next(&self, lane: &LaneKey) -> Option<Arc<Job>> {
+    pub(super) fn next(&self, lane: &LaneKey) -> Option<Arc<Job>> {
         let job = self.lanes.get(lane)?.front()?;
         job.started.get_or_init(Instant::now);
         Some(job.clone())
     }
 
     /// Catat akhir dari yang terdepan di jalur ini.
-    pub(crate) fn finish(&mut self, lane: &LaneKey, ending: Ending) -> Finished {
+    pub(super) fn finish(&mut self, lane: &LaneKey, ending: Ending) -> Finished {
         let mut finished = Finished::default();
         let Some(queue) = self.lanes.get_mut(lane) else {
             return finished;
@@ -471,7 +471,7 @@ impl Operations {
     }
 
     /// Kirim semuanya sesuai urutannya. Mengembalikan yang pertama.
-    pub(crate) fn push_all(
+    pub(super) fn push_all(
         &mut self,
         targets: Vec<(PathBuf, PushTarget)>,
     ) -> Option<(PathBuf, Action)> {
@@ -480,18 +480,18 @@ impl Operations {
     }
 
     /// Repo yang sedang dikirim oleh Push All, dan jumlah yang tersisa.
-    pub(crate) fn pushing_all(&self) -> Option<(&Path, usize)> {
+    pub(super) fn pushing_all(&self) -> Option<(&Path, usize)> {
         let (repo, _) = self.push_all.front()?;
         Some((repo, self.push_all.len()))
     }
 
     /// Hentikan Push All, termasuk yang sedang dikirim bila masih bisa.
     /// Push All sudah diminta berhenti, tetapi yang berjalan belum selesai.
-    pub(crate) fn is_stopping(&self) -> bool {
+    pub(super) fn is_stopping(&self) -> bool {
         self.stops_push_all
     }
 
-    pub(crate) fn stop_push_all(&mut self) {
+    pub(super) fn stop_push_all(&mut self) {
         if let Some((repo, _)) = self.push_all.front() {
             let lane = (repo.clone(), Lane::Remote);
             self.stops_push_all = true;
@@ -503,7 +503,7 @@ impl Operations {
 
     /// Yang sedang berjalan di repo ini bila perlu waktu, dan jumlah yang
     /// menunggunya.
-    pub(crate) fn current(&self, repo: &Path) -> Option<(&Job, usize)> {
+    pub(super) fn current(&self, repo: &Path) -> Option<(&Job, usize)> {
         [Lane::Files, Lane::Remote, Lane::Worktrees]
             .into_iter()
             .find_map(|lane| {
@@ -516,7 +516,7 @@ impl Operations {
 
     /// Batalkan yang sedang berjalan di repo ini bila masih bisa. Bila tidak,
     /// batalkan yang masih menunggu di belakangnya.
-    pub(crate) fn cancel(&mut self, repo: &Path) {
+    pub(super) fn cancel(&mut self, repo: &Path) {
         let Some((job, waiting)) = self.current(repo) else {
             return;
         };
@@ -529,38 +529,38 @@ impl Operations {
         }
     }
 
-    pub(crate) fn is_idle(&self) -> bool {
+    pub(super) fn is_idle(&self) -> bool {
         self.lanes.is_empty()
     }
 
     /// Ada yang cukup lama sehingga lamanya ditampilkan.
-    pub(crate) fn is_slow(&self) -> bool {
+    pub(super) fn is_slow(&self) -> bool {
         self.active().any(|job| job.elapsed() >= SLOW)
     }
 
     /// Yang sedang dikerjakan di semua repo.
-    pub(crate) fn active(&self) -> impl Iterator<Item = &Job> {
+    pub(super) fn active(&self) -> impl Iterator<Item = &Job> {
         self.lanes
             .values()
             .filter_map(|queue| queue.front().map(|job| &**job))
     }
 
     /// Jumlah yang sudah diterima tetapi belum mulai.
-    pub(crate) fn waiting(&self) -> usize {
+    pub(super) fn waiting(&self) -> usize {
         let queued = self.lanes.values().map(|queue| queue.len() - 1);
         queued.sum::<usize>() + self.push_all.len().saturating_sub(1)
     }
 
     /// Selesaikan yang sudah diterima, dan tolak yang baru.
-    pub(crate) fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.is_closing = true;
     }
 
-    pub(crate) fn keep_open(&mut self) {
+    pub(super) fn keep_open(&mut self) {
         self.is_closing = false;
     }
 
-    pub(crate) fn is_closing(&self) -> bool {
+    pub(super) fn is_closing(&self) -> bool {
         self.is_closing
     }
 }

@@ -4,18 +4,17 @@ use std::path::PathBuf;
 
 use gitok_core::{RepoNode, Worktree};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, h_flex, input::Input, scroll::Scrollbar, v_flex},
+    component::{ActiveTheme as _, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px,
 };
 
-use crate::{
-    app::Gitok,
-    components::{ROW, blank, button, hint, icon_button, primary_button},
+use super::{
+    Gitok,
     dialog::Question,
     listing::Listing,
     operations::typed,
@@ -23,10 +22,11 @@ use crate::{
     repositories::short_path,
     rules,
 };
+use crate::components::{self, blank, button, hint, icon_button, primary_button, row_hint};
 
 impl Gitok {
     fn new_worktree(&self, cx: &App) -> Option<Action> {
-        let Some(Ok(Listing::Worktrees(all))) = &self.navigation.tab.listing else {
+        let Some(Ok(Listing::Worktrees(all))) = &self.navigation.tab().listing else {
             return None;
         };
         let branch = typed(&self.worktree_name, cx);
@@ -36,15 +36,14 @@ impl Gitok {
         })
     }
 
-    pub(crate) fn create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.act_here(self.new_worktree(cx), window, cx);
     }
 
     /// Buka worktree sebagai proyek. Bila itu sebuah submodule, yang dibuka
     /// adalah proyek yang memuatnya.
     fn open_worktree(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // Disimpan di tabnya: bila pengguna sudah berpindah, jangan dibuka lagi.
-        self.navigation.tab.opening = cx.spawn_in(window, async move |this, cx| {
+        let opening = cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let project = cx
                 .background_spawn(async move { gitok_core::outermost(&target) })
@@ -53,6 +52,7 @@ impl Gitok {
                 this.open(project, Some(path), window, cx)
             });
         });
+        self.navigation.open_project_later(opening);
     }
 
     /// Folder-nya benar-benar terhapus, jadi tanyakan dulu.
@@ -86,8 +86,8 @@ impl Gitok {
         self.confirm(question, repo, action, window, cx);
     }
 
-    pub(crate) fn render_worktrees(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
-        let tab = &self.navigation.tab;
+    pub(super) fn render_worktrees(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.navigation.tab();
         let all = match &tab.listing {
             Some(Ok(Listing::Worktrees(all))) => all.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
@@ -110,26 +110,19 @@ impl Gitok {
         };
         let owner = cx.entity().downgrade();
         let count = all.entries.len();
+        let list = components::list("worktrees", count, &tab.listing_scroll, move |ix, cx| {
+            render_row(ix, &all.entries[ix], blocked.is_some(), &owner, cx)
+        });
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .px_6()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.worktree_name)
-                                .cleanable(true)
-                                .text_sm()
-                                .aria_label("Branch for the new worktree"),
-                        ),
-                    )
-                    .child(hint(
-                        create,
-                        refusal.unwrap_or("Uses the branch if it exists, or creates it here"),
-                    )),
-            )
+            .child(components::entry(
+                &self.worktree_name,
+                "Branch for the new worktree",
+                hint(
+                    create,
+                    refusal.unwrap_or("Uses the branch if it exists, or creates it here"),
+                ),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -141,25 +134,7 @@ impl Gitok {
                     .text_color(cx.theme().muted_foreground)
                     .child(explanation),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(12.))
-                    .child(
-                        uniform_list("worktrees", count, move |range, _, cx| {
-                            range
-                                .map(|ix| {
-                                    render_row(ix, &all.entries[ix], blocked.is_some(), &owner, cx)
-                                })
-                                .collect()
-                        })
-                        .size_full()
-                        .track_scroll(&tab.listing_scroll),
-                    )
-                    .child(Scrollbar::vertical(&tab.listing_scroll)),
-            )
+            .child(div().flex_1().min_h_0().child(list))
             .into_any_element()
     }
 }
@@ -172,7 +147,7 @@ fn render_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (hover, dim) = (theme.list_hover, theme.muted_foreground);
+    let dim = theme.muted_foreground;
     let note = [
         (worktree.is_missing, "folder not found"),
         (worktree.is_locked, "locked"),
@@ -188,50 +163,19 @@ fn render_row(
         .path
         .file_name()
         .unwrap_or(worktree.path.as_os_str());
-    let line = h_flex()
-        .id(ix)
-        .w_full()
-        .h(px(ROW))
-        .pl_3()
-        .pr_2()
-        .gap_3()
-        .rounded_lg()
-        .text_sm()
-        .hover(move |style| style.bg(hover))
-        .child(
-            Icon::new(if worktree.is_current {
-                IconName::Check
-            } else {
-                IconName::Folder
-            })
-            .size(px(13.))
-            .flex_none()
-            .text_color(if worktree.is_current {
-                theme.primary
-            } else {
-                dim
-            }),
-        )
-        .child(
-            div()
-                .flex_none()
-                .max_w_1_2()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(name.display().to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .text_color(dim)
-                .child(match &worktree.branch {
-                    Some(branch) => format!("on {branch}"),
-                    None => format!("detached at {}", worktree.oid.get(..7).unwrap_or_default()),
-                }),
-        )
+    let (icon, color) = match worktree.is_current {
+        true => (IconName::Check, theme.primary),
+        false => (IconName::Folder, dim),
+    };
+    let head = match &worktree.branch {
+        Some(branch) => format!("on {branch}"),
+        None => format!("detached at {}", worktree.oid.get(..7).unwrap_or_default()),
+    };
+    components::row(ix, cx)
+        .child(row_hint(worktree.path.display().to_string()))
+        .child(components::row_icon(icon, color))
+        .child(components::row_name(name.display().to_string()))
+        .child(components::row_facts(head, cx))
         .when(!note.is_empty(), |this| {
             this.child(
                 div()
@@ -265,6 +209,6 @@ fn render_row(
                     },
                 ),
             )
-        });
-    hint(line, worktree.path.display().to_string()).into_any_element()
+        })
+        .into_any_element()
 }

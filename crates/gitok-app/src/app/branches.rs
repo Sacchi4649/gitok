@@ -2,22 +2,22 @@
 
 use gitok_core::{BranchEntry, RepoNode};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, h_flex, input::Input, scroll::Scrollbar, v_flex},
+    component::{ActiveTheme as _, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px,
 };
 
-use crate::{
-    app::Gitok,
-    components::{ROW, blank, button, hint, primary_button},
+use super::{
+    Gitok,
     listing::Listing,
     operations::typed,
     queue::{Action, Kind},
 };
+use crate::components::{self, blank, button, hint, primary_button};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
@@ -48,12 +48,12 @@ impl Gitok {
         Action::CreateBranch(typed(&self.branch_name, cx))
     }
 
-    pub(crate) fn create_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.act_here(Some(self.new_branch(cx)), window, cx);
     }
 
-    pub(crate) fn render_branches(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
-        let tab = &self.navigation.tab;
+    pub(super) fn render_branches(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.navigation.tab();
         let all = match &tab.listing {
             Some(Ok(Listing::Branches(all))) => all.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
@@ -76,42 +76,25 @@ impl Gitok {
             };
             blank(text, cx).into_any_element()
         } else {
-            div()
-                .relative()
-                .size_full()
-                .px(px(12.))
-                .child(
-                    uniform_list("branches", rows.len(), move |range, _, cx| {
-                        range
-                            .map(|ix| render_row(ix, &rows[ix], blocked, &owner, cx))
-                            .collect()
-                    })
-                    .size_full()
-                    .track_scroll(&tab.listing_scroll),
-                )
-                .child(Scrollbar::vertical(&tab.listing_scroll))
-                .into_any_element()
+            components::list(
+                "branches",
+                rows.len(),
+                &tab.listing_scroll,
+                move |ix, cx| render_row(ix, &rows[ix], blocked, &owner, cx),
+            )
         };
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .flex_none()
-                    .px_6()
-                    .pb_1()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.branch_name)
-                                .cleanable(true)
-                                .text_sm()
-                                .aria_label("Branch name"),
-                        ),
-                    )
-                    .child(hint(
+                components::entry(
+                    &self.branch_name,
+                    "Branch name",
+                    hint(
                         create,
                         refusal.unwrap_or("Starts at the current commit and keeps your changes"),
-                    )),
+                    ),
+                )
+                .pb_1(),
             )
             .child(div().flex_1().min_h_0().child(list))
             .into_any_element()
@@ -126,20 +109,10 @@ fn render_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (hover, dim) = (theme.list_hover, theme.muted_foreground);
+    let dim = theme.muted_foreground;
     let branch = match row {
         Row::Group(title, count) => {
-            return h_flex()
-                .w_full()
-                .h(px(ROW))
-                .items_end()
-                .px_3()
-                .pb_1()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(dim)
-                .child(format!("{title} ({count})"))
-                .into_any_element();
+            return components::group(format!("{title} ({count})"), cx).into_any_element();
         }
         Row::Branch(branch) => branch,
     };
@@ -181,47 +154,17 @@ fn render_row(
         };
         hint(switch, blocked.unwrap_or(tip))
     };
-    h_flex()
-        .id(ix)
-        .w_full()
-        .h(px(ROW))
-        .pl_3()
-        .pr_2()
-        .gap_3()
-        .rounded_lg()
-        .text_sm()
-        .hover(move |style| style.bg(hover))
-        .child(
-            Icon::new(if branch.is_current {
-                IconName::Check
-            } else {
-                IconName::GitBranch
-            })
-            .size(px(13.))
-            .flex_none()
-            .text_color(if branch.is_current {
-                theme.primary
-            } else {
-                dim
-            }),
-        )
-        .child(
-            div()
-                .flex_none()
-                .max_w_1_2()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(branch.name.clone()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .text_color(dim)
-                .child(format!("{}  ·  {}", branch.updated, branch.subject)),
-        )
+    let (icon, color) = match branch.is_current {
+        true => (IconName::Check, theme.primary),
+        false => (IconName::GitBranch, dim),
+    };
+    components::row(ix, cx)
+        .child(components::row_icon(icon, color))
+        .child(components::row_name(branch.name.clone()))
+        .child(components::row_facts(
+            format!("{}  ·  {}", branch.updated, branch.subject),
+            cx,
+        ))
         .child(end)
         .into_any_element()
 }

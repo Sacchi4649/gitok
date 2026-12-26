@@ -11,17 +11,19 @@ use gpui_kit::{
     px,
 };
 
-use crate::{
-    app::Gitok,
-    components::{self, Pressable as _, blank, button, counted, hint, primary_button},
+use super::{
+    Gitok,
     navigation::Page,
     queue::{Action, Kind},
     repositories::{branch_label, drift_label},
-    shortcuts,
+};
+use crate::{
+    components::{self, Pressable as _, blank, button, counted, hint, primary_button},
+    platform::shortcuts,
 };
 
 impl Gitok {
-    pub(crate) fn render_page(
+    pub(super) fn render_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

@@ -7,18 +7,18 @@ use gpui_kit::{
     component::{WindowExt as _, button::ButtonVariant},
 };
 
-use crate::{app::Gitok, queue::Action};
+use super::{Gitok, queue::Action};
 
-pub(crate) struct Question {
-    pub(crate) title: String,
-    pub(crate) description: String,
+pub(super) struct Question {
+    pub(super) title: String,
+    pub(super) description: String,
     /// Tulisan di tombol yang menjalankannya.
-    pub(crate) button: &'static str,
+    pub(super) button: &'static str,
 }
 
 impl Gitok {
     /// Jalankan `action` di `repo` hanya bila pengguna menyetujuinya.
-    pub(crate) fn confirm(
+    pub(super) fn confirm(
         &self,
         question: Question,
         repo: PathBuf,

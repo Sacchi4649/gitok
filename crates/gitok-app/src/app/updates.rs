@@ -10,8 +10,8 @@ use gpui_kit::{
     div, px,
 };
 
+use super::Gitok;
 use crate::{
-    app::Gitok,
     channel,
     components::{Pressable as _, hint},
 };
@@ -21,7 +21,7 @@ const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(10 * 60);
 
 /// Cek saat aplikasi dibuka, lalu sekali sehari selama aplikasi hidup.
-pub(crate) fn watch(cx: &mut Context<Gitok>) -> Task<()> {
+pub(super) fn watch(cx: &mut Context<Gitok>) -> Task<()> {
     let Some(repository) = repository() else {
         return Task::ready(());
     };
@@ -72,7 +72,7 @@ fn repository() -> Option<String> {
 }
 
 /// Penanda kecil di sidebar selama ada versi baru, seperti di Togok.
-pub(crate) fn marker(version: Version, cx: &mut Context<Gitok>) -> impl IntoElement {
+pub(super) fn marker(version: Version, cx: &mut Context<Gitok>) -> impl IntoElement {
     let theme = cx.theme();
     let hover = theme.muted;
     hint(

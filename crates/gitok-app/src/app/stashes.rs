@@ -2,26 +2,28 @@
 
 use gitok_core::{RepoNode, RepoStatus, Stash};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    AnyElement, App, Context, Div, FontWeight, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, h_flex, input::Input, scroll::Scrollbar, v_flex},
+    component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px,
 };
 
-use crate::{
-    app::Gitok,
-    components::{Pressable as _, ROW, blank, button, counted, hint, icon_button, primary_button},
+use super::{
+    Gitok,
     dialog::Question,
     listing::Listing,
     operations::typed,
     queue::{Action, Kind},
     rules,
 };
+use crate::components::{
+    self, Pressable as _, blank, button, counted, hint, icon_button, primary_button,
+};
 
-pub(crate) fn title(stash: &Stash) -> String {
+pub(super) fn title(stash: &Stash) -> String {
     match &stash.message {
         Some(message) => message.clone(),
         None => "No message".into(),
@@ -29,7 +31,7 @@ pub(crate) fn title(stash: &Stash) -> String {
 }
 
 /// Tempat stash dibuat.
-pub(crate) fn origin(stash: &Stash) -> String {
+pub(super) fn origin(stash: &Stash) -> String {
     match &stash.branch {
         Some(branch) => format!("on {branch}"),
         None => "on a detached HEAD".into(),
@@ -41,7 +43,7 @@ impl Gitok {
         Action::Stash(typed(&self.stash_message, cx))
     }
 
-    pub(crate) fn create_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.act_here(Some(self.new_stash(cx)), window, cx);
     }
 
@@ -64,13 +66,13 @@ impl Gitok {
         self.confirm(question, repo, action, window, cx);
     }
 
-    pub(crate) fn render_stashes(
+    pub(super) fn render_stashes(
         &self,
         repo: &RepoNode,
         status: &RepoStatus,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tab = &self.navigation.tab;
+        let tab = self.navigation.tab();
         if let Some(opened) = &tab.commit {
             return self.render_commit(opened, cx);
         }
@@ -97,52 +99,32 @@ impl Gitok {
             )
             .into_any_element()
         } else {
-            div()
-                .relative()
-                .size_full()
-                .px(px(12.))
-                .child(
-                    uniform_list("stashes", all.len(), move |range, _, cx| {
-                        range
-                            .map(|ix| render_row(ix, &all[ix], blocked, &owner, cx))
-                            .collect()
-                    })
-                    .size_full()
-                    .track_scroll(&tab.listing_scroll),
-                )
-                .child(Scrollbar::vertical(&tab.listing_scroll))
-                .into_any_element()
+            components::list("stashes", all.len(), &tab.listing_scroll, move |ix, cx| {
+                render_row(ix, &all[ix], blocked, &owner, cx)
+            })
         };
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .flex_none()
-                    .px_6()
-                    .pb_2()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.stash_message)
-                                .cleanable(true)
-                                .text_sm()
-                                .aria_label("Message for the new stash"),
-                        ),
-                    )
-                    .child(hint(
+                components::entry(
+                    &self.stash_message,
+                    "Message for the new stash",
+                    hint(
                         create,
                         refusal.unwrap_or(
                             "Set every change aside, including new files, and go back to the last \
                              commit",
                         ),
-                    )),
+                    ),
+                )
+                .pb_2(),
             )
             .child(div().flex_1().min_h_0().child(list))
             .into_any_element()
     }
 
     /// Tombol untuk stash yang sedang dibuka.
-    pub(crate) fn render_stash_buttons(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_stash_buttons(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
         let selected = self.navigation.repo();
         let blocked = selected.and_then(|repo| self.refusal(repo, Kind::Stash));
         stash_buttons(stash, blocked, &cx.entity().downgrade(), cx)
@@ -203,50 +185,19 @@ fn render_row(
     owner: &WeakEntity<Gitok>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (hover, press, dim) = (theme.list_hover, theme.border, theme.muted_foreground);
+    let dim = cx.theme().muted_foreground;
     let (day, time) = (&stash.commit.day, &stash.commit.time);
     let facts = format!("{}  ·  {day} {time}", origin(stash));
     let (opener, target) = (owner.clone(), stash.clone());
-    h_flex()
-        .id(ix)
-        .w_full()
-        .h(px(ROW))
-        .pl_3()
-        .pr_2()
-        .gap_3()
-        .rounded_lg()
-        .text_sm()
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(press))
-        .pressable(format!("{}, {facts}", title(stash)), cx)
+    components::row(ix, cx)
+        .pressable_row(format!("{}, {facts}", title(stash)), cx)
+        .child(components::row_icon(IconName::Archive, dim))
         .child(
-            Icon::new(IconName::Archive)
-                .size(px(13.))
-                .flex_none()
-                .text_color(dim),
+            components::row_name(title(stash)).when(stash.message.is_none(), |this| {
+                this.font_weight(FontWeight::NORMAL).text_color(dim)
+            }),
         )
-        .child(
-            div()
-                .flex_none()
-                .max_w_1_2()
-                .truncate()
-                .when(stash.message.is_some(), |this| {
-                    this.font_weight(FontWeight::MEDIUM)
-                })
-                .when(stash.message.is_none(), |this| this.text_color(dim))
-                .child(title(stash)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .text_color(dim)
-                .child(facts),
-        )
+        .child(components::row_facts(facts, cx))
         .child(stash_buttons(stash, blocked, owner, cx))
         .on_click(move |_, _, cx| {
             let _ = opener.update(cx, |this, cx| this.open_stash(target.clone(), cx));

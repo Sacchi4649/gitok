@@ -2,11 +2,11 @@
 //! tindakan itu sendiri. Tombol, pintasan keyboard, dan penerimaan tindakan
 //! memakai aturan yang sama lewat `Gitok::refusal_of`.
 //!
-//! Aturan tentang tindakan lain yang belum selesai ada di [`crate::queue`].
+//! Aturan tentang tindakan lain yang belum selesai ada di [`super::queue`].
 
 use gitok_core::{Ongoing, RepoStatus, Worktree};
 
-use crate::{
+use super::{
     listing::Listing,
     queue::{Action, Kind},
 };
@@ -23,7 +23,7 @@ const STASH_NEEDS_COMMIT: &str = "Make a first commit before stashing";
 const NOTHING_TO_STASH: &str = "There is nothing to stash";
 
 /// Alasan yang berlaku untuk semua tindakan golongan `kind` di repo ini.
-pub(crate) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
+pub(super) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
     if !matches!(
         kind,
         Kind::Commit | Kind::Checkout | Kind::Pull | Kind::Stash
@@ -49,7 +49,7 @@ pub(crate) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
 
 /// Alasan `action` sendiri belum lengkap atau tidak ada gunanya. `listing`
 /// adalah isi tab yang terbuka, bila milik repo ini.
-pub(crate) fn incomplete(
+pub(super) fn incomplete(
     status: &RepoStatus,
     listing: Option<&Listing>,
     action: &Action,
@@ -100,7 +100,7 @@ fn first<const N: usize>(reasons: [(bool, &'static str); N]) -> Option<&'static 
 }
 
 /// Alasan `worktree` tidak bisa dihapus.
-pub(crate) fn kept(worktree: &Worktree) -> Option<&'static str> {
+pub(super) fn kept(worktree: &Worktree) -> Option<&'static str> {
     if worktree.is_main {
         Some("The main folder of a repository cannot be removed")
     } else if worktree.is_current {
@@ -113,13 +113,13 @@ pub(crate) fn kept(worktree: &Worktree) -> Option<&'static str> {
 }
 
 /// Merge tetap perlu di-commit walau hasilnya tidak mengubah apa pun.
-pub(crate) fn is_ready_without_changes(status: &RepoStatus) -> bool {
+pub(super) fn is_ready_without_changes(status: &RepoStatus) -> bool {
     status.conflicts.is_empty() && status.ongoing == Some(Ongoing::Merge)
 }
 
 /// Jumlah perubahan yang akan disisihkan. Pointer submodule yang belum
 /// di-stage tidak ikut.
-pub(crate) fn stashable(status: &RepoStatus) -> usize {
+pub(super) fn stashable(status: &RepoStatus) -> usize {
     let unstaged = status.unstaged.iter();
     // File yang sebagian di-stage muncul di kedua daftar.
     status.staged.len()

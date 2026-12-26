@@ -1,3 +1,26 @@
+//! Keadaan aplikasi. Setiap modul di bawahnya mengurus satu bagian darinya, dan
+//! hanya mereka yang bisa menyentuh isi [`Gitok`].
+
+mod branches;
+mod changes;
+mod closing;
+mod dialog;
+mod diff;
+mod discard;
+mod drafts;
+mod history;
+mod listing;
+mod navigation;
+mod operations;
+mod page;
+mod project;
+mod queue;
+mod repositories;
+mod rules;
+mod stashes;
+mod updates;
+mod worktrees;
+
 use std::path::PathBuf;
 
 use gitok_core::update::Version;
@@ -17,32 +40,33 @@ use gpui_kit::{
 };
 
 use crate::{
-    drafts::Drafts,
-    navigation::{Navigation, Page},
-    project::Project,
-    queue::Operations,
-    shortcuts::{self, Back, Commit, OpenFolder, Refresh},
-    theme, updates,
+    platform::shortcuts::{self, Back, Commit, OpenFolder, Refresh},
+    theme,
 };
 
+use drafts::Drafts;
+use navigation::{Navigation, Page};
+use project::Project;
+use queue::Operations;
+
 pub(crate) struct Gitok {
-    pub(crate) project: Project,
-    pub(crate) navigation: Navigation,
+    project: Project,
+    navigation: Navigation,
     /// Nama branch baru, sekaligus saringan daftar branch.
-    pub(crate) branch_name: Entity<InputState>,
+    branch_name: Entity<InputState>,
     /// Branch untuk worktree baru.
-    pub(crate) worktree_name: Entity<InputState>,
+    worktree_name: Entity<InputState>,
     /// Pesan untuk stash baru; boleh kosong.
-    pub(crate) stash_message: Entity<InputState>,
-    pub(crate) drafts: Drafts,
-    pub(crate) operations: Operations,
+    stash_message: Entity<InputState>,
+    drafts: Drafts,
+    operations: Operations,
     /// Berjalan selama ada tindakan yang belum selesai.
-    pub(crate) clock: Option<Task<()>>,
+    clock: Option<Task<()>>,
     /// Dialog tentang tindakan yang masih berjalan, saat pengguna mau keluar.
-    pub(crate) closing_dialog: Option<DialogId>,
-    pub(crate) error: Option<SharedString>,
-    pub(crate) update: Option<Version>,
-    pub(crate) repositories_scroll: UniformListScrollHandle,
+    closing_dialog: Option<DialogId>,
+    error: Option<SharedString>,
+    update: Option<Version>,
+    repositories_scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _updates: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -132,7 +156,7 @@ impl Gitok {
 
     /// Nama yang diketik juga menyaring daftar, jadi jangan sampai terbawa ke
     /// repo lain dan menyembunyikan branch di sana.
-    pub(crate) fn clear_names(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_names(&self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [&self.branch_name, &self.worktree_name, &self.stash_message] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }

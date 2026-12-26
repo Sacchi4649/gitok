@@ -10,15 +10,15 @@ use std::path::PathBuf;
 use gitok_core::{GitError, Stash};
 use gpui_kit::{Context, Task, UniformListScrollHandle, Window};
 
-use crate::{
-    app::Gitok,
+use super::{
+    Gitok,
     diff::OpenedFile,
     history::OpenedCommit,
     listing::{LOG_STEP, Listing},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Page {
+pub(super) enum Page {
     #[default]
     Changes,
     History,
@@ -28,7 +28,7 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Changes,
         Self::History,
         Self::Branches,
@@ -36,7 +36,7 @@ impl Page {
         Self::Worktrees,
     ];
 
-    pub(crate) fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
             Self::Changes => "Changes",
             Self::History => "History",
@@ -47,33 +47,33 @@ impl Page {
     }
 }
 
-/// Repo dan tabnya hanya bisa diganti lewat fungsi di sini, yang selalu ikut
-/// mengganti [`Tab`].
+/// Hanya bisa diubah lewat fungsi di sini, supaya yang lama tidak pernah
+/// tertinggal di tempat yang baru.
 #[derive(Default)]
-pub(crate) struct Navigation {
+pub(super) struct Navigation {
     /// Akar repo yang sedang ditampilkan.
     repo: Option<PathBuf>,
     page: Page,
-    pub(crate) tab: Tab,
+    tab: Tab,
 }
 
 /// Semua yang hanya berlaku untuk satu tab di satu repo.
-pub(crate) struct Tab {
+pub(super) struct Tab {
     /// Isi tab selain Changes; `None` sampai selesai dibaca.
-    pub(crate) listing: Option<Result<Listing, GitError>>,
+    pub(super) listing: Option<Result<Listing, GitError>>,
     /// Pembacaan `listing` yang sedang berjalan.
-    pub(crate) reading: Task<()>,
+    reading: Task<()>,
     /// Pencarian proyek dari worktree yang baru saja ditekan.
-    pub(crate) opening: Task<()>,
+    opening: Task<()>,
     /// Jumlah commit yang dibaca di tab History.
-    pub(crate) log_limit: usize,
+    pub(super) log_limit: usize,
     /// Commit atau stash yang sedang dibuka.
-    pub(crate) commit: Option<OpenedCommit>,
+    pub(super) commit: Option<OpenedCommit>,
     /// File yang diff-nya sedang dibuka.
-    pub(crate) file: Option<OpenedFile>,
-    pub(crate) changes_scroll: UniformListScrollHandle,
-    pub(crate) listing_scroll: UniformListScrollHandle,
-    pub(crate) commit_scroll: UniformListScrollHandle,
+    pub(super) file: Option<OpenedFile>,
+    pub(super) changes_scroll: UniformListScrollHandle,
+    pub(super) listing_scroll: UniformListScrollHandle,
+    pub(super) commit_scroll: UniformListScrollHandle,
 }
 
 impl Default for Tab {
@@ -94,23 +94,27 @@ impl Default for Tab {
 
 impl Navigation {
     /// Mulai di tab Changes milik `repo`, atau repo utama bila tidak disebut.
-    pub(crate) fn starting_at(repo: Option<PathBuf>) -> Self {
+    pub(super) fn starting_at(repo: Option<PathBuf>) -> Self {
         Self {
             repo,
             ..Self::default()
         }
     }
 
-    pub(crate) fn repo(&self) -> Option<&PathBuf> {
+    pub(super) fn repo(&self) -> Option<&PathBuf> {
         self.repo.as_ref()
     }
 
-    pub(crate) fn page(&self) -> Page {
+    pub(super) fn page(&self) -> Page {
         self.page
     }
 
+    pub(super) fn tab(&self) -> &Tab {
+        &self.tab
+    }
+
     /// Pindah ke `repo` di tab yang sama. `false` bila sudah di sana.
-    pub(crate) fn go_to(&mut self, repo: PathBuf) -> bool {
+    pub(super) fn go_to(&mut self, repo: PathBuf) -> bool {
         let moves = self.repo.as_ref() != Some(&repo);
         if moves {
             self.repo = Some(repo);
@@ -130,13 +134,55 @@ impl Navigation {
     }
 
     /// Buang yang tampil beserta semua yang masih dibaca untuknya.
-    pub(crate) fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.tab = Tab::default();
+    }
+
+    /// Simpan pembacaan isi tab ini, menggantikan yang masih berjalan.
+    pub(super) fn read(&mut self, reading: Task<()>) {
+        self.tab.reading = reading;
+    }
+
+    pub(super) fn set_listing(&mut self, listing: Option<Result<Listing, GitError>>) {
+        self.tab.listing = listing;
+    }
+
+    pub(super) fn show_more_commits(&mut self) {
+        self.tab.log_limit += LOG_STEP;
+    }
+
+    /// Simpan pencarian proyek yang memuat sebuah worktree. Bila pengguna
+    /// berpindah sebelum selesai, proyeknya tidak jadi dibuka.
+    pub(super) fn open_project_later(&mut self, opening: Task<()>) {
+        self.tab.opening = opening;
+    }
+
+    pub(super) fn open_commit(&mut self, commit: OpenedCommit) {
+        self.tab.file = None;
+        self.tab.commit_scroll = UniformListScrollHandle::new();
+        self.tab.commit = Some(commit);
+    }
+
+    pub(super) fn commit_mut(&mut self) -> Option<&mut OpenedCommit> {
+        self.tab.commit.as_mut()
+    }
+
+    pub(super) fn open_file(&mut self, file: OpenedFile) {
+        self.tab.file = Some(file);
+    }
+
+    pub(super) fn file_mut(&mut self) -> Option<&mut OpenedFile> {
+        self.tab.file.as_mut()
+    }
+
+    /// `false` bila tidak ada yang terbuka.
+    pub(super) fn close_file(&mut self) -> bool {
+        self.tab.file.take().is_some()
     }
 
     /// Tutup yang paling baru dibuka. `false` bila tidak ada.
     fn close_last(&mut self) -> bool {
-        self.tab.file.take().is_some() || self.tab.commit.take().is_some()
+        self.close_file() || self.tab.commit.take().is_some()
     }
 
     /// Kembali ke daftar. `false` bila sudah di sana.
@@ -150,7 +196,7 @@ impl Navigation {
 }
 
 impl Gitok {
-    pub(crate) fn select(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.navigation.go_to(repo) {
             self.error = None;
             self.clear_names(window, cx);
@@ -159,7 +205,7 @@ impl Gitok {
         }
     }
 
-    pub(crate) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.navigation.show(page) {
             self.error = None;
             self.load_listing(cx);
@@ -171,13 +217,13 @@ impl Gitok {
     }
 
     /// Tutup yang paling baru dibuka.
-    pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         if self.navigation.close_last() {
             cx.notify();
         }
     }
 
-    pub(crate) fn close_commit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_commit(&mut self, cx: &mut Context<Self>) {
         if self.navigation.close_commit() {
             cx.notify();
         }
@@ -185,7 +231,7 @@ impl Gitok {
 
     /// Hilangkan dari layar tanpa menunggu daftarnya dibaca ulang, supaya
     /// tidak bisa dipakai lagi.
-    pub(crate) fn forget_stash(&mut self, stash: &Stash) {
+    pub(super) fn forget_stash(&mut self, stash: &Stash) {
         if let Some(Ok(Listing::Stashes(all))) = &mut self.navigation.tab.listing {
             let left = all.iter().filter(|other| *other != stash).cloned();
             *all = left.collect::<Vec<_>>().into();

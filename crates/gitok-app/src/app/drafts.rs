@@ -11,10 +11,11 @@ use gpui_kit::{
     component::input::{InputEvent, TextareaState},
 };
 
-use crate::{app::Gitok, shortcuts};
+use super::Gitok;
+use crate::platform::shortcuts;
 
 #[derive(Default)]
-pub(crate) struct Drafts(HashMap<PathBuf, Draft>);
+pub(super) struct Drafts(HashMap<PathBuf, Draft>);
 
 struct Draft {
     input: Entity<TextareaState>,
@@ -23,19 +24,19 @@ struct Draft {
 
 impl Drafts {
     /// Yang tertulis untuk `repo` saat ini.
-    pub(crate) fn message(&self, repo: &Path, cx: &App) -> SharedString {
+    pub(super) fn message(&self, repo: &Path, cx: &App) -> SharedString {
         let draft = self.0.get(repo);
         draft.map_or_else(SharedString::default, |draft| draft.input.read(cx).value())
     }
 
     /// Kosongkan pesan yang baru saja di-commit di `repo`. Yang sudah diganti
     /// dengan tulisan lain dibiarkan.
-    pub(crate) fn committed(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {
+    pub(super) fn committed(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {
         self.replace(repo, |written| written == message, "", window, cx);
     }
 
     /// Tawarkan pesan untuk `repo`, kecuali pengguna sudah menulis sendiri.
-    pub(crate) fn suggest(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {
+    pub(super) fn suggest(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {
         self.replace(
             repo,
             |written| written.trim().is_empty(),
@@ -66,7 +67,7 @@ impl Drafts {
 
 impl Gitok {
     /// Kotak pesan milik `repo`, dibuat saat pertama kali dibutuhkan.
-    pub(crate) fn draft(
+    pub(super) fn draft(
         &mut self,
         repo: &Path,
         window: &mut Window,

@@ -5,19 +5,18 @@ use std::sync::Arc;
 use gitok_core::{BranchEntry, RepoStatus, Stash, Worktrees};
 use gpui_kit::{AppContext as _, Context, Task};
 
-use crate::{
-    app::Gitok,
-    changes,
+use super::{
+    Gitok, changes,
     history::{self, HistoryRow},
     navigation::Page,
 };
 
 /// Jumlah commit yang dibaca di awal, dan ditambahkan setiap kali diminta.
-pub(crate) const LOG_STEP: usize = 200;
+pub(super) const LOG_STEP: usize = 200;
 
 /// Isi tab yang tidak ikut dibaca bersama status semua repo.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Listing {
+pub(super) enum Listing {
     History {
         rows: Arc<Vec<HistoryRow>>,
         commits: usize,
@@ -30,25 +29,24 @@ pub(crate) enum Listing {
 
 impl Gitok {
     /// Baca isi tab ini. Isi lama tetap tampil sampai yang baru siap.
-    pub(crate) fn load_listing(&mut self, cx: &mut Context<Self>) {
-        let (page, limit) = (self.navigation.page(), self.navigation.tab.log_limit);
+    pub(super) fn load_listing(&mut self, cx: &mut Context<Self>) {
+        let (page, limit) = (self.navigation.page(), self.navigation.tab().log_limit);
         let repo = self.selected_repo().and_then(|repo| {
             let has_commits = repo.status()?.branch.oid.is_some();
             Some((repo.path.clone(), has_commits))
         });
         let root = self.project.workspace();
         let root = root.map(|all| all.root().path.clone());
-        let tab = &mut self.navigation.tab;
         let (Some((repo, has_commits)), Some(root)) = (repo, root) else {
-            tab.listing = None;
-            tab.reading = Task::ready(());
+            self.navigation.set_listing(None);
+            self.navigation.read(Task::ready(()));
             return;
         };
         if page == Page::Changes {
-            tab.reading = Task::ready(());
+            self.navigation.read(Task::ready(()));
             return;
         }
-        tab.reading = cx.spawn(async move |this, cx| {
+        let reading = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     Ok(match page {
@@ -74,19 +72,20 @@ impl Gitok {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.navigation.tab.listing = Some(result);
+                this.navigation.set_listing(Some(result));
                 cx.notify();
             });
         });
+        self.navigation.read(reading);
     }
 
     /// Ringkasan isi tab di footer.
-    pub(crate) fn summary(&self, status: &RepoStatus) -> String {
+    pub(super) fn summary(&self, status: &RepoStatus) -> String {
         let plural = |count: usize, one: &str, many: &str| match count {
             1 => format!("1 {one}"),
             _ => format!("{count} {many}"),
         };
-        let tab = &self.navigation.tab;
+        let tab = self.navigation.tab();
         if let Some(commit) = &tab.commit {
             return match &commit.details {
                 Some(Ok(details)) => plural(details.changes.len(), "file changed", "files changed"),

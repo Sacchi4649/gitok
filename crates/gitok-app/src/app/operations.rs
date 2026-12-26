@@ -8,8 +8,8 @@ use std::{
 use gitok_core::{GitError, PushTarget};
 use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::input::InputState};
 
-use crate::{
-    app::Gitok,
+use super::{
+    Gitok,
     queue::{Action, Ending, Job, Kind, LaneKey, Outcome},
     rules,
 };
@@ -23,7 +23,7 @@ const STASH_CONFLICTS: &str = "Some files in this stash also changed on this bra
 impl Gitok {
     /// Alasan semua tindakan golongan `kind` belum bisa dilakukan di `repo`,
     /// menurut yang sedang berjalan dan keadaan repo yang terakhir dibaca.
-    pub(crate) fn refusal(&self, repo: &Path, kind: Kind) -> Option<&'static str> {
+    pub(super) fn refusal(&self, repo: &Path, kind: Kind) -> Option<&'static str> {
         self.operations.refusal(repo, kind).or_else(|| {
             let status = self.project.workspace()?.find(repo)?.status()?;
             rules::blocked(status, kind)
@@ -32,11 +32,11 @@ impl Gitok {
 
     /// Alasan `action` ini belum bisa dilakukan di `repo`. Dipakai oleh tombol,
     /// pintasan keyboard, dan [`Self::act`], supaya ketiganya selalu sama.
-    pub(crate) fn refusal_of(&self, repo: &Path, action: &Action) -> Option<&'static str> {
+    pub(super) fn refusal_of(&self, repo: &Path, action: &Action) -> Option<&'static str> {
         self.refusal(repo, action.kind()).or_else(|| {
             let status = self.project.workspace()?.find(repo)?.status()?;
             let is_shown = self.navigation.repo().is_some_and(|shown| shown == repo);
-            let listing = self.navigation.tab.listing.as_ref();
+            let listing = self.navigation.tab().listing.as_ref();
             let listing = listing
                 .filter(|_| is_shown)
                 .and_then(|all| all.as_ref().ok());
@@ -45,7 +45,7 @@ impl Gitok {
     }
 
     /// Terima `action`, atau jelaskan mengapa belum bisa.
-    pub(crate) fn act(
+    pub(super) fn act(
         &mut self,
         repo: PathBuf,
         action: Action,
@@ -66,7 +66,7 @@ impl Gitok {
 
     /// Seperti [`Self::act`], di repo yang sedang ditampilkan. `None` berarti
     /// isi tabnya belum selesai dibaca.
-    pub(crate) fn act_here(
+    pub(super) fn act_here(
         &mut self,
         action: Option<Action>,
         window: &mut Window,
@@ -193,7 +193,7 @@ impl Gitok {
         );
     }
 
-    pub(crate) fn repo_name(&self, repo: &Path) -> String {
+    pub(super) fn repo_name(&self, repo: &Path) -> String {
         match self.project.workspace().and_then(|all| all.find(repo)) {
             Some(repo) => repo.name(),
             // Proyek lain sudah dibuka selagi menunggu.
@@ -202,12 +202,12 @@ impl Gitok {
     }
 
     /// Pesan commit di `repo` sedang dipakai.
-    pub(crate) fn is_committing(&self, repo: &Path) -> bool {
+    pub(super) fn is_committing(&self, repo: &Path) -> bool {
         self.operations.is_doing(repo, Kind::Commit)
     }
 
     /// Yang akan dikirim oleh Push All, sesuai urutannya.
-    pub(crate) fn push_all_targets(&self) -> Vec<(PathBuf, PushTarget)> {
+    pub(super) fn push_all_targets(&self) -> Vec<(PathBuf, PushTarget)> {
         let targets = self.project.workspace().map(|all| all.push_targets());
         let targets = targets.unwrap_or_default().into_iter();
         targets
@@ -216,7 +216,7 @@ impl Gitok {
     }
 
     /// Repo pertama yang belum bisa dikirim, dan alasannya.
-    pub(crate) fn push_all_refusal<'a>(
+    pub(super) fn push_all_refusal<'a>(
         &self,
         targets: &'a [(PathBuf, PushTarget)],
     ) -> Option<(&'a Path, &'static str)> {
@@ -226,7 +226,7 @@ impl Gitok {
         })
     }
 
-    pub(crate) fn push_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn push_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let targets = self.push_all_targets();
         if let Some((repo, reason)) = self.push_all_refusal(&targets) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
@@ -243,7 +243,7 @@ impl Gitok {
     }
 
     /// Commit di repo yang sedang ditampilkan, menurut yang tertulis sekarang.
-    pub(crate) fn new_commit(&self, cx: &App) -> Option<Action> {
+    pub(super) fn new_commit(&self, cx: &App) -> Option<Action> {
         let repo = self.selected_repo()?;
         Some(Action::Commit {
             message: self.drafts.message(&repo.path, cx).to_string(),
@@ -251,13 +251,13 @@ impl Gitok {
         })
     }
 
-    pub(crate) fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.act_here(self.new_commit(cx), window, cx);
     }
 }
 
 /// Nama yang sedang ditulis di `input`.
-pub(crate) fn typed(input: &Entity<InputState>, cx: &App) -> String {
+pub(super) fn typed(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().trim().to_owned()
 }
 

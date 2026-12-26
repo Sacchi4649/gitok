@@ -6,45 +6,51 @@ use gitok_core::{Change, Commit, CommitDetails, GitError, Log, Ref, RefKind, Sta
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Div, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Task, UniformListScrollHandle, WeakEntity,
+    Styled as _, Task, WeakEntity,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, h_flex, scroll::Scrollbar, v_flex},
+    component::{ActiveTheme as _, Icon, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px,
 };
 
-use crate::{
-    app::Gitok,
+use super::{
+    Gitok,
     changes::{change_line, describe},
-    components::{Pressable as _, ROW, blank, hint, icon_button, link},
     diff::Source,
-    listing::{LOG_STEP, Listing},
-    shortcuts, stashes,
+    listing::Listing,
+    stashes,
+};
+use crate::{
+    components::{self, Pressable as _, ROW, blank, hint, icon_button, link, row_hint},
+    platform::shortcuts,
 };
 
 /// Nama branch dan tag yang muat di satu baris; sisanya ada di tooltip.
 const REFS: usize = 2;
+/// Yang ditampilkan di tooltip dan di isi commit. Satu commit bisa ditunjuk
+/// oleh puluhan branch.
+const MORE_REFS: usize = 12;
 
 /// Satu baris daftar. Tanggal ikut menjadi baris supaya seluruh daftar bisa
 /// divirtualisasi.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum HistoryRow {
+pub(super) enum HistoryRow {
     Day(String),
     Commit(Commit),
     More,
 }
 
-pub(crate) struct OpenedCommit {
-    pub(crate) commit: Commit,
+pub(super) struct OpenedCommit {
+    pub(super) commit: Commit,
     /// Commit ini adalah isi sebuah stash.
-    pub(crate) stash: Option<Stash>,
+    pub(super) stash: Option<Stash>,
     /// `None` sampai selesai dibaca.
-    pub(crate) details: Option<Result<CommitDetails, GitError>>,
+    pub(super) details: Option<Result<CommitDetails, GitError>>,
     _load: Task<()>,
 }
 
-pub(crate) fn rows(log: Log) -> Vec<HistoryRow> {
+pub(super) fn rows(log: Log) -> Vec<HistoryRow> {
     let mut rows = Vec::with_capacity(log.commits.len() + 1);
     let mut day = String::new();
     for commit in log.commits {
@@ -61,7 +67,7 @@ pub(crate) fn rows(log: Log) -> Vec<HistoryRow> {
 }
 
 impl Gitok {
-    pub(crate) fn open_stash(&mut self, stash: Stash, cx: &mut Context<Self>) {
+    pub(super) fn open_stash(&mut self, stash: Stash, cx: &mut Context<Self>) {
         self.open_details(stash.commit.clone(), Some(stash), cx);
     }
 
@@ -80,16 +86,13 @@ impl Gitok {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(opened) = &mut this.navigation.tab.commit {
+                if let Some(opened) = this.navigation.commit_mut() {
                     opened.details = Some(details);
                     cx.notify();
                 }
             });
         });
-        let tab = &mut self.navigation.tab;
-        tab.file = None;
-        tab.commit_scroll = UniformListScrollHandle::new();
-        tab.commit = Some(OpenedCommit {
+        self.navigation.open_commit(OpenedCommit {
             commit,
             stash,
             details: None,
@@ -99,12 +102,12 @@ impl Gitok {
     }
 
     fn show_more_history(&mut self, cx: &mut Context<Self>) {
-        self.navigation.tab.log_limit += LOG_STEP;
+        self.navigation.show_more_commits();
         self.load_listing(cx);
     }
 
-    pub(crate) fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab = &self.navigation.tab;
+    pub(super) fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.navigation.tab();
         if let Some(opened) = &tab.commit {
             return self.render_commit(opened, cx);
         }
@@ -117,25 +120,13 @@ impl Gitok {
             return blank("No commits yet.", cx).into_any_element();
         }
         let owner = cx.entity().downgrade();
-        div()
-            .relative()
-            .size_full()
-            .px(px(12.))
-            .child(
-                uniform_list("history", rows.len(), move |range, _, cx| {
-                    range
-                        .map(|ix| render_row(ix, &rows[ix], &owner, cx))
-                        .collect()
-                })
-                .size_full()
-                .track_scroll(&tab.listing_scroll),
-            )
-            .child(Scrollbar::vertical(&tab.listing_scroll))
-            .into_any_element()
+        components::list("history", rows.len(), &tab.listing_scroll, move |ix, cx| {
+            render_row(ix, &rows[ix], &owner, cx)
+        })
     }
 
     /// Isi satu commit: pesannya, lalu file yang berubah.
-    pub(crate) fn render_commit(
+    pub(super) fn render_commit(
         &self,
         opened: &OpenedCommit,
         cx: &mut Context<Self>,
@@ -204,7 +195,9 @@ impl Gitok {
                             .gap(px(2.))
                             .child(
                                 h_flex()
-                                    .gap_2()
+                                    .flex_wrap()
+                                    .gap_x_2()
+                                    .gap_y_1()
                                     .child(
                                         div()
                                             .min_w_0()
@@ -212,7 +205,7 @@ impl Gitok {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(title),
                                     )
-                                    .children(commit.refs.iter().map(|item| chip(item, cx))),
+                                    .children(chips(commit, MORE_REFS, cx)),
                             )
                             .child(
                                 h_flex()
@@ -247,62 +240,34 @@ impl Gitok {
     ) -> AnyElement {
         let changes = Arc::new(changes.to_vec());
         let source = Source::Commit(commit.clone());
-        let tab = &self.navigation.tab;
+        let tab = self.navigation.tab();
         let active = tab.file.as_ref().map(|opened| opened.change.path.clone());
         let owner = cx.entity().downgrade();
-        div()
-            .relative()
-            .size_full()
-            .px(px(12.))
-            .child(
-                uniform_list("commit-files", changes.len(), move |range, _, cx| {
-                    let theme = cx.theme();
-                    let (hover, press, fill) = (theme.list_hover, theme.border, theme.muted);
-                    range
-                        .map(|ix| {
-                            let change = &changes[ix];
-                            let (owner, source) = (owner.clone(), source.clone());
-                            let target = change.clone();
-                            let line = change_line(ix, change, cx)
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(hover))
-                                .active(move |style| style.bg(press))
-                                .when(active.as_ref() == Some(&change.path), |this| this.bg(fill))
-                                .pressable(describe(change), cx)
-                                .on_click(move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.toggle_file(source.clone(), target.clone(), cx);
-                                    });
-                                });
-                            line.into_any_element()
-                        })
-                        .collect()
+        let count = changes.len();
+        components::list("commit-files", count, &tab.commit_scroll, move |ix, cx| {
+            let change = &changes[ix];
+            let (owner, source, target) = (owner.clone(), source.clone(), change.clone());
+            let fill = cx.theme().muted;
+            change_line(ix, change, cx)
+                .when(active.as_ref() == Some(&change.path), |this| this.bg(fill))
+                .pressable_row(describe(change), cx)
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.toggle_file(source.clone(), target.clone(), cx);
+                    });
                 })
-                .size_full()
-                .track_scroll(&tab.commit_scroll),
-            )
-            .child(Scrollbar::vertical(&tab.commit_scroll))
-            .into_any_element()
+                .into_any_element()
+        })
     }
 }
 
 fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (hover, press, dim) = (theme.list_hover, theme.border, theme.muted_foreground);
+    let dim = theme.muted_foreground;
     let commit = match row {
         HistoryRow::Commit(commit) => commit,
         HistoryRow::Day(day) => {
-            return h_flex()
-                .w_full()
-                .h(px(ROW))
-                .items_end()
-                .px_3()
-                .pb_1()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(dim)
-                .child(day.clone())
-                .into_any_element();
+            return components::group(day.clone(), cx).into_any_element();
         }
         HistoryRow::More => {
             let owner = owner.clone();
@@ -319,30 +284,14 @@ fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) 
         }
     };
     let (owner, target) = (owner.clone(), commit.clone());
-    let names = commit.refs.iter().map(|item| item.name.as_str());
-    let tip = [commit.short_oid(), &commit.author]
-        .into_iter()
-        .chain(names)
-        .collect::<Vec<_>>()
-        .join("  ·  ");
-    let hidden = commit.refs.len().saturating_sub(REFS);
-    let line = h_flex()
-        .id(ix)
-        .w_full()
-        .h(px(ROW))
-        .pl_3()
+    components::row(ix, cx)
         // Scrollbar muncul di atas tepi kanan daftar.
         .pr_5()
-        .gap_3()
-        .rounded_lg()
-        .text_sm()
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(press))
-        .pressable(
+        .pressable_row(
             format!("{}, {}, {}", commit.subject, commit.author, commit.time),
             cx,
         )
+        .child(row_hint(summary(commit)))
         .child(
             div()
                 .flex_1()
@@ -356,15 +305,7 @@ fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) 
                 h_flex()
                     .flex_none()
                     .gap_1()
-                    .children(commit.refs.iter().take(REFS).map(|item| chip(item, cx)))
-                    .when(hidden > 0, |this| {
-                        this.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(dim)
-                                .child(format!("+{hidden}")),
-                        )
-                    }),
+                    .children(chips(commit, REFS, cx)),
             )
         })
         .child(
@@ -387,8 +328,35 @@ fn render_row(ix: usize, row: &HistoryRow, owner: &WeakEntity<Gitok>, cx: &App) 
         )
         .on_click(move |_, _, cx| {
             let _ = owner.update(cx, |this, cx| this.open_details(target.clone(), None, cx));
-        });
-    hint(line, tip).into_any_element()
+        })
+        .into_any_element()
+}
+
+/// Yang tidak muat di barisnya: hash, pembuat, dan nama-nama yang menunjuknya.
+fn summary(commit: &Commit) -> String {
+    let names = commit.refs.iter().take(MORE_REFS);
+    let hidden = commit.refs.len().saturating_sub(MORE_REFS);
+    [commit.short_oid(), &commit.author]
+        .into_iter()
+        .chain(names.map(|item| item.name.as_str()))
+        .map(str::to_owned)
+        .chain((hidden > 0).then(|| format!("+{hidden}")))
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+}
+
+/// Paling banyak `limit` nama, lalu jumlah sisanya.
+fn chips(commit: &Commit, limit: usize, cx: &App) -> Vec<Div> {
+    let hidden = commit.refs.len().saturating_sub(limit);
+    let shown = commit.refs.iter().take(limit).map(|item| chip(item, cx));
+    let rest = (hidden > 0).then(|| {
+        div()
+            .flex_none()
+            .text_size(px(10.))
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("+{hidden}"))
+    });
+    shown.chain(rest).collect()
 }
 
 /// Nama branch atau tag di sebelah commit yang ditunjuknya.
@@ -419,9 +387,8 @@ fn chip(item: &Ref, cx: &App) -> Div {
 mod tests {
     use super::*;
 
-    #[test]
-    fn commits_are_grouped_by_day() {
-        let commit = |oid: &str, day: &str| Commit {
+    fn commit(oid: &str, day: &str) -> Commit {
+        Commit {
             oid: oid.into(),
             parents: Vec::new(),
             author: "Tes".into(),
@@ -429,7 +396,27 @@ mod tests {
             time: "10:00".into(),
             refs: Vec::new(),
             subject: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_commit_with_many_branches_stays_readable() {
+        let branches = |count: usize| {
+            let names = (0..count).map(|ix| Ref {
+                name: format!("b{ix}"),
+                kind: RefKind::Branch,
+            });
+            let mut commit = commit("a1b2c3d4e5", "2 Jan");
+            commit.refs = names.collect();
+            summary(&commit)
         };
+        assert_eq!(branches(1), "a1b2c3d  ·  Tes  ·  b0");
+        assert!(branches(MORE_REFS).ends_with("b11"));
+        assert!(branches(46).ends_with("b11  ·  +34"));
+    }
+
+    #[test]
+    fn commits_are_grouped_by_day() {
         let (a, b, c) = (
             commit("a", "2 Jan"),
             commit("b", "2 Jan"),

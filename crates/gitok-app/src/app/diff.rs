@@ -20,24 +20,23 @@ use gpui_kit::{
     px,
 };
 
+use super::{Gitok, queue::Action};
 use crate::{
-    app::Gitok,
     components::{self, ROW, blank, icon_button, link},
-    queue::Action,
-    shortcuts,
+    platform::shortcuts,
 };
 
 /// Asal perubahan yang diff-nya dibuka.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Source {
+pub(super) enum Source {
     Area(Area),
     Commit(Commit),
 }
 
 /// File yang diff-nya sedang dibuka, selalu milik repo terpilih.
-pub(crate) struct OpenedFile {
-    pub(crate) source: Source,
-    pub(crate) change: Change,
+pub(super) struct OpenedFile {
+    pub(super) source: Source,
+    pub(super) change: Change,
     view: Entity<DiffState>,
     /// Ukuran panel saat terakhir digambar.
     size: Rc<Cell<Size<Pixels>>>,
@@ -68,17 +67,14 @@ fn parse(patch: &Result<Patch, GitError>) -> Result<Vec<DiffFile>, String> {
 
 impl Gitok {
     /// Buka diff sebuah file, atau tutup bila sudah terbuka.
-    pub(crate) fn toggle_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
-        let tab = &mut self.navigation.tab;
-        if tab
-            .file
-            .as_ref()
-            .is_some_and(|opened| opened.source == source && opened.change.path == change.path)
+    pub(super) fn toggle_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
+        let shown = self.navigation.tab().file.as_ref();
+        if shown.is_some_and(|opened| opened.source == source && opened.change.path == change.path)
         {
             self.close_file(cx);
             return;
         }
-        tab.file = Some(OpenedFile {
+        self.navigation.open_file(OpenedFile {
             source,
             change,
             view: cx.new(|cx| DiffState::new([], cx)),
@@ -92,16 +88,16 @@ impl Gitok {
         cx.notify();
     }
 
-    pub(crate) fn close_file(&mut self, cx: &mut Context<Self>) {
-        if self.navigation.tab.file.take().is_some() {
+    pub(super) fn close_file(&mut self, cx: &mut Context<Self>) {
+        if self.navigation.close_file() {
             cx.notify();
         }
     }
 
     /// Cocokkan dengan status terbaru: ikuti file yang pindah antara Staged dan
     /// Changes, dan tutup bila perubahannya sudah tidak ada.
-    pub(crate) fn follow_file(&mut self, cx: &mut Context<Self>) {
-        let Some(opened) = &self.navigation.tab.file else {
+    pub(super) fn follow_file(&mut self, cx: &mut Context<Self>) {
+        let Some(opened) = &self.navigation.tab().file else {
             return;
         };
         // Isi commit tidak pernah berubah.
@@ -122,7 +118,7 @@ impl Gitok {
                         Some((area, change.clone()))
                     })
             });
-        match (found, &mut self.navigation.tab.file) {
+        match (found, self.navigation.file_mut()) {
             (Some((area, change)), Some(opened)) => {
                 let source = Source::Area(area);
                 if opened.source != source {
@@ -133,13 +129,15 @@ impl Gitok {
                 opened.change = change;
                 self.load_file(cx);
             }
-            _ => self.navigation.tab.file = None,
+            _ => {
+                self.navigation.close_file();
+            }
         }
     }
 
     fn load_file(&mut self, cx: &mut Context<Self>) {
         let repo = self.navigation.repo().cloned();
-        let (Some(repo), Some(opened)) = (repo, &mut self.navigation.tab.file) else {
+        let (Some(repo), Some(opened)) = (repo, self.navigation.file_mut()) else {
             return;
         };
         let (source, change) = (opened.source.clone(), opened.change.clone());
@@ -161,7 +159,7 @@ impl Gitok {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(opened) = &mut this.navigation.tab.file {
+                if let Some(opened) = this.navigation.file_mut() {
                     opened.parts = parts.into_iter().map(Some).collect();
                     opened.show(patch, files, cx);
                     cx.notify();
@@ -221,7 +219,7 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) {
         let repo = self.navigation.repo().cloned();
-        let (Some(repo), Some(opened)) = (repo, &mut self.navigation.tab.file) else {
+        let (Some(repo), Some(opened)) = (repo, self.navigation.file_mut()) else {
             return;
         };
         let (Source::Area(area), Some(part)) = (&opened.source, opened.parts.get_mut(ix)) else {
@@ -303,8 +301,8 @@ impl Gitok {
     }
 
     /// Daftar file, dan diff di sebelahnya bila ada yang dibuka.
-    pub(crate) fn render_files(&self, list: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let Some(opened) = &self.navigation.tab.file else {
+    pub(super) fn render_files(&self, list: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let Some(opened) = &self.navigation.tab().file else {
             return list;
         };
         h_resizable("file")

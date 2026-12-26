@@ -8,10 +8,8 @@ use gpui_kit::{
     component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _},
 };
 
-use crate::{
-    app::Gitok,
-    components::{button, message_with},
-};
+use super::Gitok;
+use crate::components::{button, message_with};
 
 impl Gitok {
     /// Dipanggil saat pengguna menutup jendela atau memilih Quit. `true` bila
@@ -82,7 +80,7 @@ impl Gitok {
     }
 
     /// Dipanggil setiap kali sebuah tindakan selesai.
-    pub(crate) fn quit_when_done(
+    pub(super) fn quit_when_done(
         &mut self,
         has_failed: bool,
         window: &mut Window,
@@ -102,7 +100,7 @@ impl Gitok {
         }
     }
 
-    pub(crate) fn render_closing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_closing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.operations.is_closing() || self.closing_dialog.is_some() {
             return None;
         }

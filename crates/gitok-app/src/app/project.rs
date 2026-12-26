@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use gitok_core::{RepoNode, Workspace};
 use gpui_kit::{AppContext as _, Context, PathPromptOptions, Task, Window};
 
-use crate::{app::Gitok, navigation::Navigation};
+use super::{Gitok, navigation::Navigation};
 
 #[derive(Default)]
-pub(crate) struct Project {
+pub(super) struct Project {
     /// Bisa berupa subfolder dari repo.
     folder: Option<PathBuf>,
     workspace: Option<Workspace>,
@@ -18,16 +18,16 @@ pub(crate) struct Project {
 }
 
 impl Project {
-    pub(crate) fn folder(&self) -> Option<&PathBuf> {
+    pub(super) fn folder(&self) -> Option<&PathBuf> {
         self.folder.as_ref()
     }
 
     /// `None` sampai selesai dibaca, atau bila tidak bisa dibaca.
-    pub(crate) fn workspace(&self) -> Option<&Workspace> {
+    pub(super) fn workspace(&self) -> Option<&Workspace> {
         self.workspace.as_ref()
     }
 
-    pub(crate) fn is_reading(&self) -> bool {
+    pub(super) fn is_reading(&self) -> bool {
         self.reading.is_some()
     }
 }
@@ -35,7 +35,7 @@ impl Project {
 impl Gitok {
     /// Buka proyek di `folder`, dengan `repo` sebagai yang ditampilkan bila ada
     /// di dalamnya.
-    pub(crate) fn open(
+    pub(super) fn open(
         &mut self,
         folder: PathBuf,
         repo: Option<PathBuf>,
@@ -53,14 +53,14 @@ impl Gitok {
 
     /// Muat ulang atas permintaan pengguna; pesan galat lama ikut dibersihkan.
     /// [`Self::refresh`] otomatis membiarkannya supaya sempat dibaca.
-    pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         self.refresh(window, cx);
     }
 
     /// Baca ulang semua repo di latar belakang. Data lama tetap tampil sampai
     /// hasil baru siap, supaya daftar tidak berkedip.
-    pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.project.folder.clone() else {
             return;
         };
@@ -96,11 +96,11 @@ impl Gitok {
         self.load_listing(cx);
     }
 
-    pub(crate) fn selected_repo(&self) -> Option<&RepoNode> {
+    pub(super) fn selected_repo(&self) -> Option<&RepoNode> {
         self.project.workspace()?.find(self.navigation.repo()?)
     }
 
-    pub(crate) fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
