@@ -1,6 +1,6 @@
 //! Stage, unstage, dan buang sebagian perubahan terhadap repo sungguhan.
 
-use std::{cell::RefCell, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{cell::RefCell, fs, path::Path, process::Command};
 
 use gitok_core::{
     Area, Change, ChangeKind, Diff, GitError, Hunk, diff, discard, discard_hunk, hunks, stage,
@@ -8,7 +8,7 @@ use gitok_core::{
 };
 
 mod common;
-use common::{Remotes, configure, git, repository, save, status, write};
+use common::{ODD_NAMES, Remotes, configure, git, repository, save, status, write};
 
 /// Isi file di area stage, byte demi byte.
 fn staged(dir: &Path, name: &str) -> Vec<u8> {
@@ -140,7 +140,7 @@ fn every_byte_survives() {
             .collect::<Vec<_>>()
     };
     let crlf = |text: String| text.replace('\n', "\r\n").into_bytes();
-    let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+    let mut cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
         ("biasa", long.clone().into(), edit(&long).into()),
         ("crlf", crlf(long.clone()), crlf(edit(&long))),
         ("ke-crlf", b"a\nb\n".into(), b"a\r\nb\n".into()),
@@ -155,12 +155,18 @@ fn every_byte_survives() {
             b"-- a\n@@ -1 +1 @@\n".into(),
             b"++ b\n@@ -1 +1 @@\ndiff --git a/x b/x\n".into(),
         ),
-        ("dua kata/dan spasi ", b"a\n".into(), b"b\n".into()),
-        ("é", b"a\n".into(), b"b\n".into()),
-        ("tab\tdan\"petik\\", b"a\n".into(), b"b\n".into()),
-        ("*.txt", b"a\n".into(), b"b\n".into()),
-        ("a b/a b", b"a\n".into(), b"b\n".into()),
     ];
+    let mut names = vec!["dua kata/dan spasi", "é", "a b/a b"];
+    names.extend(ODD_NAMES);
+    // Tidak sah di Windows.
+    if cfg!(not(windows)) {
+        names.extend(["spasi di akhir ", "tab\tdan\"petik\\"]);
+    }
+    cases.extend(
+        names
+            .into_iter()
+            .map(|name| (name, b"a\n".into(), b"b\n".into())),
+    );
     let files = cases
         .iter()
         .map(|(name, before, _)| (*name, before.as_slice()))
@@ -252,30 +258,15 @@ fn parts_are_only_offered_where_they_can_be_chosen() {
     let temp = repository(&[
         ("hapus.txt", b"h\n"),
         ("biner", b"\0satu"),
-        ("tipe", b"a\n"),
-        ("mode", b"a\n"),
         ("lama.txt", text.as_bytes()),
     ]);
     let dir = temp.path();
-    let executable = |name: &str| {
-        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    };
     write(dir, "baru.txt", "baru\n");
     fs::remove_file(dir.join("hapus.txt")).unwrap();
     write(dir, "biner", b"\0dua");
-    fs::remove_file(dir.join("tipe")).unwrap();
-    std::os::unix::fs::symlink("mode", dir.join("tipe")).unwrap();
-    executable("mode");
-    for name in ["baru.txt", "hapus.txt", "biner", "tipe", "mode"] {
+    for name in ["baru.txt", "hapus.txt", "biner"] {
         assert!(parts(dir, Area::Unstaged, name).1.is_empty(), "{name}");
     }
-
-    // Izin file bukan bagian dari isi, jadi tidak ikut di-stage.
-    write(dir, "mode", "b\n");
-    let (file, hunks) = parts(dir, Area::Unstaged, "mode");
-    stage_hunk(dir, &file, &hunks[0]).unwrap();
-    assert_eq!(staged(dir, "mode"), b"b\n");
-    assert!(git(dir, &["ls-files", "--stage", "mode"]).starts_with("100644"));
 
     // Isi file yang diganti namanya bisa dikeluarkan tanpa namanya.
     git(dir, &["mv", "lama.txt", "nama baru.txt"]);
@@ -316,32 +307,28 @@ fn a_conflict_has_no_parts_and_cannot_be_discarded() {
 
 #[test]
 fn discarding_goes_back_to_the_staged_version() {
-    let odd = ["*.txt", ":(top)a", "-rf", "dua\nbaris"];
     let mut files: Vec<(&str, &[u8])> = vec![
         ("a.txt", b"awal\n"),
         ("b.txt", b"awal\n"),
         ("hapus/h.txt", b"awal\n"),
-        ("tipe", b"awal\n"),
     ];
-    files.extend(odd.map(|name| (name, b"awal\n".as_slice())));
+    files.extend(ODD_NAMES.map(|name| (name, b"awal\n".as_slice())));
     let temp = repository(&files);
     let dir = temp.path();
     write(dir, "a.txt", "di-stage\n");
     write(dir, "staged-baru", "di-stage\n");
     git(dir, &["add", "a.txt", "staged-baru"]);
-    for name in ["a.txt", "b.txt", "staged-baru"].iter().chain(&odd) {
+    for name in ["a.txt", "b.txt", "staged-baru"].iter().chain(&ODD_NAMES) {
         write(dir, name, "ubah\n");
     }
     fs::remove_dir_all(dir.join("hapus")).unwrap();
-    fs::remove_file(dir.join("tipe")).unwrap();
-    std::os::unix::fs::symlink("a.txt", dir.join("tipe")).unwrap();
 
     let chosen = status(dir)
         .unstaged
         .into_iter()
         .filter(|change| change.path != Path::new("b.txt"))
         .collect::<Vec<_>>();
-    assert_eq!(chosen.len(), 4 + odd.len());
+    assert_eq!(chosen.len(), 3 + ODD_NAMES.len());
     discard(dir, &chosen, no_trash).unwrap();
 
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
@@ -349,8 +336,7 @@ fn discarding_goes_back_to_the_staged_version() {
     assert_eq!(read("staged-baru"), "di-stage\n");
     assert_eq!(read("hapus/h.txt"), "awal\n");
     assert_eq!(read("b.txt"), "ubah\n");
-    assert!(!dir.join("tipe").is_symlink());
-    for name in odd {
+    for name in ODD_NAMES {
         assert_eq!(read(name), "awal\n", "{name}");
     }
     let after = status(dir);
@@ -508,4 +494,41 @@ fn submodules_and_nested_repositories_are_never_discarded() {
     assert_eq!(fs::read(submodule.join("a.txt")).unwrap(), b"baru\n");
     assert!(submodule.join("kerja.txt").exists());
     assert!(nested.join("a.txt").exists());
+}
+
+/// Symlink dan izin eksekusi, yang di Windows tidak ada di folder kerja.
+#[cfg(unix)]
+mod unix {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use super::*;
+
+    #[test]
+    fn permissions_are_not_part_of_the_content() {
+        let temp = repository(&[("mode", b"a\n")]);
+        let dir = temp.path();
+        fs::set_permissions(dir.join("mode"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(parts(dir, Area::Unstaged, "mode").1.is_empty());
+
+        write(dir, "mode", "b\n");
+        let (file, hunks) = parts(dir, Area::Unstaged, "mode");
+        stage_hunk(dir, &file, &hunks[0]).unwrap();
+        assert_eq!(staged(dir, "mode"), b"b\n");
+        assert!(git(dir, &["ls-files", "--stage", "mode"]).starts_with("100644"));
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_symlink_is_brought_back_whole() {
+        let temp = repository(&[("a.txt", b"awal\n"), ("tipe", b"awal\n")]);
+        let dir = temp.path();
+        fs::remove_file(dir.join("tipe")).unwrap();
+        symlink("a.txt", dir.join("tipe")).unwrap();
+
+        let (file, hunks) = parts(dir, Area::Unstaged, "tipe");
+        assert!(hunks.is_empty());
+        discard(dir, &[file], no_trash).unwrap();
+        assert!(!dir.join("tipe").is_symlink());
+        assert_eq!(fs::read(dir.join("tipe")).unwrap(), b"awal\n");
+        assert!(status(dir).is_clean());
+    }
 }

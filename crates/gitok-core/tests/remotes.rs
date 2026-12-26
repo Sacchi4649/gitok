@@ -4,7 +4,7 @@ mod common;
 
 use std::{fs, path::Path, process::Command};
 
-use common::{Remotes, configure, git, save, status};
+use common::{Remotes, configure, git, hook, save, status};
 
 use gitok_core::{GitError, Pulled, Workspace, commit, fetch, pull, push, stage};
 
@@ -268,14 +268,10 @@ fn a_parent_waits_for_its_submodules() {
 fn a_refusal_by_the_server_keeps_its_reason() {
     let remotes = Remotes::new(&["app"]);
     let (first, _) = remotes.pair("app");
-    let hook = remotes.path().join("app.git/hooks/pre-receive");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\necho 'Branch ini dilindungi'\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hook(
+        &remotes.path().join("app.git/hooks/pre-receive"),
+        "echo 'Branch ini dilindungi'\nexit 1",
+    );
     save(&first, "b.txt", "b\n");
     let error = push(&first).unwrap_err().to_string();
     assert!(error.contains("Branch ini dilindungi"), "{error}");

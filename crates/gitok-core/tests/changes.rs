@@ -8,6 +8,9 @@ use gitok_core::{
 };
 use tempfile::TempDir;
 
+mod common;
+use common::{ODD_NAMES, hook};
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -83,14 +86,12 @@ fn patch(dir: &Path, area: Area, change: &Change) -> String {
 
 #[test]
 fn only_the_chosen_files_are_staged_and_unstaged() {
-    // Nama yang akan salah bila dianggap pola, opsi, atau baris.
-    let odd = ["*.txt", ":(top)a", "-rf", "dua\nbaris", "é spasi.txt"];
     let temp = repository(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("hapus.txt", "h\n")]);
     let dir = temp.path();
     write(dir, "a.txt", "ubah\n");
     write(dir, "b.txt", "ubah\n");
     fs::remove_file(dir.join("hapus.txt")).unwrap();
-    for name in odd {
+    for name in ODD_NAMES {
         write(dir, name, "baru\n");
     }
 
@@ -99,7 +100,7 @@ fn only_the_chosen_files_are_staged_and_unstaged() {
         .into_iter()
         .filter(|change| change.path != Path::new("a.txt") && change.path != Path::new("b.txt"))
         .collect::<Vec<_>>();
-    assert_eq!(chosen.len(), odd.len() + 1);
+    assert_eq!(chosen.len(), ODD_NAMES.len() + 1);
     stage(dir, &chosen).unwrap();
     let after = status(dir);
     assert_eq!(after.staged.len(), chosen.len());
@@ -111,13 +112,13 @@ fn only_the_chosen_files_are_staged_and_unstaged() {
         ]
     );
 
-    // `*.txt` tidak boleh ikut mengeluarkan file .txt yang lain.
-    let star = after
+    // Sebagai pola, nama ini juga cocok dengan `hapus.txt`.
+    let pattern = after
         .staged
         .iter()
-        .find(|change| change.path == Path::new("*.txt"))
+        .find(|change| change.path == Path::new(ODD_NAMES[0]))
         .unwrap();
-    unstage(dir, std::slice::from_ref(star)).unwrap();
+    unstage(dir, std::slice::from_ref(pattern)).unwrap();
     let after = status(dir);
     assert_eq!(after.staged.len(), chosen.len() - 1);
     assert!(names(&after.staged).contains(&("hapus.txt", ChangeKind::Deleted)));
@@ -191,19 +192,10 @@ fn a_refused_commit_explains_why_and_keeps_the_staged_files() {
     stage(dir, &status(dir).unstaged).unwrap();
     assert!(reason(commit(dir, "  \n")).contains("empty commit message"));
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let hook = dir.join(".git/hooks/pre-commit");
-        write(
-            dir,
-            ".git/hooks/pre-commit",
-            "#!/bin/sh\necho 'lint gagal'\nexit 1\n",
-        );
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(reason(commit(dir, "ditolak")), "lint gagal");
-        fs::remove_file(hook).unwrap();
-    }
+    let pre_commit = dir.join(".git/hooks/pre-commit");
+    hook(&pre_commit, "echo 'lint gagal'\nexit 1");
+    assert_eq!(reason(commit(dir, "ditolak")), "lint gagal");
+    fs::remove_file(pre_commit).unwrap();
     assert_eq!(status(dir).staged.len(), 1);
     commit(dir, "ok").unwrap();
     assert!(status(dir).is_clean());

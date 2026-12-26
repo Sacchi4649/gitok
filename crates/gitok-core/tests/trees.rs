@@ -387,7 +387,6 @@ fn removing_a_worktree_keeps_unsaved_work() {
 fn locked_missing_and_main_worktrees() {
     let remotes = Remotes::new(&["app"]);
     let (app, _) = remotes.pair("app");
-    let app = fs::canonicalize(app).unwrap();
     let path = worktrees(&app, &app).unwrap().path_for("x");
     add_worktree(&app, &path, "x").unwrap();
     git(&app, &["worktree", "lock", path.to_str().unwrap()]);

@@ -10,6 +10,13 @@ use std::{
 use gitok_core::{RepoState, RepoStatus, Workspace, push};
 use tempfile::TempDir;
 
+/// Nama yang akan salah bila dianggap pola, opsi, atau baris. Windows menolak
+/// sebagian karakternya, jadi di sana dipakai padanan yang sah.
+#[cfg(not(windows))]
+pub const ODD_NAMES: [&str; 5] = ["*.txt", ":(top)a", "-rf", "dua\nbaris", "é spasi.txt"];
+#[cfg(windows)]
+pub const ODD_NAMES: [&str; 5] = ["[h]apus.txt", "[ab].txt", "-rf", "%PATH% ^&", "é spasi.txt"];
+
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -53,6 +60,29 @@ pub fn write(dir: &Path, name: &str, content: impl AsRef<[u8]>) {
     fs::write(path, content).unwrap();
 }
 
+/// Letak `path` yang sebenarnya, dengan bentuk seperti yang dilaporkan git.
+/// Folder sementara di macOS adalah symlink, dan di Windows namanya bisa
+/// disingkat.
+pub fn real(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    // Awalan khas Windows yang tidak dipakai git.
+    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => plain.into(),
+        None => real,
+    }
+}
+
+/// Pasang hook. Git for Windows menjalankannya tanpa izin eksekusi.
+pub fn hook(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// Folder berisi remote `<nama>.git` dan beberapa klonnya.
 pub struct Remotes(TempDir);
 
@@ -76,9 +106,7 @@ impl Remotes {
     }
 
     pub fn path(&self) -> PathBuf {
-        // Sama dengan yang dilaporkan git; di macOS folder sementara adalah
-        // symlink.
-        fs::canonicalize(self.0.path()).unwrap()
+        real(self.0.path())
     }
 
     pub fn clone(&self, name: &str, folder: &str) -> PathBuf {
