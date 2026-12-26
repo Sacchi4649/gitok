@@ -396,10 +396,16 @@ async fn locked(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
-/// Tanpa AI. Tidak ada agent yang boleh dipanggil.
+/// Tanpa AI. Tidak ada agent yang boleh dipanggil, dan yang menjalankan commit
+/// tetap pengguna.
 async fn auto_commit(flow: &mut Flow<'_>, repos: &Repos) {
+    const WRITTEN: &str = "Update 1 file, delete 1 file\n\n- Update a.txt\n- Delete panjang.txt";
+    const UNDO: &str = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
     let inti = &repos.inti;
-    let remote = repos.beside("inti.git");
     flow.select(inti);
     flow.agent_answers(Duration::ZERO, 0, "tidak boleh dipakai");
     fs::write(inti.join("a.txt"), "diubah\n").expect("file uji");
@@ -407,7 +413,7 @@ async fn auto_commit(flow: &mut Flow<'_>, repos: &Repos) {
     fs::write(inti.join("baru.txt"), "baru\n").expect("file uji");
     flow.write(inti, "draf saya");
     flow.reload().await;
-    let (before, sent) = (count(inti), head(&remote));
+    let before = head(inti);
     // Klik kedua datang sebelum tombolnya sempat dimatikan.
     flow.with(|this, window, cx| {
         for _ in 0..2 {
@@ -415,22 +421,43 @@ async fn auto_commit(flow: &mut Flow<'_>, repos: &Repos) {
         }
     });
     flow.idle().await;
-    let (message, added) = (subject(inti), count(inti) - before);
-    let left = flow.status(inti).unstaged;
-    let (draft, error) = (flow.message(inti), flow.error());
+    let (message, error) = (flow.message(inti), flow.error());
+    let staged = flow.status(inti).staged.len();
     flow.check(
-        "Auto Commit takes edits and deletions, once",
-        message == "Update 1 file, delete 1 file"
-            && added == 1
-            && left.len() == 1
-            && left[0].path == Path::new("baru.txt")
-            && error.is_empty(),
-        format_args!("{message:?}, {added} commits, left {left:?}, error {error:?}"),
+        "Auto Commit only fills the message box, without an agent",
+        message == WRITTEN
+            && staged == 0
+            && head(inti) == before
+            && error.is_empty()
+            && !flow.agent_has_started(),
+        format_args!("{message:?}, {staged} staged, error {error:?}"),
     );
+
+    flow.with(|this, window, cx| {
+        let draft = this.draft(inti, window, cx);
+        draft.update(cx, |draft, cx| draft.focus(window, cx));
+    });
+    flow.press(UNDO);
+    let draft = flow.message(inti);
     flow.check(
-        "Auto Commit keeps the draft, and does not push or start an agent",
-        draft == "draf saya" && head(&remote) == sent && !flow.agent_has_started(),
+        "undo brings back what Auto Commit replaced",
+        draft == "draf saya",
         format_args!("{draft:?}"),
+    );
+
+    flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
+    flow.idle().await;
+    let mut changes = flow.status(inti).unstaged;
+    changes.retain(|change| change.path != Path::new("baru.txt"));
+    flow.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
+    flow.idle().await;
+    flow.commit().await;
+    let written = git(inti, &["log", "-1", "--format=%B"]);
+    let (draft, left) = (flow.message(inti), flow.status(inti).unstaged.len());
+    flow.check(
+        "the user commits with that message",
+        written.trim() == WRITTEN && draft.is_empty() && left == 1,
+        format_args!("{written:?}, draft {draft:?}, {left} left"),
     );
 
     flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
@@ -441,7 +468,6 @@ async fn auto_commit(flow: &mut Flow<'_>, repos: &Repos) {
         &error,
     );
     fs::remove_file(inti.join("baru.txt")).expect("file uji");
-    flow.write(inti, "");
 }
 
 async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
@@ -464,55 +490,66 @@ async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
     // Pengguna berpindah repo sebelum agent selesai menulis.
     fs::write(inti.join("a.txt"), "untuk agent\n").expect("file uji");
     flow.reload().await;
+    let before = head(inti);
     flow.agent_answers(WRITING, 0, "Pesan dari agent");
     flow.start_auto_commit(inti).await;
     flow.select(&repos.auth);
     let writing = flow.progress(inti).await;
     flow.idle().await;
-    let message = subject(inti);
-    let (done, hash) = (flow.done(), git(inti, &["log", "-1", "--format=%h"]));
-    let runs = flow.agent_runs();
-    let expected = format!("libs/inti: Committed {hash}: Pesan dari agent");
+    let (message, other) = (flow.message(inti), flow.message(&repos.auth));
+    let (done, runs) = (flow.done(), flow.agent_runs());
+    let expected = "libs/inti: The message is ready. Stage the changes, then commit";
     flow.check(
-        "Auto Commit names its stage, then the commit that git made",
-        writing.ends_with("is writing the message...")
-            && done == Some((Place::Footer, expected.clone()))
+        "the agent's message waits in the repository it is for",
+        writing == "Claude is writing the message..."
+            && message == "Pesan dari agent"
+            && other.is_empty()
+            && done == Some((Place::Footer, expected.to_owned()))
             && runs == 1,
-        format_args!("{writing:?}, then {done:?} instead of {expected:?}, {runs} runs"),
+        format_args!("{writing:?}, {message:?}, {other:?}, then {done:?}, {runs} runs"),
     );
     let input = fs::read_to_string(flow.agent.with_extension("input")).unwrap_or_default();
     let error = flow.error();
     flow.check(
-        "the agent writes about exactly what is committed",
-        message == "Pesan dari agent" && input.contains("+untuk agent") && error.is_empty(),
-        format_args!("{message:?}, error {error:?}, input {input:?}"),
+        "the agent reads the changes, and nothing is committed",
+        input.contains("+untuk agent") && error.is_empty() && head(inti) == before,
+        format_args!("error {error:?}, input {input:?}"),
     );
 
-    // Stage tetap berjalan selagi agent menulis, dan membatalkan commit-nya.
+    // Menulis ulang, sambil men-stage selagi agent menulis.
     flow.select(inti);
-    fs::write(inti.join("a.txt"), "lagi\n").expect("file uji");
-    flow.reload().await;
-    let before = head(inti);
+    flow.agent_answers(WRITING, 0, "Pesan kedua");
     flow.start_auto_commit(inti).await;
     let changes = flow.status(inti).unstaged;
     flow.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
     flow.idle().await;
-    let (error, staged) = (flow.error(), flow.status(inti).staged.len());
+    let (message, error) = (flow.message(inti), flow.error());
+    let staged = flow.status(inti).staged.len();
     flow.check(
-        "staging while the agent writes stops the commit",
-        error.contains("changed while") && staged == 1 && head(inti) == before,
-        format_args!("error {error:?}, {staged} staged"),
+        "staging continues while the agent writes",
+        message == "Pesan kedua" && staged == 1 && error.is_empty(),
+        format_args!("{message:?}, {staged} staged, error {error:?}"),
+    );
+
+    flow.start_auto_commit(inti).await;
+    flow.write(inti, "tulisan saya");
+    flow.idle().await;
+    let (message, error) = (flow.message(inti), flow.error());
+    flow.check(
+        "what the user writes in the meantime is kept",
+        message == "tulisan saya" && error.contains("your text was kept"),
+        format_args!("{message:?}, error {error:?}"),
     );
 
     flow.agent_answers(Duration::from_secs(30), 0, "terlambat");
     flow.start_auto_commit(inti).await;
     flow.with(|this, _, _| this.operations.cancel(inti));
     flow.idle().await;
-    let error = flow.error();
+    let (message, error) = (flow.message(inti), flow.error());
     flow.check(
         "Auto Commit can be cancelled while the agent writes",
-        error.contains("cancelled") && head(inti) == before,
-        &error,
+        message == "tulisan saya" && error.contains("cancelled"),
+        format_args!("{message:?}, error {error:?}"),
     );
 
     flow.agent_answers(Duration::ZERO, 1, "kunci salah");
@@ -522,15 +559,25 @@ async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
         let kind = this.notice.as_ref().map(|notice| notice.kind.clone());
         kind == Some(notice::Kind::NoMessage(inti.clone()))
     });
-    let (error, staged) = (flow.error(), flow.status(inti).staged.len());
-    let is_unchanged = staged == 1 && head(inti) == before;
+    let (kept, error) = (flow.message(inti), flow.error());
     flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
     flow.idle().await;
-    let message = subject(inti);
+    let message = flow.message(inti);
     flow.check(
         "a failing agent leaves the choice to the user",
-        offers && is_unchanged && error.contains("kunci salah") && message == "Update a.txt",
-        format_args!("error {error:?}, {staged} staged, then {message:?}"),
+        offers
+            && kept == "tulisan saya"
+            && error.contains("kunci salah")
+            && message == "Update a.txt"
+            && head(inti) == before,
+        format_args!("{kept:?}, error {error:?}, then {message:?}"),
+    );
+    flow.commit().await;
+    let (subject, draft) = (subject(inti), flow.message(inti));
+    flow.check(
+        "the last message is the one that is committed",
+        subject == "Update a.txt" && draft.is_empty(),
+        format_args!("{subject:?}, draft {draft:?}"),
     );
     flow.with(|this, _, cx| this.choose_agent(None, cx));
 }
@@ -1519,11 +1566,6 @@ fn head(repo: &Path) -> String {
 
 fn subject(repo: &Path) -> String {
     git(repo, &["log", "-1", "--format=%s"])
-}
-
-fn count(repo: &Path) -> usize {
-    let count = git(repo, &["rev-list", "--count", "HEAD"]);
-    count.parse().unwrap_or_default()
 }
 
 fn git_dir(repo: &Path) -> PathBuf {

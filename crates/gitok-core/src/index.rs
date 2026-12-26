@@ -1,6 +1,6 @@
 //! Operasi pada area stage: stage, unstage, dan commit.
 
-use std::{ffi::OsStr, fs, path::Path};
+use std::{fs, path::Path};
 
 use crate::{
     cancel::Cancel,
@@ -59,28 +59,15 @@ pub fn commit(
              {reason}"
         )));
     }
-    run_commit(
+    let before = head(repo);
+    let result = git::write_until(
         repo,
-        &["--file=-".as_ref()],
+        ["commit", "--quiet", "--file=-"],
         message.as_bytes().to_vec(),
         cancel,
         "The commit was cancelled. Your changes are still staged.",
-    )
-}
-
-/// Jalankan `git commit` dengan `options`, dan `input` sebagai stdin. Hasilnya
-/// hash singkat commit itu, atau `None` bila git tidak bisa menyebutnya.
-pub(crate) fn run_commit(
-    repo: &Path,
-    options: &[&OsStr],
-    input: Vec<u8>,
-    cancel: &Cancel,
-    cancelled: &'static str,
-) -> Result<Option<String>, GitError> {
-    let before = head(repo);
-    let arguments = ["--literal-pathspecs", "commit", "--quiet"].map(OsStr::new);
-    let arguments = arguments.iter().chain(options);
-    match git::write_until(repo, arguments, input, cancel, cancelled) {
+    );
+    match result {
         // Commit-nya sudah jadi; yang dihentikan hanya hook sesudahnya.
         Err(GitError::Cancelled(_)) if head(repo) != before => {}
         result => result?,

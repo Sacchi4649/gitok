@@ -204,6 +204,28 @@ fn a_refused_commit_explains_why_and_keeps_the_staged_files() {
 }
 
 #[test]
+fn hooks_may_still_complete_the_commit() {
+    let temp = repository(&[("a.txt", "a\n")]);
+    let dir = temp.path();
+    write(dir, "a.txt", "ubah\n");
+    stage(dir, &status(dir).unstaged).unwrap();
+    let hooks = dir.join(".git/hooks");
+    hook(
+        &hooks.join("pre-commit"),
+        "echo rapi >> a.txt; git add a.txt",
+    );
+    hook(
+        &hooks.join("commit-msg"),
+        "echo 'Reviewed-by: hook' >> \"$1\"",
+    );
+    commit(dir, "pesan").unwrap();
+    assert_eq!(git(dir, &["show", "HEAD:a.txt"]), "ubah\nrapi\n");
+    let message = git(dir, &["log", "-1", "--format=%B"]);
+    assert!(message.contains("Reviewed-by: hook"), "{message}");
+    assert!(status(dir).is_clean());
+}
+
+#[test]
 fn each_area_shows_its_own_difference() {
     let temp = repository(&[("a.txt", "satu\ndua\n")]);
     let dir = temp.path();

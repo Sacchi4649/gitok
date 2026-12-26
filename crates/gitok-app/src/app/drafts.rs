@@ -29,6 +29,29 @@ impl Drafts {
         draft.map_or_else(SharedString::default, |draft| draft.input.read(cx).value())
     }
 
+    /// Ganti `replaces` dengan pesan yang baru disusun. Pengguna bisa
+    /// mengembalikannya dengan Undo. `false` bila isinya sudah bukan itu lagi.
+    pub(super) fn fill(
+        &self,
+        repo: &Path,
+        replaces: &str,
+        message: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(draft) = self.0.get(repo) else {
+            return false;
+        };
+        let written = draft.input.read(cx).value();
+        if written != message && written == replaces {
+            let message = message.to_owned();
+            draft
+                .input
+                .update(cx, |input, cx| input.replace_all(message, window, cx));
+        }
+        written == replaces
+    }
+
     /// Kosongkan pesan yang baru saja di-commit di `repo`. Yang sudah diganti
     /// dengan tulisan lain dibiarkan.
     pub(super) fn committed(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {

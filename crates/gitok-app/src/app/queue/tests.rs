@@ -107,12 +107,7 @@ fn every_action_knows_what_it_has_to_wait_for() {
     // Yang tidak boleh menyusul selama yang di kiri belum selesai.
     for (active, refused) in [
         (Edit, &[Compose][..]),
-        (
-            Compose,
-            &[
-                Compose, Commit, Checkout, Initialize, Stash, Pull, Fetch, Push,
-            ],
-        ),
+        (Compose, &[Compose, Commit]),
         (Commit, &moving),
         (Checkout, &moving),
         (Initialize, &moving),
@@ -208,90 +203,68 @@ fn success_is_told_in_the_words_of_the_request() {
     assert_eq!(text, "Synced main with the remote");
 }
 
-/// Langkah sesudah `ending`, yang diambil dari hasil menjalankan `job`.
-fn continued(job: &Job) -> Ending {
-    let result = job.run();
-    assert!(matches!(result, Ok(Outcome::Continue(_))));
-    Ending::from(&result)
-}
-
-#[test]
-fn auto_commit_writes_first_and_lets_staging_continue() {
-    let temp = repository();
-    let dir = temp.path().to_str().unwrap();
-    fs::write(temp.path().join("a.txt"), "ubah\n").unwrap();
-    let auto_commit = |agent| Action::Prepare {
+fn auto_commit(agent: Option<Agent>) -> Action {
+    Action::Compose {
         scope: Scope::Tracked,
         agent,
-    };
-    let mut all = Operations::default();
-    let lane = begin(&mut all, dir, auto_commit(Some(Agent::Claude)));
-    age(&mut all, &lane, QUIET);
-    let job = all.next(&lane).unwrap();
-    assert_eq!(job.progress(), "Preparing changes...");
-
-    // Tahap berikutnya langsung menggantikan keterangannya.
-    let finished = all.finish(&lane, continued(&job));
-    assert!(!finished.is_stale, "belum ada yang berubah");
-    assert_eq!(all.enqueue(finished.then.unwrap()), Some(lane.clone()));
-    let (job, _) = all.shown(temp.path()).unwrap();
-    assert_eq!(job.progress(), "Claude is writing the message...");
-    assert!(job.can_cancel());
-    let Action::Write { proposal, .. } = job.action.clone() else {
-        panic!("seharusnya menunggu agent");
-    };
-
-    // Commit-nya menunggu di belakang yang sedang mengubah area stage.
-    // `begin` gagal bila harus menunggu.
-    let editing = begin(&mut all, dir, stage());
-    assert!(!all.is_using_draft(temp.path()));
-    let written = Ending::Continue(Box::new(Action::CommitProposal {
-        proposal,
-        message: "pesan agent".into(),
-    }));
-    let then = all.finish(&lane, written).then.unwrap();
-    assert_eq!(
-        (then.repo.as_path(), then.action.kind()),
-        (temp.path(), Kind::Commit)
-    );
-    assert_eq!(then.progress(), "Committing...");
-    assert_eq!(all.enqueue(then), None);
-    assert_eq!(names(&all, &editing), ["stage", "auto commit"]);
-    assert!(!all.is_using_draft(temp.path()));
-
-    // Tanpa AI, tidak ada tahap menulis.
-    let mut all = Operations::default();
-    let lane = begin(&mut all, dir, auto_commit(None));
-    let job = all.next(&lane).unwrap();
-    let then = all.finish(&lane, continued(&job)).then.unwrap();
-    assert_eq!(then.action.kind(), Kind::Commit);
-
-    // Tanpa pesan, tidak ada yang di-commit.
-    let lane = begin(&mut all, dir, auto_commit(Some(Agent::Claude)));
-    let finished = all.finish(&lane, Ending::Stopped);
-    assert!(finished.then.is_none() && finished.is_stale);
+        replaces: String::new(),
+    }
 }
 
-/// Cancel bisa ditekan setelah sebuah tahap selesai, sebelum hasilnya diterima.
 #[test]
-fn a_late_cancel_still_stops_auto_commit() {
+fn auto_commit_only_writes_and_lets_staging_continue() {
+    let temp = repository();
+    let dir = temp.path();
+    let repo = dir.to_str().unwrap();
+    fs::write(dir.join("a.txt"), "ubah\n").unwrap();
+    let everything = || {
+        let files = git(dir, &["ls-files", "--stage"]);
+        (files, git(dir, &["log", "--format=%H"]))
+    };
+    let before = everything();
+    let mut all = Operations::default();
+    let lane = begin(&mut all, repo, auto_commit(None));
+    let job = all.next(&lane).unwrap();
+    let result = job.run();
+    assert!(matches!(&result, Ok(Outcome::Composed(message)) if message == "Update a.txt"));
+    assert_eq!(everything(), before);
+    let finished = all.finish(&lane, Ending::from(&result));
+    assert!(finished.then.is_none() && !finished.is_stale);
+
+    // Selama agent menulis, area stage tetap bisa dipakai. `begin` gagal bila
+    // harus menunggu.
+    let lane = begin(&mut all, repo, auto_commit(Some(Agent::Claude)));
+    age(&mut all, &lane, QUIET);
+    let (job, _) = all.shown(dir).unwrap();
+    assert_eq!(job.progress(), "Claude is writing the message...");
+    assert!(job.can_cancel());
+    let editing = begin(&mut all, repo, stage());
+    assert!(!all.is_using_draft(dir));
+    all.finish(&editing, Ending::Done);
+
+    // Bisa jadi gagal karena yang terlihat sudah tidak berlaku.
+    assert!(all.finish(&lane, Ending::Stopped).is_stale);
+}
+
+#[test]
+fn auto_commit_only_reads_the_changes_that_were_shown() {
     let temp = repository();
     let dir = temp.path();
     fs::write(dir.join("a.txt"), "ubah\n").unwrap();
-    let before = git(dir, &["rev-parse", "HEAD"]);
     let mut all = Operations::default();
-    let prepare = Action::Prepare {
-        scope: Scope::Tracked,
-        agent: None,
-    };
-    let lane = begin(&mut all, dir.to_str().unwrap(), prepare);
+    let lane = begin(&mut all, dir.to_str().unwrap(), auto_commit(None));
     let job = all.next(&lane).unwrap();
-    let ending = continued(&job);
+    // Dari terminal, setelah tombolnya digambar.
+    git(dir, &["add", "a.txt"]);
+    let result = job.run();
+    let Err(GitError::Failed(reason)) = result else {
+        panic!("seharusnya ditolak");
+    };
+    assert!(reason.contains("has changed"), "{reason}");
+
+    git(dir, &["reset", "-q"]);
     all.cancel(dir);
-    let then = all.finish(&lane, ending).then.unwrap();
-    assert_eq!(then.progress(), "Cancelling...");
-    assert!(matches!(then.run(), Err(GitError::Cancelled(_))));
-    assert_eq!(git(dir, &["rev-parse", "HEAD"]), before);
+    assert!(matches!(job.run(), Err(GitError::Cancelled(_))));
 }
 
 #[test]

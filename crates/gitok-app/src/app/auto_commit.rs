@@ -1,18 +1,13 @@
-//! Auto Commit: satu klik untuk menyusun pesan lalu commit.
+//! Auto Commit: satu klik mengisi kotak pesan commit di repo ini.
 //!
-//! Terdiri dari beberapa tindakan yang bergantian. Yang pertama membekukan
-//! perubahannya. Bila memakai agent, yang kedua menunggu pesannya, tanpa menahan
-//! stage dan tindakan lain di repo yang sama. Yang terakhir menjalankan commit,
-//! dan berhenti bila sementara itu ada yang berubah.
+//! Hanya itu. Pengguna membaca pesannya, mengubahnya bila perlu, lalu menekan
+//! Commit sendiri.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 use gitok_core::{Agent, AgentError, Cancel, GitError, Proposal, RepoStatus, Scope};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    AnyElement, App, Context, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, Window,
     component::{ActiveTheme as _, h_flex},
     div,
@@ -20,81 +15,71 @@ use gpui_kit::{
 
 use super::{
     Gitok,
-    queue::{Action, Outcome},
+    notice::{Done, Place},
+    queue::{Action, Job, Outcome},
 };
 use crate::{
     components::{button, hint, link},
     theme,
 };
 
-const CHANGED: &str = "Nothing was committed, because this repository has changed since it was \
-                       shown. Check the changes, then try again.";
+const CHANGED: &str = "This repository has changed since it was shown. Check the changes, then \
+                       try again.";
+const CANCELLED: &str = "Auto Commit was cancelled. The message box is as it was.";
+const KEPT: &str = "The message box was changed in the meantime, so your text was kept. Choose \
+                    Auto Commit again to replace it.";
 
-/// Bekukan perubahan di `repo`. `scope` adalah cakupan yang dilihat pengguna saat
-/// menekan tombolnya.
-pub(super) fn prepare(
+/// Susun pesan untuk perubahan di `repo`. `scope` adalah cakupan yang dilihat
+/// pengguna saat menekan tombolnya.
+pub(super) fn compose(
     repo: &Path,
     scope: Scope,
     agent: Option<Agent>,
+    cancel: &Cancel,
 ) -> Result<Outcome, GitError> {
     let proposal = Proposal::new(repo)?;
+    // Agent hanya boleh menerima perubahan yang disebutkan kepada pengguna.
     if proposal.scope() != scope {
         return Err(GitError::Failed(CHANGED.into()));
     }
-    Ok(Outcome::Continue(Box::new(match agent {
-        None => Action::CommitProposal {
-            message: proposal.plain_message(),
-            proposal: Arc::new(proposal),
-        },
-        Some(agent) => Action::Write {
-            agent,
-            changes: proposal.details(repo)?.into(),
-            proposal: Arc::new(proposal),
-        },
-    })))
-}
-
-/// Minta `agent` menulis pesan untuk `proposal`.
-pub(super) fn write(
-    agent: Agent,
-    proposal: &Arc<Proposal>,
-    changes: &str,
-    cancel: &Cancel,
-) -> Result<Outcome, GitError> {
-    let program = agent.find().ok_or(AgentError::NotInstalled(agent));
-    let answer =
-        program.and_then(|program| agent.write_message(&program, changes, cancel, Agent::TIMEOUT));
-    match answer {
-        Ok(message) => Ok(Outcome::Continue(Box::new(Action::CommitProposal {
-            proposal: proposal.clone(),
-            message,
-        }))),
-        Err(AgentError::Cancelled) => Err(GitError::Cancelled(
-            "Auto Commit was cancelled. Nothing was committed.",
-        )),
-        // Tidak beralih ke pesan tanpa AI: itu keputusan pengguna.
-        Err(error) => Ok(Outcome::NoMessage(format!(
-            "{error}\nNothing was committed."
-        ))),
+    let message = match agent {
+        None => Ok(proposal.plain_message()),
+        Some(agent) => ask(agent, &proposal.details(repo)?, cancel),
+    };
+    if cancel.is_requested() {
+        return Err(GitError::Cancelled(CANCELLED));
     }
+    Ok(match message {
+        Ok(message) => Outcome::Composed(message),
+        // Tidak beralih ke pesan tanpa AI: itu keputusan pengguna.
+        Err(error) => Outcome::NoMessage(error.to_string()),
+    })
 }
 
-/// Yang ikut di-commit, atau alasan belum bisa.
+fn ask(agent: Agent, changes: &str, cancel: &Cancel) -> Result<String, AgentError> {
+    let program = agent.find().ok_or(AgentError::NotInstalled(agent))?;
+    agent.write_message(&program, changes, cancel, Agent::TIMEOUT)
+}
+
+/// Yang disebut di pesannya, atau alasan belum bisa.
 fn coverage(status: &RepoStatus) -> &'static str {
     match Scope::of(status) {
-        Ok(Scope::Staged) => "Auto Commit takes only what is staged",
-        Ok(Scope::Tracked) => "Auto Commit takes every change except new files",
+        Ok(Scope::Staged) => "Auto Commit describes only what is staged",
+        Ok(Scope::Tracked) => "Auto Commit describes every change except new files",
         Err(reason) => reason,
     }
 }
 
 impl Gitok {
     /// Auto Commit di `repo` menurut keadaannya sekarang.
-    fn new_auto_commit(&self, repo: &Path, agent: Option<Agent>) -> Option<Action> {
+    fn new_auto_commit(&self, repo: &Path, agent: Option<Agent>, cx: &App) -> Option<Action> {
         let status = self.project.workspace()?.find(repo)?.status()?;
-        // Bila tidak ada cakupannya, `rules` yang menolak dan menjelaskannya.
-        let scope = Scope::of(status).unwrap_or(Scope::Staged);
-        Some(Action::Prepare { scope, agent })
+        Some(Action::Compose {
+            // Bila tidak ada cakupannya, `rules` yang menolak dan menjelaskannya.
+            scope: Scope::of(status).unwrap_or(Scope::Staged),
+            agent,
+            replaces: self.drafts.message(repo, cx).to_string(),
+        })
     }
 
     pub(super) fn auto_commit(
@@ -104,9 +89,39 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(action) = self.new_auto_commit(&repo, agent) {
+        if let Some(action) = self.new_auto_commit(&repo, agent, cx) {
             self.act(repo, action, window, cx);
         }
+    }
+
+    /// Masukkan pesan dari `job` ke kotak pesan reponya, yang belum tentu
+    /// sedang ditampilkan. Mengembalikan alasannya bila tidak jadi.
+    pub(super) fn fill(
+        &mut self,
+        job: &Job,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let Action::Compose {
+            scope, replaces, ..
+        } = &job.action
+        else {
+            return None;
+        };
+        self.draft(&job.repo, window, cx);
+        let is_filled = self.drafts.fill(&job.repo, replaces, message, window, cx);
+        if !is_filled {
+            return Some(KEPT.to_owned());
+        }
+        let next = match scope {
+            Scope::Staged => "Check it, then commit",
+            Scope::Tracked => "Stage the changes, then commit",
+        };
+        let text = format!("The message is ready. {next}");
+        let text = self.addressed(&job.repo, text);
+        self.done = Some(Done::new(Place::Footer, text, cx));
+        None
     }
 
     pub(super) fn render_auto_commit_button(
@@ -117,23 +132,22 @@ impl Gitok {
     ) -> impl IntoElement {
         let agent = self.settings.agent();
         let blocked = self
-            .new_auto_commit(repo, agent)
+            .new_auto_commit(repo, agent, cx)
             .and_then(|action| self.refusal_of(repo, &action));
         let button = button("auto-commit", "Auto Commit", blocked.is_none(), cx);
         if let Some(reason) = blocked {
             return hint(button, reason);
         }
         let repo = repo.to_owned();
-        let tip = format!("{}. {}.", coverage(status), self.writer());
-        hint(button, tip).on_click(cx.listener(
-            move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                // Klik kedua dari klik ganda bisa datang setelah commit pertama
-                // selesai, lalu ikut memasukkan perubahan yang sengaja disisakan.
-                if event.click_count() < 2 {
-                    this.auto_commit(repo.clone(), agent, window, cx);
-                }
-            },
-        ))
+        let tip = format!(
+            "{}. {}. It replaces what is in the message box. Nothing is committed until you \
+             choose Commit.",
+            coverage(status),
+            self.writer()
+        );
+        hint(button, tip).on_click(cx.listener(move |this, _, window, cx| {
+            this.auto_commit(repo.clone(), agent, window, cx);
+        }))
     }
 
     /// Siapa yang menulis pesannya, dan apa yang dikirim ke sana.

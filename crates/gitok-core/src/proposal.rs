@@ -1,27 +1,17 @@
-//! Auto Commit: perubahan yang akan di-commit dibekukan lebih dulu, pesannya
-//! disusun dari situ, lalu di-commit hanya bila isinya masih sama.
+//! Auto Commit: menyusun pesan untuk perubahan yang ada. Repo hanya dibaca;
+//! yang menjalankan commit tetap pengguna.
 
-use std::{
-    ffi::OsString,
-    fs,
-    io::{ErrorKind, Write as _},
-    path::Path,
-};
+use std::{fs, io::ErrorKind, path::Path};
 
 use crate::{
-    cancel::Cancel,
     diff,
-    discard::some_of,
-    environment,
     git::{self, GitError},
     history,
     index::{self, path_list},
-    status::{Change, ChangeKind, Head, RepoStatus},
+    status::{Change, ChangeKind, RepoStatus},
 };
 
-const CANCELLED: &str = "Auto Commit was cancelled. Nothing was committed.";
-
-/// Yang ikut di-commit.
+/// Yang disebut di pesannya.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     /// Hanya yang sudah di-stage pengguna.
@@ -45,9 +35,9 @@ impl Scope {
         } else if status.unstaged.is_empty() {
             Err("There is nothing to commit")
         } else if status.unstaged.iter().all(|change| change.is_submodule) {
-            Err("Stage the submodule first. Auto Commit does not add it by itself")
+            Err("Stage the submodule first. Auto Commit does not include it by itself")
         } else {
-            Err("Stage the new files first. Auto Commit does not add them by itself")
+            Err("Stage the new files first. Auto Commit does not include them by itself")
         }
     }
 }
@@ -62,15 +52,11 @@ fn is_tracked(change: &Change) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proposal {
     scope: Scope,
-    head: Head,
-    parent: Option<String>,
-    /// Isi area stage saat ini.
-    staged: String,
-    /// Isi commit-nya nanti. Seperti `staged`, ini nama sebuah tree.
+    /// Commit terakhir, atau tree kosong bila belum ada.
+    base: String,
+    /// Nama tree yang berisi semua yang akan di-commit.
     tree: String,
     changes: Vec<Change>,
-    /// Yang diminta dari git, bila `scope` adalah [`Scope::Tracked`].
-    paths: Vec<u8>,
 }
 
 impl Proposal {
@@ -79,18 +65,14 @@ impl Proposal {
         let status = RepoStatus::read(repo)?;
         let scope = Scope::of(&status).map_err(|reason| GitError::Failed(format!("{reason}.")))?;
         let index = Index::copy(repo)?;
-        let staged = index.tree(repo)?;
-        let (tree, paths) = match scope {
-            Scope::Staged => (staged.clone(), Vec::new()),
-            Scope::Tracked => {
-                let changes = status.unstaged.iter().filter(|change| is_tracked(change));
-                let paths = path_list(changes)?;
-                index.run(repo, &index::on_paths(&["add", "--all"]), paths.clone())?;
-                (index.tree(repo)?, paths)
-            }
-        };
-        let base = match &status.branch.oid {
-            Some(commit) => commit.clone(),
+        if scope == Scope::Tracked {
+            let changes = status.unstaged.iter().filter(|change| is_tracked(change));
+            let paths = path_list(changes)?;
+            index.run(repo, &index::on_paths(&["add", "--all"]), paths)?;
+        }
+        let tree = index.tree(repo)?;
+        let base = match status.branch.oid {
+            Some(commit) => commit,
             None => empty_tree(repo)?,
         };
         let changes = history::changes(repo, &[&base, &tree])?;
@@ -102,12 +84,9 @@ impl Proposal {
         }
         Ok(Self {
             scope,
-            head: status.branch.head,
-            parent: status.branch.oid,
-            staged,
+            base,
             tree,
             changes,
-            paths,
         })
     }
 
@@ -140,10 +119,6 @@ impl Proposal {
     /// dipotong, dan potongannya disebutkan.
     pub fn details(&self, repo: &Path) -> Result<String, GitError> {
         const LISTED: usize = 300;
-        let base = match &self.parent {
-            Some(commit) => commit.clone(),
-            None => empty_tree(repo)?,
-        };
         let mut text = String::from("Changed files:\n");
         for change in self.changes.iter().take(LISTED) {
             text.push_str(&format!("- {}\n", describe(change)));
@@ -152,105 +127,8 @@ impl Proposal {
             text.push_str(&format!("- and {more} more\n"));
         }
         text.push_str("\nDiff:\n");
-        text.push_str(&diff::excerpt(repo, &base, &self.tree)?);
+        text.push_str(&diff::excerpt(repo, &self.base, &self.tree)?);
         Ok(text)
-    }
-
-    /// Buat commit-nya, bila repo masih sama seperti saat usulan ini disusun.
-    /// Hook dan tanda tangan berlaku seperti di terminal. Mengembalikan hash
-    /// singkatnya, atau `None` bila git tidak bisa menyebutnya.
-    pub fn commit(
-        &self,
-        repo: &Path,
-        message: &str,
-        cancel: &Cancel,
-    ) -> Result<Option<String>, GitError> {
-        self.verify(repo)?;
-        // Mulai di sini, menghentikannya berarti menghentikan `git commit`.
-        if cancel.is_requested() || !environment::CAN_CANCEL_COMMIT && !cancel.close() {
-            return Err(GitError::Cancelled(CANCELLED));
-        }
-        let result = match self.scope {
-            Scope::Staged => index::run_commit(
-                repo,
-                &["--file=-".as_ref()],
-                message.as_bytes().to_vec(),
-                cancel,
-                CANCELLED,
-            ),
-            Scope::Tracked => {
-                // Stdin sudah dipakai untuk daftar path.
-                let mut file = tempfile::NamedTempFile::new().map_err(no_temporary_file)?;
-                file.write_all(message.as_bytes())
-                    .map_err(no_temporary_file)?;
-                let mut option = OsString::from("--file=");
-                option.push(file.path());
-                // Git menyusunnya di area stage sementara, dan baru memakainya
-                // setelah commit berhasil. Bila hook menolak, area stage
-                // pengguna tidak pernah berubah.
-                let arguments = [
-                    "--include".as_ref(),
-                    "--pathspec-from-file=-".as_ref(),
-                    "--pathspec-file-nul".as_ref(),
-                    option.as_os_str(),
-                ];
-                index::run_commit(repo, &arguments, self.paths.clone(), cancel, CANCELLED)
-            }
-        };
-        result.map_err(|error| self.explain(repo, error))
-    }
-
-    /// Pastikan branch, commit terakhir, area stage, dan isi filenya masih sama.
-    fn verify(&self, repo: &Path) -> Result<(), GitError> {
-        let changed = |detail: String| {
-            Err(GitError::Failed(format!(
-                "Nothing was committed, because this repository changed while Auto Commit was \
-                 working. {detail} Check the changes, then try again."
-            )))
-        };
-        let now = match Self::new(repo) {
-            Ok(now) => now,
-            Err(GitError::Failed(reason)) => return changed(reason),
-            Err(error) => return Err(error),
-        };
-        if now == *self {
-            Ok(())
-        } else if now.head != self.head {
-            changed("Another branch is checked out.".into())
-        } else if now.parent != self.parent {
-            changed("The branch points to another commit.".into())
-        } else if now.scope != self.scope || now.staged != self.staged {
-            changed(difference(repo, "Staged", &self.staged, &now.staged))
-        } else {
-            changed(difference(repo, "Edited", &self.tree, &now.tree))
-        }
-    }
-
-    /// Hook, atau pengguna dari terminal, bisa mengubah area stage walau
-    /// commit-nya gagal. Yang terbaru dibiarkan, dan perbedaannya disebutkan.
-    fn explain(&self, repo: &Path, error: GitError) -> GitError {
-        let GitError::Failed(message) = error else {
-            return error;
-        };
-        let now = Index::copy(repo).and_then(|index| index.tree(repo));
-        GitError::Failed(match now {
-            Ok(now) if now != self.staged => format!(
-                "{message}\n\nThe staged changes are different now, and were kept that way. {}",
-                difference(repo, "Changed", &self.staged, &now)
-            ),
-            _ => message,
-        })
-    }
-}
-
-/// Misalnya "Staged: a.txt, b.txt."
-fn difference(repo: &Path, label: &str, before: &str, after: &str) -> String {
-    match history::changes(repo, &[before, after]) {
-        Ok(changes) if !changes.is_empty() => {
-            let paths = changes.iter().map(|change| change.path.as_path());
-            format!("{label}: {}.", some_of(paths))
-        }
-        _ => "The staged changes are different.".into(),
     }
 }
 
@@ -384,12 +262,9 @@ mod tests {
     fn message(changes: Vec<Change>) -> String {
         let proposal = Proposal {
             scope: Scope::Staged,
-            head: Head::Detached,
-            parent: None,
-            staged: String::new(),
+            base: String::new(),
             tree: String::new(),
             changes,
-            paths: Vec::new(),
         };
         proposal.plain_message()
     }

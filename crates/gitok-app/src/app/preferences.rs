@@ -140,8 +140,8 @@ impl Gitok {
                      program is started."
                 .to_owned(),
             Some(agent) => format!(
-                "Auto Commit sends the names and the diff of the files it commits to {name}, with \
-                 the account and model you set up there. {name} only answers with text: it runs in \
+                "Auto Commit sends the names and the diff of the files it describes to {name}, \
+                 with the account and model you set up there. {name} only answers with text: it runs in \
                  an empty folder, without tools. Large diffs are shortened.",
                 name = agent.name()
             ),
@@ -155,7 +155,7 @@ impl Gitok {
         });
         setting(
             "Agent",
-            "Writes the message for Auto Commit.",
+            "Writes the commit message when you choose Auto Commit.",
             choices,
             effect,
             cx,

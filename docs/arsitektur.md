@@ -105,16 +105,19 @@ menyalakannya sendiri.
 
 ## Auto Commit
 
+Satu klik menyusun pesan dan memasukkannya ke kotak pesan repo itu. Yang menjalankan
+commit tetap pengguna.
+
 1. `Proposal::new` di [proposal.rs](../crates/gitok-core/src/proposal.rs) menghitung
    isi commit-nya tanpa mengubah area stage.
 2. Pesannya disusun dari isi itu, oleh Gitok sendiri atau oleh
-   [agent](../crates/gitok-core/src/agent.rs). Kedua tahap ini berjalan di jalur
-   `Message`, jadi stage dan diff tetap bisa dipakai.
-3. `Proposal::commit` masuk ke jalur `Files`, menghitung ulang isinya, dan berhenti
-   bila berbeda.
+   [agent](../crates/gitok-core/src/agent.rs).
+3. `Drafts::fill` di [drafts.rs](../crates/gitok-app/src/app/drafts.rs) mengganti isi
+   kotaknya. Yang diganti bisa dikembalikan dengan Undo. Bila kotaknya berubah selagi
+   pesan disusun, tulisan pengguna yang dipertahankan.
 
-Setiap tahap adalah `Action` sendiri, jadi keterangannya selalu tahap yang memang
-sedang berjalan. Permintaan batalnya dipakai bersama oleh semua tahap.
+Dua langkah pertama adalah satu `Action` di jalur `Message`, jadi stage dan diff tetap
+bisa dipakai. Hanya commit di repo yang sama yang menunggu.
 
 Agent yang gagal menghasilkan pemberitahuan dengan dua pilihan: mencoba lagi atau
 memakai pesan tanpa AI. Alasannya ada di [keputusan 8 dan 9](keputusan.md).

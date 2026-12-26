@@ -142,22 +142,25 @@ Tanpa alat, yang terburuk hanyalah pesan commit yang keliru.
   mencoba lagi dan pesan tanpa AI.
 - Diff yang besar dipotong sebelum dikirim, dan isi file biner tidak ikut.
 
-## 9. Auto Commit membekukan isinya lebih dulu
+## 9. Auto Commit hanya mengisi pesan
 
-**Keputusan.** Isi commit dihitung menjadi sebuah tree sebelum pesannya ditulis,
-memakai salinan area stage. Tepat sebelum commit, tree itu dihitung lagi. Bila
-branch, commit terakhir, area stage, atau isinya berbeda, Auto Commit berhenti.
+**Keputusan.** Auto Commit mengisi kotak pesan, lalu berhenti. Pengguna membaca
+pesannya dan menekan Commit sendiri. Sebelumnya, satu klik langsung membuat commit.
 
-**Alasan.** Menulis pesan bisa memakan waktu semenit, dan pengguna tetap boleh
-bekerja selama itu. Pesan harus menjelaskan isi yang benar-benar di-commit.
+**Alasan.** Pesan yang ditulis agent bisa keliru, dan commit yang sudah dibuat lebih
+sulit diperbaiki daripada teks di sebuah kotak. Dengan ini hanya ada satu jalan untuk
+membuat commit, yaitu tombol Commit.
 
 **Akibat.**
 
-- Area stage pengguna tidak disentuh sampai commit-nya berhasil, jadi tidak ada yang
-  perlu dikembalikan saat gagal.
-- Bila tidak ada yang di-stage, file baru dan pointer submodule tidak ikut.
-  Keduanya harus di-stage sendiri.
-- Hook tetap berjalan dan boleh mengubah isi commit, sama seperti commit biasa.
+- Repo hanya dibaca. Isi commit dihitung memakai salinan area stage, jadi tidak ada
+  yang perlu dikembalikan saat gagal atau dibatalkan.
+- Yang dijelaskan adalah yang di-stage. Bila kosong, semua perubahan kecuali file baru
+  dan pointer submodule. Pengguna tetap harus men-stage sendiri sebelum commit.
+- Pesannya tidak diperbarui bila perubahannya bertambah sesudah itu. Menekan Auto
+  Commit lagi menulis ulang.
+- Agent hanya menerima cakupan yang tertulis di bawah kotak pesan. Bila cakupannya
+  sudah berbeda saat dibaca, tidak ada yang dikirim.
 
 ## 10. Mengawasi file, bukan memeriksa berkala
 

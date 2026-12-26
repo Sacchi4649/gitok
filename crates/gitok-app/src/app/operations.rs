@@ -57,9 +57,8 @@ impl Gitok {
         if let Some(reason) = self.refusal_of(&repo, &action) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
             let kind = action.kind();
-            let is_repeated = self.operations.is_doing(&repo, kind)
-                || self.operations.is_outdated(&repo, kind)
-                || kind == Kind::Compose && self.operations.is_doing(&repo, Kind::Commit);
+            let is_repeated =
+                self.operations.is_doing(&repo, kind) || self.operations.is_outdated(&repo, kind);
             if !is_repeated {
                 self.report(&repo, format!("{reason}."));
                 cx.notify();
@@ -142,9 +141,8 @@ impl Gitok {
                 kind = notice::Kind::NoMessage(repo.clone());
                 Some(reason)
             }
-            Ok(
-                Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_) | Outcome::Continue(_),
-            ) => {
+            Ok(Outcome::Composed(message)) => self.fill(job, &message, window, cx),
+            Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_)) => {
                 self.settle(repo, &job.action, window, cx);
                 None
             }
@@ -276,7 +274,7 @@ impl Gitok {
     }
 
     /// Kabar tentang `repo`, dengan namanya bila bukan yang sedang ditampilkan.
-    fn addressed(&self, repo: &Path, text: String) -> String {
+    pub(super) fn addressed(&self, repo: &Path, text: String) -> String {
         if self.navigation.repo().is_some_and(|shown| shown == repo) {
             text
         } else {

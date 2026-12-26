@@ -224,9 +224,10 @@ fn a_partly_staged_file_counts_once() {
 
 #[test]
 fn auto_commit_explains_why_it_is_off() {
-    let auto_commit = Action::Prepare {
+    let auto_commit = Action::Compose {
         scope: Scope::Staged,
         agent: None,
+        replaces: String::new(),
     };
     let reason = |status: &RepoStatus| {
         let blocked = blocked(status, Kind::Compose);

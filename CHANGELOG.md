@@ -16,10 +16,10 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
 - Tombol panah untuk berpindah file atau repo. Saat file di-stage per bagian,
   posisi baca dan fokus keyboard pindah ke bagian berikutnya.
-- Auto Commit: satu klik untuk menulis pesan lalu commit. Yang sudah di-stage
-  dipakai apa adanya; bila kosong, semua perubahan ikut kecuali file baru. Pesannya
-  disusun Gitok sendiri, atau oleh Claude, OpenCode, atau Hermes. Bila gagal, area
-  stage dan file Anda tidak berubah.
+- Auto Commit: satu klik mengisi kotak pesan commit. Anda memeriksanya, mengubahnya
+  bila perlu, lalu menekan Commit sendiri. Pesannya disusun Gitok, atau oleh Claude,
+  OpenCode, atau Hermes, dari perubahan yang di-stage. Bila belum ada, dari semua
+  perubahan kecuali file baru.
 - Keterangan tahap yang sedang berjalan, lalu hasilnya di tempat yang sama:
   misalnya hash commit yang baru dibuat. Push all menyebut urutannya, dan
   kegagalannya tetap terlihat sampai Anda menanganinya.
