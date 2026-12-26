@@ -18,8 +18,8 @@ use gpui_kit::{
 use super::{Gitok, updates};
 use crate::{
     channel,
-    components::{Pressable as _, ROW, button, hint},
-    platform::window,
+    components::{Pressable as _, ROW, button, hint, icon_button},
+    platform::{shortcuts, window},
 };
 
 impl Gitok {
@@ -155,7 +155,7 @@ impl Gitok {
     }
 
     /// Letak proyek dan versi aplikasi. Tingginya tetap selama memuat ulang.
-    fn render_project(&self, cx: &App) -> impl IntoElement {
+    fn render_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self
             .project
             .workspace()
@@ -172,11 +172,25 @@ impl Gitok {
                     path,
                 ))
             })
-            .child(if self.project.is_reading() {
-                "Refreshing..."
-            } else {
-                concat!("Version ", env!("CARGO_PKG_VERSION"))
-            })
+            .child(
+                h_flex()
+                    .child(div().flex_1().min_w_0().truncate().child(
+                        if self.project.is_reading() {
+                            "Refreshing..."
+                        } else {
+                            concat!("Version ", env!("CARGO_PKG_VERSION"))
+                        },
+                    ))
+                    .child(
+                        icon_button(
+                            "settings",
+                            IconName::Settings,
+                            shortcuts::with_key("Settings", shortcuts::SETTINGS),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    ),
+            )
     }
 }
 

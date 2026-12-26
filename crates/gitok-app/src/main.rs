@@ -6,6 +6,7 @@ mod channel;
 mod check;
 mod components;
 mod platform;
+mod settings;
 mod theme;
 
 use std::path::PathBuf;

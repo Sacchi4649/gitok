@@ -4,6 +4,7 @@
 //! helper, hook, dan GPG berlaku sama seperti di terminal. Fungsi di sini
 //! memblokir; panggil dari thread latar belakang.
 
+mod agent;
 mod branches;
 mod cancel;
 mod diff;
@@ -15,6 +16,8 @@ mod hunk;
 mod index;
 mod ongoing;
 mod paths;
+mod process;
+mod proposal;
 mod remote;
 mod stash;
 mod status;
@@ -23,6 +26,7 @@ pub mod update;
 mod workspace;
 mod worktree;
 
+pub use agent::{Agent, AgentError};
 pub use branches::{BranchEntry, branches, create_branch, switch};
 pub use cancel::Cancel;
 pub use diff::{Diff, commit_diff, diff};
@@ -33,6 +37,7 @@ pub use history::{Commit, CommitDetails, Log, Ref, RefKind, details, log};
 pub use hunk::{Hunk, Span, discard_hunk, hunks, stage_hunk, unstage_hunk};
 pub use index::{commit, stage, unstage};
 pub use ongoing::Ongoing;
+pub use proposal::{Proposal, Scope};
 pub use remote::{Pulled, PushTarget, fetch, pull, push};
 pub use stash::{
     Restored, Stash, apply_stash, drop_stash, pop_stash, stash, stash_details, stashes,

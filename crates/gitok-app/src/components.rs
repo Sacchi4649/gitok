@@ -47,6 +47,20 @@ pub(crate) trait Pressable: StatefulInteractiveElement {
 
 impl<E: StatefulInteractiveElement> Pressable for E {}
 
+/// Bentuk [`button`] dan [`choice`], tanpa warna.
+fn small_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px_2()
+        .py(px(2.))
+        .rounded_md()
+        .border_1()
+        .text_size(px(11.5))
+        .whitespace_nowrap()
+        .child(label)
+}
+
 /// Tombol biasa.
 pub(crate) fn button(
     id: impl Into<ElementId>,
@@ -57,18 +71,7 @@ pub(crate) fn button(
     let label = label.into();
     let theme = cx.theme();
     let (fill, line) = (theme.secondary, theme.border);
-    let button = div()
-        .id(id)
-        .flex_none()
-        .px_2()
-        .py(px(2.))
-        .rounded_md()
-        .bg(fill)
-        .border_1()
-        .border_color(fill)
-        .text_size(px(11.5))
-        .whitespace_nowrap()
-        .child(label.clone());
+    let button = small_button(id, label.clone()).bg(fill).border_color(fill);
     if enabled {
         button
             .cursor_pointer()
@@ -78,6 +81,24 @@ pub(crate) fn button(
     } else {
         button.opacity(0.45)
     }
+}
+
+/// Satu dari beberapa pilihan yang berdampingan. Yang terpilih tetap berwarna
+/// saat ditunjuk.
+pub(crate) fn choice(label: &'static str, is_chosen: bool, cx: &App) -> Stateful<Div> {
+    if !is_chosen {
+        return button(label, label, true, cx).aria_selected(false);
+    }
+    let theme = cx.theme();
+    let ring = theme.foreground;
+    small_button(label, label.into())
+        .bg(theme.primary)
+        .border_color(theme.primary)
+        .text_color(theme.primary_foreground)
+        .cursor_pointer()
+        .pressable(label, cx)
+        .focus_visible(move |style| style.border_color(ring))
+        .aria_selected(true)
 }
 
 /// Tombol untuk tindakan utama sebuah halaman.

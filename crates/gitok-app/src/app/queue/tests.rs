@@ -92,24 +92,25 @@ fn independent_repositories_and_lanes_run_side_by_side() {
 #[test]
 fn every_action_knows_what_it_has_to_wait_for() {
     use Kind::*;
-    const ALL: [Kind; 10] = [
-        Edit, Commit, Checkout, Initialize, Stash, DropStash, Pull, Fetch, Push, Worktree,
+    const ALL: [Kind; 11] = [
+        Edit, Compose, Commit, Checkout, Initialize, Stash, DropStash, Pull, Fetch, Push, Worktree,
     ];
+    let moving = [Compose, Commit, Checkout, Initialize, Pull, Fetch, Push];
     // Yang tidak boleh menyusul selama yang di kiri belum selesai.
     for (active, refused) in [
-        (Edit, &[][..]),
+        (Edit, &[Compose][..]),
         (
-            Commit,
-            &[Commit, Checkout, Initialize, Pull, Fetch, Push][..],
+            Compose,
+            &[
+                Compose, Commit, Checkout, Initialize, Stash, Pull, Fetch, Push,
+            ],
         ),
-        (Checkout, &[Commit, Checkout, Initialize, Pull, Fetch, Push]),
-        (
-            Initialize,
-            &[Commit, Checkout, Initialize, Pull, Fetch, Push],
-        ),
-        (Stash, &[Stash, DropStash]),
-        (DropStash, &[Stash, DropStash]),
-        (Pull, &[Commit, Checkout, Initialize, Pull, Fetch, Push]),
+        (Commit, &moving),
+        (Checkout, &moving),
+        (Initialize, &moving),
+        (Stash, &[Compose, Stash, DropStash]),
+        (DropStash, &[Compose, Stash, DropStash]),
+        (Pull, &moving),
         (Fetch, &[Pull, Fetch, Push]),
         (Push, &[Pull, Fetch, Push]),
         (Worktree, &[Worktree]),
@@ -130,6 +131,44 @@ fn a_refusal_only_concerns_its_own_repository() {
     assert_eq!(ask("a", Kind::Push), Some("Wait for the commit to finish"));
     assert_eq!(ask("a", Kind::Edit), None);
     assert_eq!(ask("b", Kind::Push), None);
+}
+
+/// Usulan untuk isi folder kerja `dir`, seperti saat pesannya selesai disusun.
+fn composed(dir: &Path) -> Ending {
+    let proposal = gitok_core::Proposal::new(dir).unwrap();
+    Ending::Composed(Arc::new(proposal), "pesan agent".into())
+}
+
+#[test]
+fn auto_commit_writes_first_and_lets_staging_continue() {
+    let temp = repository();
+    let dir = temp.path().to_str().unwrap();
+    fs::write(temp.path().join("a.txt"), "ubah\n").unwrap();
+    let compose = Action::Compose {
+        scope: Scope::Tracked,
+        agent: Some(Agent::Claude),
+    };
+    let mut all = Operations::default();
+    let writing = begin(&mut all, dir, compose.clone());
+    // `begin` gagal bila harus menunggu.
+    let editing = begin(&mut all, dir, stage());
+    assert!(!all.is_using_draft(temp.path()));
+    let (job, _) = all.current(temp.path()).unwrap();
+    assert_eq!(job.progress().unwrap(), "Claude is writing...");
+    assert!(job.can_cancel());
+
+    // Commit-nya menunggu di belakang yang sedang mengubah area stage.
+    let (repo, then) = all.finish(&writing, composed(temp.path())).then.unwrap();
+    assert_eq!((&repo, then.kind()), (&temp.path().into(), Kind::Commit));
+    assert_eq!(all.add(repo, then), None);
+    assert_eq!(names(&all, &editing), ["stage", "auto commit"]);
+    assert!(!all.is_using_draft(temp.path()));
+
+    // Tanpa pesan, tidak ada yang di-commit.
+    let mut all = Operations::default();
+    let writing = begin(&mut all, dir, compose);
+    let finished = all.finish(&writing, Ending::Stopped);
+    assert!(finished.then.is_none() && finished.is_idle);
 }
 
 #[test]

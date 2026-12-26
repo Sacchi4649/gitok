@@ -11,6 +11,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::Read,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{OnceLock, mpsc},
     thread,
@@ -139,6 +140,23 @@ fn in_terminal() -> bool {
     std::env::var_os("TERM").is_some()
 }
 
+/// Program bernama `name` di `folder`, bila bisa dijalankan.
+#[cfg(unix)]
+pub(crate) fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
+    use rustix::fs::{Access, access};
+    let file = folder.join(name);
+    (file.is_file() && access(&file, Access::EXEC_OK).is_ok()).then_some(file)
+}
+
+/// Windows mengenali program dari akhirannya. Yang dipasang lewat npm adalah
+/// `.cmd`, dengan skrip shell tanpa akhiran di sebelahnya yang tidak bisa
+/// dijalankan.
+#[cfg(not(unix))]
+pub(crate) fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
+    let files = ["exe", "cmd", "bat"].map(|kind| folder.join(format!("{name}.{kind}")));
+    files.into_iter().find(|file| file.is_file())
+}
+
 /// `None` bila PATH proses ini sudah benar atau shell tidak bisa ditanya.
 pub(crate) fn path() -> Option<&'static OsStr> {
     PATH.get_or_init(|| {
@@ -192,15 +210,24 @@ fn between_markers(mut output: impl Read) -> Option<OsString> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
-
     use super::*;
 
+    /// Ditulis oleh proses lain. Bila ditulis di sini, proses yang dimulai tes
+    /// lain bisa ikut memegang filenya, dan Linux menolak menjalankan program
+    /// yang masih terbuka untuk ditulis.
     fn shell(body: &str) -> (tempfile::TempDir, OsString) {
         let temp = tempfile::TempDir::new().unwrap();
         let file = temp.path().join("shell");
-        fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$2" > "$1"; chmod 755 "$1""#,
+                "sh",
+            ])
+            .arg(&file)
+            .arg(body)
+            .status();
+        assert!(status.unwrap().success());
         (temp, file.into_os_string())
     }
 

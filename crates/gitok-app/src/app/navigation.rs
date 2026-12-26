@@ -197,8 +197,9 @@ impl Navigation {
 
 impl Gitok {
     pub(super) fn select(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
         if self.navigation.go_to(repo) {
-            self.error = None;
+            self.notice = None;
             self.clear_names(window, cx);
             self.load_listing(cx);
             cx.notify();
@@ -207,7 +208,7 @@ impl Gitok {
 
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.navigation.show(page) {
-            self.error = None;
+            self.notice = None;
             self.load_listing(cx);
             cx.notify();
         } else {
@@ -218,7 +219,7 @@ impl Gitok {
 
     /// Tutup yang paling baru dibuka.
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
-        if self.navigation.close_last() {
+        if !self.close_settings(cx) && self.navigation.close_last() {
             cx.notify();
         }
     }

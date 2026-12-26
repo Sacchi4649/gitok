@@ -14,6 +14,12 @@ Ini akan menjadi rilis pertama, v0.1.0.
 
 - Membuka proyek dan menampilkan semua submodule-nya, termasuk yang bertingkat.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
+- Auto Commit: satu klik untuk menulis pesan lalu commit. Yang sudah di-stage
+  dipakai apa adanya; bila kosong, semua perubahan ikut kecuali file baru. Pesannya
+  disusun Gitok sendiri, atau oleh Claude, OpenCode, atau Hermes. Bila gagal, area
+  stage dan file Anda tidak berubah.
+- Settings untuk memilih agent, lewat tombol gerigi atau ⌘, (Ctrl+, di Windows dan
+  Linux).
 - Discard dengan konfirmasi. File baru dipindah ke Trash atau Recycle Bin, bukan
   dihapus. Bila gagal di tengah jalan, Gitok menyebut nasib setiap file.
 - Fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu. Bila

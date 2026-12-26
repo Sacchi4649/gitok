@@ -1,6 +1,6 @@
 //! Operasi pada area stage: stage, unstage, dan commit.
 
-use std::{fs, path::Path};
+use std::{ffi::OsStr, fs, path::Path};
 
 use crate::{
     cancel::Cancel,
@@ -57,15 +57,27 @@ pub fn commit(
              {reason}"
         )));
     }
-    let before = head(repo);
-    let result = git::write_until(
+    run_commit(
         repo,
-        ["commit", "--quiet", "--file=-"],
+        &["--file=-".as_ref()],
         message.as_bytes().to_vec(),
         cancel,
         "The commit was cancelled. Your changes are still staged.",
-    );
-    match result {
+    )
+}
+
+/// Jalankan `git commit` dengan `options`, dan `input` sebagai stdin.
+pub(crate) fn run_commit(
+    repo: &Path,
+    options: &[&OsStr],
+    input: Vec<u8>,
+    cancel: &Cancel,
+    cancelled: &'static str,
+) -> Result<(), GitError> {
+    let before = head(repo);
+    let arguments = ["--literal-pathspecs", "commit", "--quiet"].map(OsStr::new);
+    let arguments = arguments.iter().chain(options);
+    match git::write_until(repo, arguments, input, cancel, cancelled) {
         // Commit-nya sudah jadi; yang dihentikan hanya hook sesudahnya.
         Err(GitError::Cancelled(_)) if head(repo) != before => Ok(()),
         result => result,
@@ -95,7 +107,20 @@ pub(crate) fn with_paths(
     if changes.is_empty() {
         return Ok(());
     }
-    // Lewat stdin, karena ribuan path tidak muat sebagai argumen.
+    git::write(repo, on_paths(command), path_list(changes)?)
+}
+
+/// `command` untuk path dari [`path_list`], yang dikirim lewat stdin karena
+/// ribuan path tidak muat sebagai argumen. Nama file seperti `*.rs` atau
+/// `:(top)` bukan pola.
+pub(crate) fn on_paths<'a>(command: &[&'a str]) -> Vec<&'a str> {
+    let options = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+    [&["--literal-pathspecs"], command, &options].concat()
+}
+
+pub(crate) fn path_list<'a>(
+    changes: impl IntoIterator<Item = &'a Change>,
+) -> Result<Vec<u8>, GitError> {
     let mut paths = Vec::new();
     for change in changes {
         // Rename adalah dua perubahan: file lama hilang, file baru muncul.
@@ -108,10 +133,5 @@ pub(crate) fn with_paths(
             paths.push(0);
         }
     }
-    // Nama file seperti `*.rs` atau `:(top)` bukan pola.
-    let arguments = ["--literal-pathspecs"]
-        .iter()
-        .chain(command)
-        .chain(&["--pathspec-from-file=-", "--pathspec-file-nul"]);
-    git::write(repo, arguments, paths)
+    Ok(paths)
 }

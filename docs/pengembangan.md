@@ -69,6 +69,16 @@ Windows, serta Linux dengan X11 dan Wayland:
 cargo test -p gitok-app --test flows -- run
 ```
 
+### Agent sungguhan
+
+Tes biasa memakai agent tiruan. Sebelum merilis, mintalah pesan dari Claude,
+OpenCode, dan Hermes yang terpasang. Perintah ini memakai akun Anda, mengirim diff
+contoh, dan memeriksa bahwa perintah yang diselipkan di dalam diff diabaikan:
+
+```sh
+cargo test -p gitok-core --test agents -- --ignored --nocapture
+```
+
 ## Susunan kode
 
 | Folder | Isi |
@@ -77,7 +87,7 @@ cargo test -p gitok-app --test flows -- run
 | `crates/gitok-core/tests` | Tes terhadap repo Git sementara |
 | `crates/gitok-app/src/app` | Keadaan aplikasi, antrean, dan tampilan setiap halaman |
 | `crates/gitok-app/tests/flows.rs` | Alur kerja di aplikasi sungguhan; skenarionya di `src/app/flows.rs` |
-| `crates/gitok-app/src/platform` | Yang berbeda di setiap OS: jendela, pintasan, keluar, dan Trash |
+| `crates/gitok-app/src/platform` | Yang berbeda di setiap OS: jendela, pintasan, folder pengaturan, keluar, dan Trash |
 | `crates/gitok-app/src/components.rs` | Bagian tampilan yang tidak mengenal keadaan aplikasi |
 | `scripts` | Pembuatan paket rilis |
 
@@ -97,6 +107,14 @@ sebuah program dengan:
 cargo run -p gitok-app -- --version
 ```
 
+Pengaturannya juga terpisah. Lokasinya:
+
+| OS | Gitok | Gitok Dev |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/local.gitok` | `~/Library/Application Support/local.gitok.dev` |
+| Windows | `%APPDATA%\Gitok` | `%APPDATA%\Gitok Dev` |
+| Linux | `~/.config/gitok` | `~/.config/gitok-dev` |
+
 Gitok Dev tidak mengecek versi baru. Untuk mencoba penandanya, arahkan ke repo
 yang punya tag seperti `v9.9.9`:
 
@@ -115,6 +133,10 @@ setelah beberapa kali ganti target. `cargo clean` aman dijalankan.
 dibuka dari Finder tidak mewarisi `PATH` terminal, jadi Gitok menanyakannya pada
 shell Anda. Pastikan `PATH` diatur di berkas yang dibaca shell login, dan shell
 itu selesai dimuat dalam lima detik.
+
+**Auto Commit tidak menemukan agent yang sudah terpasang.** Gitok mencarinya di
+`PATH` yang sama dengan terminal Anda. Jalankan `claude`, `opencode`, atau `hermes`
+di jendela terminal baru. Bila di sana juga tidak ada, perbaiki `PATH`-nya dulu.
 
 **Fetch atau push gagal tanpa meminta password.** Gitok tidak punya terminal untuk
 bertanya. Siapkan SSH agent atau credential helper lebih dulu.

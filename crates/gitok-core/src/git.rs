@@ -1,18 +1,13 @@
 use std::{
     ffi::OsStr,
     fmt, fs,
-    io::{self, ErrorKind, Read as _, Seek as _, Write as _},
+    io::{ErrorKind, Read as _},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::{
-        Arc, Mutex, PoisonError,
-        mpsc::{self, Receiver},
-    },
+    process::{Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
 };
 
-use crate::{cancel::Cancel, environment, paths::path_from_bytes};
+use crate::{cancel::Cancel, environment, paths::path_from_bytes, process};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitError {
@@ -164,6 +159,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    read_start(dir, args, limit, differs).map(|(output, is_all)| is_all.then_some(output))
+}
+
+/// Seperti [`read_up_to`], tetapi mengembalikan bagian awalnya bila terlalu
+/// panjang. `true` bila itu sudah semuanya.
+pub(crate) fn read_start<I, S>(
+    dir: &Path,
+    args: I,
+    limit: usize,
+    differs: bool,
+) -> Result<(Vec<u8>, bool), GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut child = reader(dir)
         .args(args)
         .stdout(Stdio::piped())
@@ -190,19 +200,19 @@ where
     });
     let status = child.wait().map_err(unavailable)?;
     if stdout.len() > limit {
-        return Ok(None);
+        return Ok((stdout, false));
     }
     // Kode 1 juga dipakai bila filenya tidak bisa dibaca; saat itu tidak ada
     // keluaran sama sekali.
     if differs && status.code() == Some(1) && !stdout.is_empty() {
-        return Ok(Some(stdout));
+        return Ok((stdout, true));
     }
     finish(Output {
         status,
         stdout,
         stderr,
     })
-    .map(Some)
+    .map(|output| (output, true))
 }
 
 /// Jalankan git yang mengubah repo, dengan `input` sebagai stdin.
@@ -244,109 +254,26 @@ where
     finish(output).map(drop)
 }
 
-fn run(mut command: Command, input: &[u8], cancel: Option<&Cancel>) -> Result<Output, GitError> {
-    if !input.is_empty() {
-        command.stdin(complete(input).map_err(unavailable)?);
-    }
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(unavailable)?;
-    let stdout = child.stdout.take().map(Collected::start);
-    let stderr = child.stderr.take().map(Collected::start);
-    let status = wait(&mut child, cancel).map_err(unavailable)?;
-    Ok(Output {
-        status,
-        stdout: stdout.map(Collected::finish).unwrap_or_default(),
-        stderr: stderr.map(Collected::finish).unwrap_or_default(),
-    })
+fn run(command: Command, input: &[u8], cancel: Option<&Cancel>) -> Result<Output, GitError> {
+    let ran = process::run(command, input, cancel, None);
+    ran.map(|ran| ran.output).map_err(unavailable)
 }
 
-/// Masukan yang sudah lengkap sebelum git dijalankan. Lewat pipa, git yang
-/// ditinggal mati oleh Gitok akan mengira potongan yang diterimanya sudah
-/// semuanya: pesan commit terpotong, atau path terakhir menjadi nama folder dan
-/// seluruh isinya ikut dibuang.
-fn complete(input: &[u8]) -> io::Result<Stdio> {
-    let mut file = tempfile::tempfile()?;
-    file.write_all(input)?;
-    file.rewind()?;
-    Ok(file.into())
-}
-
-/// Tunggu sampai selesai, atau hentikan bila diminta.
-fn wait(child: &mut Child, cancel: Option<&Cancel>) -> io::Result<ExitStatus> {
-    /// Git biasanya berhenti seketika. Yang menahannya adalah hook atau alat
-    /// lain yang mengabaikan permintaan.
-    const PATIENCE: Duration = Duration::from_secs(5);
-    const LONGEST: Duration = Duration::from_millis(50);
-
-    let Some(cancel) = cancel else {
-        return child.wait();
-    };
-    let mut pause = Duration::from_millis(1);
-    let mut asked = None;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            // Git berhenti lebih dulu daripada hook yang mengabaikan permintaan.
-            if let Some(time) = asked {
-                environment::stop_rest(child, time + PATIENCE);
-            }
-            return Ok(status);
-        }
-        match asked {
-            None if cancel.is_requested() => {
-                environment::stop(child, false);
-                asked = Some(Instant::now());
-            }
-            Some(time) if time.elapsed() > PATIENCE => {
-                environment::stop(child, true);
-                return child.wait();
-            }
-            _ => {}
-        }
-        thread::sleep(pause);
-        pause = (pause * 2).min(LONGEST);
-    }
-}
-
-/// Keluaran sebuah proses, dibaca sambil prosesnya berjalan.
-struct Collected {
-    bytes: Arc<Mutex<Vec<u8>>>,
-    done: Receiver<()>,
-}
-
-impl Collected {
-    fn start(mut source: impl io::Read + Send + 'static) -> Self {
-        let bytes = Arc::new(Mutex::new(Vec::new()));
-        let (sender, done) = mpsc::channel();
-        let target = bytes.clone();
-        thread::spawn(move || {
-            let mut chunk = [0; 8192];
-            loop {
-                match source.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(length) => target
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend_from_slice(&chunk[..length]),
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            let _ = sender.send(());
-        });
-        Self { bytes, done }
-    }
-
-    /// Dipanggil setelah prosesnya selesai. Program latar belakang yang
-    /// dijalankan hook bisa menahan keluarannya tetap terbuka, dan itu bukan
-    /// alasan untuk ikut menunggunya.
-    fn finish(self) -> Vec<u8> {
-        const LEFTOVERS: Duration = Duration::from_millis(500);
-        let _ = self.done.recv_timeout(LEFTOVERS);
-        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
-    }
+/// Seperti [`write`], tetapi memakai `index` sebagai pengganti area stage, dan
+/// mengembalikan keluarannya.
+pub(crate) fn with_index<I, S>(
+    dir: &Path,
+    index: &Path,
+    args: I,
+    input: Vec<u8>,
+) -> Result<Vec<u8>, GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = command(dir);
+    command.args(args).env("GIT_INDEX_FILE", index);
+    finish(run(command, &input, None)?)
 }
 
 fn finish(output: Output) -> Result<Vec<u8>, GitError> {

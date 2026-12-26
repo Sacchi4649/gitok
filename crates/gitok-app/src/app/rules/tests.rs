@@ -221,3 +221,38 @@ fn a_partly_staged_file_counts_once() {
     status.unstaged = vec![change("a"), change("b"), submodule("lain")];
     assert_eq!(stashable(&status), 3);
 }
+
+#[test]
+fn auto_commit_explains_why_it_is_off() {
+    let auto_commit = Action::Compose {
+        scope: Scope::Staged,
+        agent: None,
+    };
+    let reason = |status: &RepoStatus| {
+        let blocked = blocked(status, Kind::Compose);
+        blocked.or_else(|| alone(status, &auto_commit))
+    };
+    let mut status = clean();
+    assert_eq!(reason(&status), Some("There is nothing to commit"));
+
+    status.unstaged = vec![Change {
+        kind: ChangeKind::Untracked,
+        ..change("baru")
+    }];
+    assert!(reason(&status).unwrap().contains("Stage the new files"));
+    status.unstaged.push(submodule("lib"));
+    assert!(reason(&status).is_some());
+    status.unstaged.push(change("a"));
+    assert_eq!(reason(&status), None);
+    status.unstaged.clear();
+    status.staged = vec![change("a")];
+    assert_eq!(reason(&status), None);
+
+    // Berbeda dari Commit biasa, yang justru menyelesaikan merge.
+    status.ongoing = Some(Ongoing::Merge);
+    assert_eq!(blocked(&status, Kind::Commit), None);
+    assert!(reason(&status).unwrap().contains("finish the merge"));
+    status.ongoing = None;
+    status.conflicts = vec![change("a")];
+    assert_eq!(reason(&status), Some(HAS_CONFLICTS));
+}

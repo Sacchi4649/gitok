@@ -45,10 +45,9 @@ semuanya satu per satu, dan perbedaannya baru terasa saat ada yang rusak.
 ## 3. Integrasi OS ada di tepi
 
 **Keputusan.** Kode khusus OS hanya boleh ada di dua tempat: batas proses dan
-filesystem di `gitok-core` (`git.rs`, `environment.rs`), dan fungsi kecil per
-kemampuan di `gitok-app` (misalnya `trash.rs`). Dependensinya dipasang per target
-di `Cargo.toml`. Pengecualiannya hanya pintasan keyboard dan teks yang
-menyebutnya.
+filesystem di `gitok-core` (`environment.rs`, `paths.rs`), dan fungsi kecil per
+kemampuan di `gitok-app/src/platform`, termasuk pintasan keyboard dan teks yang
+menyebutnya. Dependensinya dipasang per target di `Cargo.toml`.
 
 **Alasan.** Aturan Git harus sama di semua OS. Bila tersebar, perbaikan di satu
 OS mudah terlewat di OS lain.
@@ -89,7 +88,7 @@ ia mengikuti spesifikasi FreeDesktop, termasuk untuk disk lain.
   tidak menyentuh aturan discard di `gitok-core`.
 - Penggantinya wajib memenuhi syarat yang sama: gagal, bukan menghapus.
 
-## 6. Tanpa batas waktu otomatis
+## 6. Tanpa batas waktu otomatis untuk Git
 
 **Keputusan.** Gitok tidak menghentikan Git hanya karena terlalu lama. Lama
 berjalannya ditampilkan setelah sepuluh detik, dan pengguna sendiri yang
@@ -119,3 +118,41 @@ yang diterimanya sudah lengkap. Path `src/data/a.txt` yang terpotong menjadi
 
 **Akibat.** Tes `a_discard_never_reaches_files_that_were_not_chosen` mematikan Gitok
 di saat itu dan harus tetap ada.
+
+## 8. Agent hanya menulis teks
+
+**Keputusan.** Auto Commit memakai program agent yang sudah dipasang pengguna,
+beserta akun dan modelnya. Agent menerima diff lewat stdin dan mengembalikan pesan.
+Ia berjalan di folder sementara yang kosong, dengan semua alatnya dimatikan. Hanya
+Gitok yang menjalankan Git.
+
+**Alasan.** Diff bisa berisi tulisan orang lain, termasuk perintah untuk agent.
+Tanpa alat, yang terburuk hanyalah pesan commit yang keliru.
+
+**Akibat.**
+
+- Cara mematikan alat berbeda di setiap agent dan bisa berubah di versi barunya.
+  Periksa lagi dengan [agent sungguhan](pengembangan.md#agent-sungguhan) sebelum
+  merilis. Di Hermes, daftar alat yang kosong justru menyalakan semuanya.
+- Berbeda dari Git, agent dihentikan setelah 120 detik. Bila tidak bisa tersambung,
+  ketiganya terus mencoba, dan menghentikannya tidak merusak apa pun.
+- Agent yang gagal tidak pernah diganti diam-diam. Pengguna memilih sendiri antara
+  mencoba lagi dan pesan tanpa AI.
+- Diff yang besar dipotong sebelum dikirim, dan isi file biner tidak ikut.
+
+## 9. Auto Commit membekukan isinya lebih dulu
+
+**Keputusan.** Isi commit dihitung menjadi sebuah tree sebelum pesannya ditulis,
+memakai salinan area stage. Tepat sebelum commit, tree itu dihitung lagi. Bila
+branch, commit terakhir, area stage, atau isinya berbeda, Auto Commit berhenti.
+
+**Alasan.** Menulis pesan bisa memakan waktu semenit, dan pengguna tetap boleh
+bekerja selama itu. Pesan harus menjelaskan isi yang benar-benar di-commit.
+
+**Akibat.**
+
+- Area stage pengguna tidak disentuh sampai commit-nya berhasil, jadi tidak ada yang
+  perlu dikembalikan saat gagal.
+- Bila tidak ada yang di-stage, file baru dan pointer submodule tidak ikut.
+  Keduanya harus di-stage sendiri.
+- Hook tetap berjalan dan boleh mengubah isi commit, sama seperti commit biasa.

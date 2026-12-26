@@ -31,6 +31,8 @@ diubah lewat fungsinya sendiri.
 | [navigation.rs](../crates/gitok-app/src/app/navigation.rs) | Repo dan tab yang dilihat, beserta daftar, diff, dan commit yang terbuka |
 | [drafts.rs](../crates/gitok-app/src/app/drafts.rs) | Pesan commit yang sedang ditulis di setiap repo |
 | [queue.rs](../crates/gitok-app/src/app/queue.rs) | Tindakan yang berjalan dan yang menunggu |
+| [settings.rs](../crates/gitok-app/src/settings.rs) | Pilihan pengguna, disimpan di folder konfigurasi milik kanalnya |
+| [notice.rs](../crates/gitok-app/src/app/notice.rs) | Masalah atau hasil terakhir, beserta pilihan untuk melanjutkan |
 
 **Isi tab ikut dibuang saat berpindah.** Yang hanya berlaku di satu tab disimpan
 di dalam `Tab`, termasuk task yang membacanya. GPUI tidak melanjutkan task yang
@@ -54,7 +56,7 @@ dan isi tindakannya.
 
 ## Aturan antrean
 
-Setiap repo punya tiga jalur. Dalam satu jalur, tindakan berjalan satu per satu
+Setiap repo punya empat jalur. Dalam satu jalur, tindakan berjalan satu per satu
 sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 
 | Jalur | Tindakan |
@@ -62,6 +64,7 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 | `Files` | Stage, unstage, discard, commit, ganti branch, submodule, stash, pull |
 | `Remote` | Fetch dan push |
 | `Worktrees` | Membuat dan menghapus worktree |
+| `Message` | Menulis pesan untuk Auto Commit |
 
 - Yang bergantung pada HEAD menunggu sampai HEAD berhenti berpindah. Misalnya,
   push ditolak selama commit berjalan.
@@ -73,6 +76,19 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
   sebelum file berubah, dan commit di macOS dan Linux.
 
 Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
+
+## Auto Commit
+
+1. `Proposal::new` di [proposal.rs](../crates/gitok-core/src/proposal.rs) menghitung
+   isi commit-nya tanpa mengubah area stage.
+2. Pesannya disusun dari isi itu, oleh Gitok sendiri atau oleh
+   [agent](../crates/gitok-core/src/agent.rs). Ini berjalan di jalur `Message`, jadi
+   stage dan diff tetap bisa dipakai.
+3. `Proposal::commit` masuk ke jalur `Files`, menghitung ulang isinya, dan berhenti
+   bila berbeda.
+
+Agent yang gagal menghasilkan pemberitahuan dengan dua pilihan: mencoba lagi atau
+memakai pesan tanpa AI. Alasannya ada di [keputusan 8 dan 9](keputusan.md).
 
 ## Menambah operasi
 
@@ -92,3 +108,5 @@ Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
    `settle` di [operations.rs](../crates/gitok-app/src/app/operations.rs).
 7. **Alur.** Bila hasilnya bergantung pada urutan klik atau pada repo yang sedang
    dilihat, tambahkan skenario di [flows.rs](../crates/gitok-app/src/app/flows.rs).
+   Panggil `draw` untuk setiap tampilan baru. Sebagian galat GPUI, seperti dua gaya
+   `hover` pada satu tombol, baru muncul saat jendelanya digambar.

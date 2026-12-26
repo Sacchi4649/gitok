@@ -1,0 +1,155 @@
+//! Halaman Settings. Isinya disimpan oleh [`crate::settings`].
+
+use gitok_core::Agent;
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Task,
+    component::{ActiveTheme as _, h_flex, v_flex},
+    div,
+    prelude::FluentBuilder as _,
+    px,
+};
+
+use super::{Gitok, notice::Notice, page::heading};
+use crate::{
+    components::{button, choice, hint},
+    platform::shortcuts,
+};
+
+/// Halaman Settings yang sedang terbuka.
+pub(super) struct Preferences {
+    /// Agent yang terpasang; `None` selama masih dicari.
+    pub(super) installed: Option<Vec<Agent>>,
+    _search: Task<()>,
+}
+
+impl Gitok {
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        // Dicari lagi setiap kali dibuka, karena bisa baru saja dipasang.
+        let search = cx.background_spawn(async {
+            let found = Agent::ALL.into_iter();
+            found.filter(|agent| agent.find().is_some()).collect()
+        });
+        self.notice = None;
+        self.preferences = Some(Preferences {
+            installed: None,
+            _search: cx.spawn(async move |this, cx| {
+                let installed: Vec<_> = search.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(preferences) = &mut this.preferences {
+                        preferences.installed = Some(installed);
+                        cx.notify();
+                    }
+                });
+            }),
+        });
+        cx.notify();
+    }
+
+    /// `false` bila memang tidak terbuka.
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = self.preferences.take().is_some();
+        if was_open {
+            self.notice = None;
+            cx.notify();
+        }
+        was_open
+    }
+
+    pub(super) fn choose_agent(&mut self, agent: Option<Agent>, cx: &mut Context<Self>) {
+        self.notice = self.settings.set_agent(agent).err().map(Notice::from);
+        cx.notify();
+    }
+
+    pub(super) fn render_settings(
+        &self,
+        preferences: &Preferences,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                heading("Settings").child(div().flex_1()).child(
+                    hint(
+                        button("close-settings", "Close", true, cx),
+                        shortcuts::with_key("Back to the repository", shortcuts::BACK),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_settings(cx);
+                    })),
+                ),
+            )
+            .children(self.render_notice(cx))
+            .child(self.render_agents(preferences, cx))
+            .into_any_element()
+    }
+
+    fn render_agents(&self, preferences: &Preferences, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = self.settings.agent();
+        let missing = |agent: Agent| {
+            let installed = preferences.installed.as_ref();
+            installed.is_some_and(|installed| !installed.contains(&agent))
+        };
+        let theme = cx.theme();
+        let (dim, warning) = (theme.muted_foreground, theme.warning);
+        let choices = [None].into_iter().chain(Agent::ALL.map(Some));
+        let choices = choices.map(|agent| {
+            let label = agent.map_or("No AI", Agent::name);
+            let is_missing = agent.is_some_and(missing);
+            let is_chosen = agent == chosen;
+            let choice = choice(label, is_chosen, cx)
+                .when(is_missing && !is_chosen, |this| this.text_color(dim));
+            let choice = if is_missing {
+                hint(choice, "Not found on this computer")
+            } else {
+                choice
+            };
+            choice.on_click(cx.listener(move |this, _, _, cx| this.choose_agent(agent, cx)))
+        });
+        let choices = choices.collect::<Vec<_>>();
+        let effect = match chosen {
+            None => "Gitok lists the files that changed. Nothing is sent anywhere, and no other \
+                     program is started."
+                .to_owned(),
+            Some(agent) => format!(
+                "Auto Commit sends the names and the diff of the files it commits to {name}, with \
+                 the account and model you set up there. {name} only answers with text: it runs in \
+                 an empty folder, without tools. Large diffs are shortened.",
+                name = agent.name()
+            ),
+        };
+        let absent = chosen.filter(|agent| missing(*agent)).map(|agent| {
+            format!(
+                "{} was not found on this computer. Install it first, or Auto Commit will stop \
+                 and ask what to do.",
+                agent.name()
+            )
+        });
+        v_flex()
+            .px_6()
+            .py_2()
+            .gap_2()
+            .text_sm()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::MEDIUM).child("Agent"))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(dim)
+                                    .child("Writes the message for Auto Commit."),
+                            ),
+                    )
+                    .child(h_flex().flex_none().gap_1().children(choices)),
+            )
+            .child(div().text_size(px(12.)).text_color(dim).child(effect))
+            .children(absent.map(|text| div().text_size(px(12.)).text_color(warning).child(text)))
+            .into_any_element()
+    }
+}

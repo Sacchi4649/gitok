@@ -10,6 +10,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::i
 
 use super::{
     Gitok,
+    notice::{self, Notice},
     queue::{Action, Ending, Job, Kind, LaneKey, Outcome},
     rules,
 };
@@ -54,13 +55,16 @@ impl Gitok {
     ) {
         if let Some(reason) = self.refusal_of(&repo, &action) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
-            if !self.operations.is_doing(&repo, action.kind()) {
+            let kind = action.kind();
+            let is_repeated = self.operations.is_doing(&repo, kind)
+                || kind == Kind::Compose && self.operations.is_doing(&repo, Kind::Commit);
+            if !is_repeated {
                 self.report(&repo, format!("{reason}."));
                 cx.notify();
             }
             return;
         }
-        self.error = None;
+        self.notice = None;
         self.start(repo, action, window, cx);
     }
 
@@ -122,8 +126,13 @@ impl Gitok {
         if finished.is_idle {
             self.refresh(window, cx);
         }
+        let mut kind = notice::Kind::Problem;
         let problem = match result {
-            Ok(Outcome::Done | Outcome::Pulled(_)) => {
+            Ok(Outcome::NoMessage(reason)) => {
+                kind = notice::Kind::NoMessage(repo.clone());
+                Some(reason)
+            }
+            Ok(Outcome::Done | Outcome::Pulled(_) | Outcome::Composed(..)) => {
                 self.settle(repo, &job.action, window, cx);
                 None
             }
@@ -155,7 +164,7 @@ impl Gitok {
         let has_failed = problem.is_some();
         let lines = problem.into_iter().chain(left).collect::<Vec<_>>();
         if !lines.is_empty() {
-            self.report(repo, lines.join("\n"));
+            self.tell(repo, kind, lines.join("\n"));
         }
         if let Some((repo, action)) = finished.then {
             self.start(repo, action, window, cx);
@@ -174,6 +183,14 @@ impl Gitok {
     ) {
         match action {
             Action::Commit { message, .. } => self.drafts.committed(repo, message, window, cx),
+            Action::CommitProposal { message, .. } => {
+                // Pesannya belum pernah dilihat pengguna.
+                let subject = message.lines().next().unwrap_or_default();
+                let shown = self.notice.as_ref();
+                if shown.is_none_or(|notice| notice.kind == notice::Kind::Done) {
+                    self.tell(repo, notice::Kind::Done, format!("Committed: {subject}"));
+                }
+            }
             Action::CreateBranch(name) => clear(&self.branch_name, name, window, cx),
             Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
             Action::Stash(message) => clear(&self.stash_message, message, window, cx),
@@ -184,13 +201,17 @@ impl Gitok {
 
     /// Tampilkan masalah di `repo`, yang belum tentu repo yang sedang dilihat.
     fn report(&mut self, repo: &Path, text: String) {
-        self.error = Some(
-            if self.navigation.repo().is_some_and(|shown| shown == repo) {
-                text.into()
-            } else {
-                format!("{}: {text}", self.repo_name(repo)).into()
-            },
-        );
+        self.tell(repo, notice::Kind::Problem, text);
+    }
+
+    fn tell(&mut self, repo: &Path, kind: notice::Kind, text: String) {
+        let is_shown = self.navigation.repo().is_some_and(|shown| shown == repo);
+        let text = if is_shown {
+            text.into()
+        } else {
+            format!("{}: {text}", self.repo_name(repo)).into()
+        };
+        self.notice = Some(Notice { kind, text });
     }
 
     pub(super) fn repo_name(&self, repo: &Path) -> String {
@@ -203,7 +224,7 @@ impl Gitok {
 
     /// Pesan commit di `repo` sedang dipakai.
     pub(super) fn is_committing(&self, repo: &Path) -> bool {
-        self.operations.is_doing(repo, Kind::Commit)
+        self.operations.is_using_draft(repo)
     }
 
     /// Yang akan dikirim oleh Push All, sesuai urutannya.
@@ -236,7 +257,7 @@ impl Gitok {
             }
             return;
         }
-        self.error = None;
+        self.notice = None;
         if let Some((repo, action)) = self.operations.push_all(targets) {
             self.start(repo, action, window, cx);
         }

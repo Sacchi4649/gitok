@@ -2,10 +2,9 @@
 
 use gitok_core::{RepoKind, RepoNode, RepoState, RepoStatus};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    assets::IconName,
-    component::{ActiveTheme as _, Icon, Sizable as _, h_flex, spinner::Spinner, v_flex},
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    component::{ActiveTheme as _, Sizable as _, h_flex, spinner::Spinner, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
@@ -18,7 +17,7 @@ use super::{
     repositories::{branch_label, drift_label},
 };
 use crate::{
-    components::{self, Pressable as _, blank, button, counted, hint, primary_button},
+    components::{Pressable as _, blank, button, counted, hint, primary_button},
     platform::shortcuts,
 };
 
@@ -28,6 +27,9 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(preferences) = &self.preferences {
+            return self.render_settings(preferences, cx);
+        }
         let draft = self
             .navigation
             .repo()
@@ -46,7 +48,7 @@ impl Gitok {
             return page
                 .child(heading("Open a project"))
                 .children(self.render_closing(cx))
-                .children(self.render_error(cx))
+                .children(self.render_notice(cx))
                 .child(self.render_welcome(cx))
                 .into_any_element();
         };
@@ -79,7 +81,7 @@ impl Gitok {
                 this.child(self.render_tabs(cx))
             })
             .children(self.render_closing(cx))
-            .children(self.render_error(cx))
+            .children(self.render_notice(cx))
             .child(div().flex_1().min_h_0().child(content))
             .child(self.render_footer(repo, cx))
             .into_any_element()
@@ -112,17 +114,6 @@ impl Gitok {
                     .child(page.title())
                     .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
             }))
-    }
-
-    fn render_error(&self, cx: &App) -> Option<AnyElement> {
-        let error = self.error.clone()?;
-        Some(components::message(
-            "error",
-            Icon::new(IconName::CircleAlert).xsmall(),
-            error,
-            cx.theme().danger,
-            cx,
-        ))
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -313,7 +304,8 @@ impl Gitok {
                         this.on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
                     });
                     let tip = shortcuts::with_key("Commit what is staged", shortcuts::COMMIT);
-                    this.child(hint(commit, blocked.map_or(tip, str::to_owned)))
+                    this.child(self.render_auto_commit_button(&repo.path, status, cx))
+                        .child(hint(commit, blocked.map_or(tip, str::to_owned)))
                 },
             )
             .when(repo.state == RepoState::Uninitialized, |this| {
@@ -330,7 +322,7 @@ impl Gitok {
     }
 }
 
-fn heading(title: impl Into<SharedString>) -> Div {
+pub(super) fn heading(title: impl Into<SharedString>) -> Div {
     h_flex()
         .flex_none()
         .gap_3()

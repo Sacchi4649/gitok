@@ -8,9 +8,14 @@ Yang sudah bisa dilakukan:
 
 - melihat perubahan induk dan setiap submodule, termasuk yang bertingkat;
 - stage, unstage, atau discard per file maupun per bagian, lalu commit;
+- Auto Commit, dengan pesan yang disusun Gitok sendiri atau ditulis oleh Claude,
+  OpenCode, atau Hermes yang sudah terpasang;
 - fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu;
 - menelusuri riwayat commit, mengganti atau membuat branch;
 - memakai worktree dan stash.
+
+Bawaannya, Auto Commit tidak memakai AI dan tidak mengirim apa pun. Bila Anda memilih
+agent di **Settings**, nama dan diff file yang di-commit dikirim ke agent itu.
 
 Gitok menjalankan `git` yang sudah terpasang di komputer Anda. SSH, credential
 helper, hook, dan tanda tangan commit berlaku sama seperti di terminal.

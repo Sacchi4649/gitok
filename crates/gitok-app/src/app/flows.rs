@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gitok_core::{Area, Change, RepoStatus};
+use gitok_core::{Agent, Area, Change, RepoStatus};
 use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
 
 use super::{
@@ -20,12 +20,15 @@ use super::{
     history::HistoryRow,
     listing::Listing,
     navigation::Page,
+    notice,
     queue::Action,
 };
-use crate::check;
+use crate::{check, platform::folders, settings::Settings};
 
 /// Berisi lama jeda dan potongan perintah git yang harus diperlambat.
 const SLOW_GIT: &str = "GITOK_SLOW_GIT";
+/// Berisi lama jeda, kode keluar, dan jawaban agent tiruan.
+const FAKE_AGENT: &str = "GITOK_FAKE_AGENT";
 /// Cukup lama untuk berpindah selagi git berjalan, juga di komputer yang sibuk.
 const SLOW: Duration = Duration::from_secs(2);
 /// Yang lebih lama dari ini dianggap tidak akan pernah selesai.
@@ -34,13 +37,14 @@ const PAUSE: Duration = Duration::from_millis(50);
 
 pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
     cx.spawn_in(window, async move |gitok, cx| {
-        let Some(slow) = env::var_os(SLOW_GIT) else {
-            check::fail(format_args!("{SLOW_GIT} is not set"));
+        let (Some(slow), Some(agent)) = (env::var_os(SLOW_GIT), env::var_os(FAKE_AGENT)) else {
+            check::fail(format_args!("{SLOW_GIT} or {FAKE_AGENT} is not set"));
         };
         let mut flow = Flow {
             gitok,
             cx,
             slow: slow.into(),
+            agent: agent.into(),
             failures: 0,
         };
         flow.idle().await;
@@ -58,11 +62,15 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         refusals(&mut flow, &repos).await;
         failed_commits(&mut flow, &repos).await;
         locked(&mut flow, &repos).await;
+        auto_commit(&mut flow, &repos).await;
+        auto_commit_with_agent(&mut flow, &repos).await;
         worktree(&mut flow, &repos).await;
         sync(&mut flow, &repos).await;
         sync_with_conflicts(&mut flow, &repos).await;
         push_all(&mut flow, &repos).await;
         trash(&mut flow, &repos).await;
+        pages(&mut flow, &repos).await;
+        settings(&mut flow).await;
         println!("Flows finished, {} failed.", flow.failures);
         process::exit(i32::from(flow.failures > 0));
     })
@@ -298,6 +306,134 @@ async fn locked(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
+/// Tanpa AI. Tidak ada agent yang boleh dipanggil.
+async fn auto_commit(flow: &mut Flow<'_>, repos: &Repos) {
+    let inti = &repos.inti;
+    let remote = repos.beside("inti.git");
+    flow.select(inti);
+    flow.agent_answers(Duration::ZERO, 0, "tidak boleh dipakai");
+    fs::write(inti.join("a.txt"), "diubah\n").expect("file uji");
+    fs::remove_file(inti.join("panjang.txt")).expect("file uji");
+    fs::write(inti.join("baru.txt"), "baru\n").expect("file uji");
+    flow.write(inti, "draf saya");
+    flow.reload().await;
+    let (before, sent) = (count(inti), head(&remote));
+    // Klik kedua datang sebelum tombolnya sempat dimatikan.
+    flow.with(|this, window, cx| {
+        for _ in 0..2 {
+            this.auto_commit(inti.clone(), this.settings.agent(), window, cx);
+        }
+    });
+    flow.idle().await;
+    let (message, added) = (subject(inti), count(inti) - before);
+    let left = flow.status(inti).unstaged;
+    let (draft, error) = (flow.message(inti), flow.error());
+    flow.check(
+        "Auto Commit takes edits and deletions, once",
+        message == "Update 1 file, delete 1 file"
+            && added == 1
+            && left.len() == 1
+            && left[0].path == Path::new("baru.txt")
+            && error.is_empty(),
+        format_args!("{message:?}, {added} commits, left {left:?}, error {error:?}"),
+    );
+    flow.check(
+        "Auto Commit keeps the draft, and does not push or start an agent",
+        draft == "draf saya" && head(&remote) == sent && !flow.agent_has_started(),
+        format_args!("{draft:?}"),
+    );
+
+    flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
+    let error = flow.error();
+    flow.check(
+        "Auto Commit explains that only new files are left",
+        error.starts_with("Stage the new files first"),
+        &error,
+    );
+    fs::remove_file(inti.join("baru.txt")).expect("file uji");
+    flow.write(inti, "");
+}
+
+async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
+    const WRITING: Duration = Duration::from_millis(1500);
+    let inti = &repos.inti;
+    flow.with(|this, _, cx| {
+        this.open_settings(cx);
+        this.choose_agent(Some(Agent::Claude), cx);
+    });
+    flow.draw();
+    let saved = Settings::load(folders::settings()).0.agent();
+    flow.select(inti);
+    let is_closed = flow.with(|this, _, _| this.preferences.is_none());
+    flow.check(
+        "the chosen agent is saved",
+        saved == Some(Agent::Claude) && is_closed,
+        format_args!("{saved:?}"),
+    );
+
+    // Pengguna berpindah repo sebelum agent selesai menulis.
+    fs::write(inti.join("a.txt"), "untuk agent\n").expect("file uji");
+    flow.reload().await;
+    flow.agent_answers(WRITING, 0, "Pesan dari agent");
+    flow.start_auto_commit(inti).await;
+    flow.select(&repos.auth);
+    flow.idle().await;
+    let message = subject(inti);
+    let input = fs::read_to_string(flow.agent.with_extension("input")).unwrap_or_default();
+    let error = flow.error();
+    flow.check(
+        "the agent writes about exactly what is committed",
+        message == "Pesan dari agent" && input.contains("+untuk agent") && error.is_empty(),
+        format_args!("{message:?}, error {error:?}, input {input:?}"),
+    );
+
+    // Stage tetap berjalan selagi agent menulis, dan membatalkan commit-nya.
+    flow.select(inti);
+    fs::write(inti.join("a.txt"), "lagi\n").expect("file uji");
+    flow.reload().await;
+    let before = head(inti);
+    flow.start_auto_commit(inti).await;
+    let changes = flow.status(inti).unstaged;
+    flow.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
+    flow.idle().await;
+    let (error, staged) = (flow.error(), flow.status(inti).staged.len());
+    flow.check(
+        "staging while the agent writes stops the commit",
+        error.contains("changed while") && staged == 1 && head(inti) == before,
+        format_args!("error {error:?}, {staged} staged"),
+    );
+
+    flow.agent_answers(Duration::from_secs(30), 0, "terlambat");
+    flow.start_auto_commit(inti).await;
+    flow.with(|this, _, _| this.operations.cancel(inti));
+    flow.idle().await;
+    let error = flow.error();
+    flow.check(
+        "Auto Commit can be cancelled while the agent writes",
+        error.contains("cancelled") && head(inti) == before,
+        &error,
+    );
+
+    flow.agent_answers(Duration::ZERO, 1, "kunci salah");
+    flow.start_auto_commit(inti).await;
+    flow.idle().await;
+    let offers = flow.with(|this, _, _| {
+        let kind = this.notice.as_ref().map(|notice| notice.kind.clone());
+        kind == Some(notice::Kind::NoMessage(inti.clone()))
+    });
+    let (error, staged) = (flow.error(), flow.status(inti).staged.len());
+    let is_unchanged = staged == 1 && head(inti) == before;
+    flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
+    flow.idle().await;
+    let message = subject(inti);
+    flow.check(
+        "a failing agent leaves the choice to the user",
+        offers && is_unchanged && error.contains("kunci salah") && message == "Update a.txt",
+        format_args!("error {error:?}, {staged} staged, then {message:?}"),
+    );
+    flow.with(|this, _, cx| this.choose_agent(None, cx));
+}
+
 async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
     let root = &repos.root;
     let before = head(root);
@@ -473,10 +609,67 @@ async fn trash(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
+async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
+    let mut errors = Vec::new();
+    for repo in [&repos.root, &repos.auth, &repos.inti] {
+        flow.select(repo);
+        for page in Page::ALL {
+            flow.with(|this, _, cx| this.show_page(page, cx));
+            flow.draw();
+            if page != Page::Changes {
+                flow.listed().await;
+                flow.draw();
+                let listing = flow.listing();
+                errors.extend(listing.starts_with("error").then_some(listing));
+            }
+        }
+    }
+    flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
+    flow.check(
+        "every tab can be shown in every repository",
+        errors.is_empty(),
+        errors.join(", "),
+    );
+}
+
+/// Setiap pilihan digambar, sebelum dan sesudah agent dicari, dan bila tidak
+/// ada yang terpasang.
+async fn settings(flow: &mut Flow<'_>) {
+    let choices = || [None].into_iter().chain(Agent::ALL.map(Some));
+    flow.with(|this, _, cx| this.open_settings(cx));
+    for agent in choices() {
+        flow.with(|this, _, cx| this.choose_agent(agent, cx));
+        flow.draw();
+    }
+    flow.until("the installed agents", |this| {
+        let preferences = this.preferences.as_ref();
+        preferences.is_some_and(|preferences| preferences.installed.is_some())
+    })
+    .await;
+    for agent in choices() {
+        flow.with(|this, _, cx| {
+            this.choose_agent(agent, cx);
+            if let Some(preferences) = &mut this.preferences {
+                preferences.installed = Some(Vec::new());
+            }
+        });
+        flow.draw();
+    }
+    flow.with(|this, _, cx| this.choose_agent(None, cx));
+    let error = flow.error();
+    let was_open = flow.with(|this, _, cx| this.close_settings(cx));
+    flow.check(
+        "every choice in Settings can be shown",
+        was_open && error.is_empty(),
+        &error,
+    );
+}
+
 struct Flow<'a> {
     gitok: WeakEntity<Gitok>,
     cx: &'a mut AsyncWindowContext,
     slow: PathBuf,
+    agent: PathBuf,
     failures: usize,
 }
 
@@ -488,7 +681,17 @@ impl Flow<'_> {
         }
     }
 
+    /// Gambar keadaan sekarang. Tanpa ini, keadaan yang hanya sebentar bisa
+    /// luput digambar, dan galatnya baru terlihat oleh pengguna.
+    fn draw(&mut self) {
+        let drawn = self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        if let Err(error) = drawn {
+            check::fail(error);
+        }
+    }
+
     fn check(&mut self, name: &str, holds: bool, detail: impl std::fmt::Display) {
+        self.draw();
         if holds {
             println!("ok       {name}");
         } else {
@@ -581,7 +784,13 @@ impl Flow<'_> {
     }
 
     fn error(&mut self) -> String {
-        self.with(|this, _, _| this.error.clone().unwrap_or_default().to_string())
+        self.with(|this, _, _| {
+            let notice = this.notice.as_ref();
+            let problem = notice.filter(|notice| notice.kind != notice::Kind::Done);
+            problem
+                .map(|notice| notice.text.to_string())
+                .unwrap_or_default()
+        })
     }
 
     /// Sampai isi tab ini terbaca.
@@ -618,6 +827,32 @@ impl Flow<'_> {
         let _ = fs::remove_file(self.slow_log());
         let rule = format!("{}\t{}", SLOW.as_millis(), parts.join("\t"));
         fs::write(&self.slow, rule).expect("aturan git lambat");
+    }
+
+    fn agent_answers(&self, after: Duration, code: u8, answer: &str) {
+        let _ = fs::remove_file(self.agent.with_extension("input"));
+        let rule = format!("{}\t{code}\t{answer}", after.as_millis());
+        fs::write(&self.agent, rule).expect("jawaban agent");
+    }
+
+    fn agent_has_started(&self) -> bool {
+        self.agent.with_extension("input").exists()
+    }
+
+    /// Mulai Auto Commit, dan tunggu sampai agent menerima perubahannya.
+    async fn start_auto_commit(&mut self, repo: &Path) {
+        let _ = fs::remove_file(self.agent.with_extension("input"));
+        self.with(|this, window, cx| {
+            this.auto_commit(repo.to_owned(), this.settings.agent(), window, cx);
+        });
+        let started = Instant::now();
+        while !self.agent_has_started() {
+            if started.elapsed() > PATIENCE {
+                let error = self.error();
+                check::fail(format_args!("the agent never started: {error}"));
+            }
+            self.pause(PAUSE).await;
+        }
     }
 
     fn slow_log(&self) -> PathBuf {
@@ -675,6 +910,15 @@ fn git(dir: &Path, arguments: &[&str]) -> String {
 
 fn head(repo: &Path) -> String {
     git(repo, &["rev-parse", "HEAD"])
+}
+
+fn subject(repo: &Path) -> String {
+    git(repo, &["log", "-1", "--format=%s"])
+}
+
+fn count(repo: &Path) -> usize {
+    let count = git(repo, &["rev-list", "--count", "HEAD"]);
+    count.parse().unwrap_or_default()
 }
 
 fn git_dir(repo: &Path) -> PathBuf {

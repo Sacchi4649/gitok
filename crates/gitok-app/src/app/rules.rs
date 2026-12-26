@@ -4,7 +4,7 @@
 //!
 //! Aturan tentang tindakan lain yang belum selesai ada di [`super::queue`].
 
-use gitok_core::{Ongoing, RepoStatus, Worktree};
+use gitok_core::{Ongoing, RepoStatus, Scope, Worktree};
 
 use super::{
     listing::Listing,
@@ -26,7 +26,7 @@ const NOTHING_TO_STASH: &str = "There is nothing to stash";
 pub(super) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
     if !matches!(
         kind,
-        Kind::Commit | Kind::Checkout | Kind::Pull | Kind::Stash
+        Kind::Compose | Kind::Commit | Kind::Checkout | Kind::Pull | Kind::Stash
     ) {
         return None;
     }
@@ -63,6 +63,7 @@ pub(super) fn incomplete(
             ),
             (message.trim().is_empty(), NO_MESSAGE),
         ]),
+        Action::Compose { .. } => Scope::of(status).err(),
         Action::Push(_) => first([(
             status.branch.upstream.is_some() && status.branch.ahead == 0,
             NOTHING_TO_PUSH,

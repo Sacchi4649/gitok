@@ -177,12 +177,17 @@ impl Gitok {
             .child(div().flex_1().min_h_0().child(content))
             .when(shows_draft, |this| {
                 this.child(
-                    div().flex_none().px_6().py_2().child(
-                        Textarea::new(draft)
-                            .text_sm()
-                            .aria_label("Commit message")
-                            .disabled(self.is_committing(&repo.path)),
-                    ),
+                    v_flex()
+                        .flex_none()
+                        .px_6()
+                        .py_2()
+                        .child(
+                            Textarea::new(draft)
+                                .text_sm()
+                                .aria_label("Commit message")
+                                .disabled(self.is_committing(&repo.path)),
+                        )
+                        .child(self.render_auto_commit_note(status, cx)),
                 )
             })
             .into_any_element()

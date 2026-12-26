@@ -23,6 +23,9 @@ harness = false
 [dependencies]
 gitok-core.workspace = true
 gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
@@ -37,5 +40,3 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_Sys
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 rustix.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true

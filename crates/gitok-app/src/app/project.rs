@@ -47,6 +47,7 @@ impl Gitok {
             ..Project::default()
         };
         self.navigation = Navigation::starting_at(repo);
+        self.preferences = None;
         self.clear_names(window, cx);
         self.reload(window, cx);
     }
@@ -54,7 +55,7 @@ impl Gitok {
     /// Muat ulang atas permintaan pengguna; pesan galat lama ikut dibersihkan.
     /// [`Self::refresh`] otomatis membiarkannya supaya sempat dibaca.
     pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
+        self.notice = None;
         self.refresh(window, cx);
     }
 
@@ -75,7 +76,7 @@ impl Gitok {
                     Err(error) => {
                         this.project.workspace = None;
                         this.navigation.reset();
-                        this.error = Some(error.to_string().into());
+                        this.notice = Some(error.to_string().into());
                     }
                 }
                 cx.notify();
@@ -118,7 +119,7 @@ impl Gitok {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    this.error = Some(error.to_string().into());
+                    this.notice = Some(error.to_string().into());
                     cx.notify();
                 }
             });

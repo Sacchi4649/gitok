@@ -10,10 +10,11 @@ use std::{
 };
 
 use gitok_core::{
-    BranchEntry, Cancel, Change, GitError, Hunk, Ongoing, Pulled, PushTarget, RepoNode, Restored,
-    Stash,
+    Agent, BranchEntry, Cancel, Change, GitError, Hunk, Ongoing, Proposal, Pulled, PushTarget,
+    RepoNode, Restored, Scope, Stash,
 };
 
+use super::auto_commit::compose;
 use crate::platform::trash::SystemTrash;
 
 #[derive(Clone)]
@@ -29,6 +30,16 @@ pub(super) enum Action {
         message: String,
         /// Operasi yang belum selesai saat pengguna menekan tombolnya.
         during: Option<Ongoing>,
+    },
+    /// Susun pesan untuk Auto Commit, lalu lanjutkan dengan `CommitProposal`.
+    Compose {
+        scope: Scope,
+        /// `None` berarti tanpa AI.
+        agent: Option<Agent>,
+    },
+    CommitProposal {
+        proposal: Arc<Proposal>,
+        message: String,
     },
     Fetch,
     /// Sync adalah pull yang dilanjutkan dengan push.
@@ -65,6 +76,10 @@ pub(super) enum Outcome {
     /// Pull berhenti di tengah merge; ini pesan commit untuk menyelesaikannya.
     PullConflicts(String),
     StashConflicts,
+    /// Pesan untuk Auto Commit sudah siap.
+    Composed(Arc<Proposal>, String),
+    /// Agent tidak memberi pesan; isinya alasannya.
+    NoMessage(String),
 }
 
 impl From<Pulled> for Outcome {
@@ -90,6 +105,8 @@ impl From<Restored> for Outcome {
 pub(super) enum Kind {
     /// Stage, unstage, dan discard. Sebanyak apa pun boleh mengantre.
     Edit,
+    /// Menyusun pesan untuk Auto Commit, yang berakhir dengan commit.
+    Compose,
     Commit,
     /// Memindahkan HEAD ke branch atau commit lain.
     Checkout,
@@ -109,6 +126,8 @@ pub(super) enum Kind {
 pub(super) enum Lane {
     /// Mengubah file atau area stage.
     Files,
+    /// Menyusun pesan. Tidak menahan stage, walau agent-nya lama menjawab.
+    Message,
     /// Hanya bertukar commit dengan remote.
     Remote,
     /// Membuat atau menghapus folder lain di luar repo ini.
@@ -122,6 +141,7 @@ impl Kind {
         match self {
             Self::Fetch | Self::Push => Lane::Remote,
             Self::Worktree => Lane::Worktrees,
+            Self::Compose => Lane::Message,
             Self::Edit
             | Self::Commit
             | Self::Checkout
@@ -140,7 +160,7 @@ impl Kind {
     fn moves_head(self) -> bool {
         matches!(
             self,
-            Self::Commit | Self::Checkout | Self::Initialize | Self::Pull
+            Self::Compose | Self::Commit | Self::Checkout | Self::Initialize | Self::Pull
         )
     }
 
@@ -148,9 +168,13 @@ impl Kind {
     fn excludes(self, new: Self) -> bool {
         match new {
             Self::Edit => false,
+            // Yang dibaca harus sudah termasuk semua yang diminta sebelumnya.
+            Self::Compose => matches!(self.lane(), Lane::Files | Lane::Message),
             Self::Commit | Self::Checkout | Self::Initialize => self.moves_head(),
             // Hasilnya akan tertinggal atau salah branch bila HEAD berpindah.
             Self::Pull | Self::Fetch | Self::Push => self.moves_head() || self.uses_remote(),
+            // Menyimpan yang sedang disusun pesannya hanya akan membatalkannya.
+            Self::Stash if self == Self::Compose => true,
             Self::Stash | Self::DropStash => matches!(self, Self::Stash | Self::DropStash),
             Self::Worktree => self == Self::Worktree,
         }
@@ -159,7 +183,8 @@ impl Kind {
     /// Alasan yang lain harus menunggu.
     fn wait(self) -> &'static str {
         match self {
-            Self::Edit => "Wait for your changes to be staged",
+            Self::Edit => "Wait for your last change to finish",
+            Self::Compose => "Wait for Auto Commit to finish",
             Self::Commit => "Wait for the commit to finish",
             Self::Checkout => "Wait for the checkout to finish",
             Self::Initialize => "Wait for the submodule to finish initializing",
@@ -184,7 +209,8 @@ impl Action {
             | Self::StageHunk(..)
             | Self::UnstageHunk(..)
             | Self::DiscardHunk(..) => Kind::Edit,
-            Self::Commit { .. } => Kind::Commit,
+            Self::Compose { .. } => Kind::Compose,
+            Self::Commit { .. } | Self::CommitProposal { .. } => Kind::Commit,
             Self::Switch(_) | Self::CreateBranch(_) | Self::UpdateSubmodule { .. } => {
                 Kind::Checkout
             }
@@ -201,7 +227,9 @@ impl Action {
     /// Menghentikan yang lain bisa meninggalkan file setengah jadi.
     fn can_cancel(&self) -> bool {
         let kind = self.kind();
-        kind.uses_remote() || gitok_core::CAN_CANCEL_COMMIT && kind == Kind::Commit
+        kind.uses_remote()
+            || kind == Kind::Compose
+            || gitok_core::CAN_CANCEL_COMMIT && kind == Kind::Commit
     }
 
     fn run(&self, repo: &Path, cancel: &Cancel) -> Result<Outcome, GitError> {
@@ -213,6 +241,8 @@ impl Action {
             Self::UnstageHunk(change, hunk) => gitok_core::unstage_hunk(repo, change, hunk),
             Self::DiscardHunk(change, hunk) => gitok_core::discard_hunk(repo, change, hunk),
             Self::Commit { message, during } => gitok_core::commit(repo, message, *during, cancel),
+            Self::Compose { scope, agent } => return compose(repo, *scope, *agent, cancel),
+            Self::CommitProposal { proposal, message } => proposal.commit(repo, message, cancel),
             Self::Fetch => gitok_core::fetch(repo, cancel),
             Self::Pull { branch, .. } => {
                 return gitok_core::pull(repo, branch, cancel).map(Outcome::from);
@@ -244,9 +274,15 @@ impl Action {
             | Self::UnstageHunk(..)
             | Self::DiscardHunk(..)
             | Self::CreateBranch(_)
-            | Self::DropStash(_) => None,
+            | Self::DropStash(_)
+            | Self::Compose { agent: None, .. } => None,
             Self::Discard(_) => Some("Discarding changes"),
-            Self::Commit { .. } => Some("Committing"),
+            Self::Compose { agent, .. } => Some(match (*agent)? {
+                Agent::Claude => "Claude is writing",
+                Agent::OpenCode => "OpenCode is writing",
+                Agent::Hermes => "Hermes is writing",
+            }),
+            Self::Commit { .. } | Self::CommitProposal { .. } => Some("Committing"),
             Self::Fetch => Some("Fetching"),
             Self::Pull { .. } => Some("Pulling"),
             Self::Push(_) => Some("Pushing"),
@@ -267,6 +303,7 @@ impl Action {
             Self::Unstage(_) | Self::UnstageHunk(..) => "unstage",
             Self::Discard(_) | Self::DiscardHunk(..) => "discard",
             Self::Commit { .. } => "commit",
+            Self::Compose { .. } | Self::CommitProposal { .. } => "auto commit",
             Self::Fetch => "fetch",
             Self::Pull { .. } => "pull",
             Self::Push(_) => "push",
@@ -327,6 +364,8 @@ pub(super) enum Ending {
     Done,
     /// Yang sekarang bisa dikirim, bila pull ini bagian dari Sync.
     Pulled(PushTarget),
+    /// Pesan Auto Commit sudah ada; yang tersisa adalah commit-nya.
+    Composed(Arc<Proposal>, String),
     /// Gagal, dibatalkan, atau berhenti karena bentrok.
     Stopped,
 }
@@ -336,7 +375,11 @@ impl From<&Result<Outcome, GitError>> for Ending {
         match result {
             Ok(Outcome::Done) => Self::Done,
             Ok(Outcome::Pulled(target)) => Self::Pulled(target.clone()),
-            Ok(Outcome::PullConflicts(_) | Outcome::StashConflicts) | Err(_) => Self::Stopped,
+            Ok(Outcome::Composed(proposal, message)) => {
+                Self::Composed(proposal.clone(), message.clone())
+            }
+            Ok(Outcome::PullConflicts(_) | Outcome::StashConflicts | Outcome::NoMessage(_))
+            | Err(_) => Self::Stopped,
         }
     }
 }
@@ -396,6 +439,13 @@ impl Operations {
         self.kinds(Some(repo)).any(|active| active == kind)
     }
 
+    /// Pesan yang ditulis pengguna di repo ini sedang di-commit.
+    pub(super) fn is_using_draft(&self, repo: &Path) -> bool {
+        let queue = self.lanes.get(&(repo.to_owned(), Lane::Files));
+        let mut jobs = queue.into_iter().flatten();
+        jobs.any(|job| matches!(job.action, Action::Commit { .. }))
+    }
+
     /// Masukkan ke antrean tanpa memeriksa aturannya; itu tugas pemanggil.
     /// Mengembalikan jalurnya bila belum ada yang mengerjakannya.
     pub(super) fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
@@ -443,6 +493,10 @@ impl Operations {
                 },
                 Ending::Pulled(target),
             ) => finished.then = Some((job.repo.clone(), Action::Push(target))),
+            (_, Ending::Composed(proposal, message)) => {
+                let action = Action::CommitProposal { proposal, message };
+                finished.then = Some((job.repo.clone(), action));
+            }
             (Action::Push(target), _)
                 if self
                     .push_all
@@ -504,7 +558,7 @@ impl Operations {
     /// Yang sedang berjalan di repo ini bila perlu waktu, dan jumlah yang
     /// menunggunya.
     pub(super) fn current(&self, repo: &Path) -> Option<(&Job, usize)> {
-        [Lane::Files, Lane::Remote, Lane::Worktrees]
+        [Lane::Files, Lane::Message, Lane::Remote, Lane::Worktrees]
             .into_iter()
             .find_map(|lane| {
                 let queue = self.lanes.get(&(repo.to_owned(), lane))?;

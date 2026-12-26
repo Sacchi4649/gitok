@@ -1,6 +1,7 @@
 //! Keadaan aplikasi. Setiap modul di bawahnya mengurus satu bagian darinya, dan
 //! hanya mereka yang bisa menyentuh isi [`Gitok`].
 
+mod auto_commit;
 mod branches;
 mod changes;
 mod closing;
@@ -13,8 +14,10 @@ pub(crate) mod flows;
 mod history;
 mod listing;
 mod navigation;
+mod notice;
 mod operations;
 mod page;
+mod preferences;
 mod project;
 mod queue;
 mod repositories;
@@ -28,8 +31,7 @@ use std::path::PathBuf;
 use gitok_core::update::Version;
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window,
+    ParentElement as _, Render, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _,
         dialog::DialogId,
@@ -42,12 +44,18 @@ use gpui_kit::{
 };
 
 use crate::{
-    platform::shortcuts::{self, Back, Commit, OpenFolder, Refresh},
+    platform::{
+        folders,
+        shortcuts::{self, Back, Commit, OpenFolder, OpenSettings, Refresh},
+    },
+    settings::Settings,
     theme,
 };
 
 use drafts::Drafts;
 use navigation::{Navigation, Page};
+use notice::Notice;
+use preferences::Preferences;
 use project::Project;
 use queue::Operations;
 
@@ -66,7 +74,10 @@ pub(crate) struct Gitok {
     clock: Option<Task<()>>,
     /// Dialog tentang tindakan yang masih berjalan, saat pengguna mau keluar.
     closing_dialog: Option<DialogId>,
-    error: Option<SharedString>,
+    notice: Option<Notice>,
+    settings: Settings,
+    /// Halaman Settings; `None` bila tidak sedang terbuka.
+    preferences: Option<Preferences>,
     update: Option<Version>,
     repositories_scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -133,6 +144,7 @@ impl Gitok {
                 }
             }),
         ];
+        let (settings, problem) = Settings::load(folders::settings());
         let mut this = Self {
             project: Project::default(),
             navigation: Navigation::default(),
@@ -143,7 +155,9 @@ impl Gitok {
             operations: Operations::default(),
             clock: None,
             closing_dialog: None,
-            error: None,
+            notice: None,
+            settings,
+            preferences: None,
             update: None,
             repositories_scroll: UniformListScrollHandle::new(),
             focus,
@@ -153,6 +167,7 @@ impl Gitok {
         if let Some(folder) = folder {
             this.open(folder, None, window, cx);
         }
+        this.notice = problem.map(Notice::from);
         this
     }
 
@@ -179,10 +194,16 @@ impl Render for Gitok {
             )
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.reload(window, cx)))
             // Di tab lain kotak pesannya tidak terlihat.
-            .when(self.navigation.page() == Page::Changes, |this| {
-                this.on_action(cx.listener(|this, _: &Commit, window, cx| this.commit(window, cx)))
-            })
+            .when(
+                self.navigation.page() == Page::Changes && self.preferences.is_none(),
+                |this| {
+                    this.on_action(
+                        cx.listener(|this, _: &Commit, window, cx| this.commit(window, cx)),
+                    )
+                },
+            )
             .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .child(
                 h_resizable("panes")
                     .child(

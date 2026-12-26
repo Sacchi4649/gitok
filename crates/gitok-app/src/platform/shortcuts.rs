@@ -5,7 +5,10 @@ use gpui_kit::{App, KeyBinding, Keystroke, Menu, MenuItem, component::kbd::Kbd};
 
 use crate::channel;
 
-gpui_kit::actions!(gitok, [OpenFolder, Refresh, Commit, Back, Quit]);
+gpui_kit::actions!(
+    gitok,
+    [OpenFolder, Refresh, Commit, Back, OpenSettings, Quit]
+);
 
 /// Tempat pintasan selain Quit berlaku, yaitu di luar dialog.
 pub(crate) const CONTEXT: &str = "Gitok";
@@ -14,6 +17,7 @@ pub(crate) const OPEN_FOLDER: &str = key("cmd-o", "ctrl-o");
 pub(crate) const REFRESH: &str = key("cmd-r", "ctrl-r");
 pub(crate) const COMMIT: &str = key("cmd-enter", "ctrl-enter");
 pub(crate) const BACK: &str = "escape";
+pub(crate) const SETTINGS: &str = key("cmd-,", "ctrl-,");
 
 const fn key(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
@@ -23,12 +27,13 @@ const fn key(mac: &'static str, other: &'static str) -> &'static str {
     }
 }
 
-fn bindings() -> [KeyBinding; 6] {
+fn bindings() -> [KeyBinding; 7] {
     [
         KeyBinding::new(OPEN_FOLDER, OpenFolder, Some(CONTEXT)),
         KeyBinding::new(REFRESH, Refresh, Some(CONTEXT)),
         KeyBinding::new(COMMIT, Commit, Some(CONTEXT)),
         KeyBinding::new(BACK, Back, Some(CONTEXT)),
+        KeyBinding::new(SETTINGS, OpenSettings, Some(CONTEXT)),
         KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
         KeyBinding::new(key("cmd-w", "ctrl-w"), Quit, None),
     ]
@@ -37,7 +42,11 @@ fn bindings() -> [KeyBinding; 6] {
 pub(crate) fn install(cx: &mut App) {
     cx.bind_keys(bindings());
     cx.set_menus([
-        Menu::new(channel::NAME).items([MenuItem::action(format!("Quit {}", channel::NAME), Quit)]),
+        Menu::new(channel::NAME).items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action(format!("Quit {}", channel::NAME), Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::action("Refresh", Refresh),

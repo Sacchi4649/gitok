@@ -68,10 +68,58 @@ pub fn commit_diff(repo: &Path, commit: &Commit, change: &Change) -> Result<Diff
     read(repo, &command, change).map(Diff::new)
 }
 
-fn read(repo: &Path, command: &[&str], change: &Change) -> Result<Option<Vec<u8>>, GitError> {
-    // Git belum mengenal filenya, jadi dibandingkan dengan file kosong.
-    let untracked = command.contains(&"--no-index");
-    let mut arguments: Vec<&OsStr> = [
+/// Perbedaan antara dua tree atau commit, dipotong supaya muat dibaca agent.
+/// Jatah dibagi per file: yang kecil utuh, dan yang besar tidak menghabiskan
+/// tempat untuk yang lain.
+pub(crate) fn excerpt(repo: &Path, before: &str, after: &str) -> Result<String, GitError> {
+    /// Batas yang dibaca dari git, sebelum dipotong.
+    const READ: usize = 16 * 1024 * 1024;
+    const TOTAL: usize = 64 * 1024;
+    const PER_FILE: usize = 8 * 1024;
+
+    let arguments = options(&["diff-tree", "-r", before, after]);
+    let (output, is_all) = git::read_start(repo, arguments, READ, false)?;
+    let mut text = cut(&String::from_utf8_lossy(&output), TOTAL, PER_FILE);
+    if !is_all {
+        text.push_str("[the remaining files are not shown]\n");
+    }
+    Ok(text)
+}
+
+fn cut(patch: &str, total: usize, per_file: usize) -> String {
+    const HEADER: &str = "diff --git ";
+    // Di dalam sebuah patch, setiap baris isi diawali spasi, `+`, atau `-`.
+    let starts = patch.match_indices(HEADER).map(|(start, _)| start);
+    let starts = starts.filter(|start| *start == 0 || patch[..*start].ends_with('\n'));
+    let mut starts = starts.collect::<Vec<_>>();
+    starts.push(patch.len());
+    let files = starts.windows(2).map(|part| &patch[part[0]..part[1]]);
+    let files = files.collect::<Vec<_>>();
+
+    let mut smallest = (0..files.len()).collect::<Vec<_>>();
+    smallest.sort_by_key(|index| files[*index].len());
+    let mut left = total;
+    let mut lengths = vec![0; files.len()];
+    for (done, index) in smallest.into_iter().enumerate() {
+        let share = left / (files.len() - done);
+        let length = files[index].len().min(per_file).min(share);
+        lengths[index] = files[index].floor_char_boundary(length);
+        left -= lengths[index];
+    }
+    let mut text = String::new();
+    for (file, length) in files.into_iter().zip(lengths) {
+        text.push_str(&file[..length]);
+        if length < file.len() {
+            text.push_str("\n[the rest of this file is not shown]\n");
+        }
+    }
+    text
+}
+
+/// `command` dengan bentuk patch yang tidak dipengaruhi konfigurasi pengguna.
+/// Yang sesudahnya dianggap path.
+fn options<'a>(command: &[&'a str]) -> Vec<&'a OsStr> {
+    [
         "--literal-pathspecs",
         "-c",
         "core.quotePath=false",
@@ -81,7 +129,6 @@ fn read(repo: &Path, command: &[&str], change: &Change) -> Result<Option<Vec<u8>
     .iter()
     .chain(command)
     .chain(&[
-        // Konfigurasi pengguna tidak boleh mengubah bentuk patch.
         "--patch",
         "--unified=3",
         "--no-color",
@@ -92,8 +139,14 @@ fn read(repo: &Path, command: &[&str], change: &Change) -> Result<Option<Vec<u8>
         "--dst-prefix=b/",
         "--",
     ])
-    .map(OsStr::new)
-    .collect();
+    .map(|argument| OsStr::new(*argument))
+    .collect()
+}
+
+fn read(repo: &Path, command: &[&str], change: &Change) -> Result<Option<Vec<u8>>, GitError> {
+    // Git belum mengenal filenya, jadi dibandingkan dengan file kosong.
+    let untracked = command.contains(&"--no-index");
+    let mut arguments = options(command);
     if untracked {
         // Dikenali git sebagai teks di semua OS, termasuk Windows.
         arguments.push("/dev/null".as_ref());
@@ -117,5 +170,38 @@ impl Diff {
             None => &text,
         };
         Self::Patch(patch.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_file_does_not_crowd_out_the_others() {
+        let file = |name: &str, line: &str, count: usize| {
+            format!("diff --git a/{name} b/{name}\n{}", line.repeat(count))
+        };
+        let small = file("kecil", "+diff --git a/x b/x\n", 2);
+        let patch = [
+            &file("besar", "+é\n", 5000),
+            &*small,
+            &file("sedang", "+b\n", 200),
+        ]
+        .concat();
+
+        assert_eq!(cut(&patch, 1 << 20, 1 << 20), patch);
+        let text = cut(&patch, 1000, 600);
+        assert!(text.contains(&small), "{text}");
+        assert!(
+            text.contains("b/besar") && text.contains("b/sedang"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("[the rest of this file is not shown]").count(),
+            2
+        );
+        assert!(text.len() < 1100, "{}", text.len());
+        assert_eq!(cut("", 1000, 600), "");
     }
 }

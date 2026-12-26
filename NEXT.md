@@ -120,7 +120,7 @@ Setiap skenario direproduksi dulu pada repo sementara, lalu diperbaiki bersama t
   cargo test -p gitok-app --features production --test channel --locked
   ```
 
-- [ ] `REF-P3.03` Jalankan pemeriksaan di atas pada runner native tiap OS. Gunakan repo sementara dengan submodule dan worktree untuk menguji perpindahan repo saat operasi berjalan, draft commit, partial staging, Sync, Push All, Trash, dan pemulihan setelah gagal.
+- [x] `REF-P3.03` Jalankan pemeriksaan di atas pada runner native tiap OS. Gunakan repo sementara dengan submodule dan worktree untuk menguji perpindahan repo saat operasi berjalan, draft commit, partial staging, Sync, Push All, Trash, dan pemulihan setelah gagal. **Selesai 26 Desember 2026** — [21 skenario](crates/gitok-app/src/app/flows.rs) dijalankan di aplikasi sungguhan lewat [CI](https://github.com/srctool/gitok/actions/runs/51895423043), dengan Git yang bisa diperlambat. Semuanya lulus di macOS, Linux X11, dan Linux Wayland. Di Windows 20 lulus dan satu dilewati, karena commit yang sudah berjalan memang belum bisa dibatalkan di sana.
 - [ ] `REF-P3.04` Simpan hasil per target secara terpisah untuk kompilasi, tes, peluncuran GUI, dan integrasi OS. Tandai yang belum diuji secara eksplisit. Sebelum menutup REF-P3, pastikan build aplikasi, tes inti, dan alur buka repo → diff → stage → commit berhasil secara native di ketiga OS.
 
 ## Tahap 2 — Pengembangan fitur
