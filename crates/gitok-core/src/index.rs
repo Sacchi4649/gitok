@@ -63,7 +63,7 @@ pub(crate) fn with_paths(
             .as_deref()
             .filter(|_| change.kind == ChangeKind::Renamed);
         for path in original.into_iter().chain([change.path.as_path()]) {
-            paths.extend_from_slice(&path_bytes(path));
+            paths.extend_from_slice(&path_bytes(path)?);
             paths.push(0);
         }
     }

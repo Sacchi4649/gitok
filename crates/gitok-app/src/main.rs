@@ -61,10 +61,11 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
-    // Path absolut, supaya tidak bergantung pada direktori kerja.
+    // Path absolut, supaya tidak bergantung pada direktori kerja. Bukan
+    // `canonicalize`: di Windows hasilnya berawalan yang tidak dikenal git.
     let folder = folder
         .map(PathBuf::from)
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+        .map(|path| std::path::absolute(&path).unwrap_or(path));
 
     // Lebih awal dari jendela, karena bertanya pada shell butuh waktu.
     gitok_core::prepare_environment();

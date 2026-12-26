@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, fs, path::Path};
 
 use crate::{
     git::{self, GitError},
@@ -28,6 +28,12 @@ pub fn diff(repo: &Path, area: Area, change: &Change) -> Result<Diff, GitError> 
 /// Patch untuk [`diff`] apa adanya; `None` bila terlalu besar.
 pub(crate) fn raw(repo: &Path, area: Area, change: &Change) -> Result<Option<Vec<u8>>, GitError> {
     let untracked = change.kind == ChangeKind::Untracked;
+    if untracked
+        && area == Area::Unstaged
+        && let Ok(target) = fs::read_link(repo.join(&change.path))
+    {
+        return Ok(Some(new_symlink(&change.path, &target)));
+    }
     let command: &[&str] = match area {
         Area::Conflicts => &["diff", "--ours"],
         Area::Staged => &["diff", "--cached"],
@@ -35,6 +41,18 @@ pub(crate) fn raw(repo: &Path, area: Area, change: &Change) -> Result<Option<Vec
         Area::Unstaged => &["diff"],
     };
     read(repo, command, change)
+}
+
+/// Patch untuk symlink baru, sama seperti buatan git. `git diff --no-index`
+/// mengikuti symlink yang menunjuk ke folder lalu gagal. Namanya tidak dikutip,
+/// karena file baru tidak punya bagian yang bisa di-stage.
+fn new_symlink(path: &Path, target: &Path) -> Vec<u8> {
+    let (path, target) = (path.display(), target.display());
+    format!(
+        "diff --git a/{path} b/{path}\nnew file mode 120000\n--- /dev/null\n+++ b/{path}\n\
+         @@ -0,0 +1 @@\n+{target}\n\\ No newline at end of file\n"
+    )
+    .into_bytes()
 }
 
 /// Perubahan satu file di sebuah commit atau stash.
@@ -77,6 +95,7 @@ fn read(repo: &Path, command: &[&str], change: &Change) -> Result<Option<Vec<u8>
     .map(OsStr::new)
     .collect();
     if untracked {
+        // Dikenali git sebagai teks di semua OS, termasuk Windows.
         arguments.push("/dev/null".as_ref());
     }
     arguments.extend(change.original.as_deref().map(Path::as_os_str));

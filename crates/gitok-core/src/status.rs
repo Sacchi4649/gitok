@@ -150,12 +150,13 @@ impl Change {
     }
 
     /// Bisa dibuang selama belum di-stage. Pointer submodule dipindahkan
-    /// dengan cara lain, dan folder yang ternyata repo git sendiri terlalu
-    /// berharga untuk dibuang dari sini.
+    /// dengan cara lain, folder yang ternyata repo git sendiri terlalu berharga
+    /// untuk dibuang dari sini, dan nama yang tidak terbaca utuh bisa menunjuk
+    /// ke file lain.
     pub fn can_discard(&self) -> bool {
         !self.is_submodule
             && !matches!(self.kind, ChangeKind::Conflicted | ChangeKind::Renamed)
-            && !path_bytes(&self.path).ends_with(b"/")
+            && path_bytes(&self.path).is_ok_and(|path| !path.ends_with(b"/"))
     }
 }
 

@@ -39,12 +39,27 @@ impl Worktrees {
     /// Folder untuk worktree baru dengan branch `name`.
     pub fn path_for(&self, name: &str) -> PathBuf {
         // Satu tingkat saja, supaya tidak ada folder kosong yang tertinggal
-        // setelah worktree-nya dihapus.
-        self.folder.join(
-            name.trim()
-                .replace(['/', '\\', ':', '"', '<', '>', '|'], "-"),
-        )
+        // setelah worktree-nya dihapus. Karakter terlarang lainnya, seperti `?`
+        // dan `*`, juga ditolak git sebagai nama branch.
+        let mut name = name
+            .trim()
+            .replace(['/', '\\', ':', '"', '<', '>', '|'], "-");
+        if cfg!(windows) && is_device(&name) {
+            name.insert_str(0, "branch-");
+        }
+        self.folder.join(name)
     }
+}
+
+/// Nama yang disediakan Windows untuk perangkat, dengan akhiran apa pun.
+fn is_device(name: &str) -> bool {
+    let name = name.split('.').next().unwrap_or_default().trim_end();
+    let name = name.to_ascii_uppercase();
+    matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|port| {
+            name.strip_prefix(port)
+                .is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
+        })
 }
 
 /// Worktree milik `repo`, yaitu proyek `root` sendiri atau submodule-nya.
@@ -79,11 +94,15 @@ fn main_folder(entries: &[Worktree], repo: &Path) -> PathBuf {
 }
 
 fn list(repo: &Path) -> Result<Vec<Worktree>, GitError> {
-    let output = git::read(repo, ["worktree", "list", "--porcelain"])?;
+    // Nama folder boleh berisi baris baru. Git sebelum 2.36 belum mengenal `-z`.
+    let (output, end) = match git::read(repo, ["worktree", "list", "--porcelain", "-z"]) {
+        Ok(output) => (output, 0),
+        Err(_) => (git::read(repo, ["worktree", "list", "--porcelain"])?, b'\n'),
+    };
     let current = real(repo);
     let mut entries: Vec<Worktree> = Vec::new();
     let (mut is_first, mut is_bare) = (true, false);
-    for line in output.split(|byte| *byte == b'\n') {
+    for line in output.split(|byte| *byte == end) {
         let split = line.iter().position(|byte| *byte == b' ');
         let (key, value) = split.map_or((line, &b""[..]), |at| (&line[..at], &line[at + 1..]));
         let text = || String::from_utf8_lossy(value).into_owned();
@@ -284,4 +303,19 @@ pub fn outermost(repo: &Path) -> PathBuf {
         project = path_from_bytes(parent);
     }
     project
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_device_names_are_recognized() {
+        for name in ["con", "NUL", "aux.fix", "com1", "LPT9.txt"] {
+            assert!(is_device(name), "{name}");
+        }
+        for name in ["connect", "com", "com0", "com10", "fitur-nul", "main"] {
+            assert!(!is_device(name), "{name}");
+        }
+    }
 }

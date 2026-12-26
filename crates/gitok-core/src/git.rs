@@ -209,22 +209,41 @@ pub(crate) fn directory(repo: &Path) -> PathBuf {
     let git = repo.join(".git");
     match fs::read(&git) {
         Ok(content) => {
-            let target = content.strip_prefix(b"gitdir: ").unwrap_or(&content);
-            repo.join(path_from_bytes(target.trim_ascii_end()))
+            let mut target = content.strip_prefix(b"gitdir: ").unwrap_or(&content);
+            // Hanya akhir barisnya: nama folder boleh diakhiri spasi.
+            while let [rest @ .., b'\n' | b'\r'] = target {
+                target = rest;
+            }
+            repo.join(path_from_bytes(target))
         }
         Err(_) => git,
     }
 }
 
+/// `path` persis seperti yang dikenal git, untuk dikirim kembali kepadanya.
 #[cfg(unix)]
-pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
+pub(crate) fn path_bytes(path: &Path) -> Result<Vec<u8>, GitError> {
     use std::os::unix::ffi::OsStrExt as _;
-    path.as_os_str().as_bytes().to_vec()
+    Ok(path.as_os_str().as_bytes().to_vec())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
-    path.to_string_lossy().into_owned().into_bytes()
+pub(crate) fn path_bytes(path: &Path) -> Result<Vec<u8>, GitError> {
+    exact_text(path)
+}
+
+/// Di luar Unix, nama yang bukan UTF-8 dibaca [`path_from_bytes`] dengan
+/// karakter pengganti. Itu cukup untuk ditampilkan, tetapi bila dikirim kembali
+/// bisa menunjuk ke file yang salah.
+#[cfg(any(not(unix), test))]
+fn exact_text(path: &Path) -> Result<Vec<u8>, GitError> {
+    match path.to_str() {
+        Some(text) if !text.contains(char::REPLACEMENT_CHARACTER) => Ok(text.into()),
+        _ => Err(GitError::Failed(format!(
+            "The name of {} cannot be represented on this system, so nothing was changed.",
+            path.display()
+        ))),
+    }
 }
 
 #[cfg(unix)]
@@ -236,4 +255,29 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 #[cfg(not(unix))]
 pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_lost_information_are_never_sent_back() {
+        assert_eq!(exact_text("é/a b".as_ref()), Ok("é/a b".into()));
+        let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
+        assert!(exact_text(lossy.as_ref()).is_err());
+    }
+
+    #[test]
+    fn the_git_folder_keeps_spaces_in_its_name() {
+        let temp = tempfile::TempDir::new().unwrap();
+        for (content, expected) in [
+            ("gitdir: ../data/sub \n", "../data/sub "),
+            ("gitdir: ../data/sub\r\n", "../data/sub"),
+            ("gitdir: ../data/sub", "../data/sub"),
+        ] {
+            fs::write(temp.path().join(".git"), content).unwrap();
+            assert_eq!(directory(temp.path()), temp.path().join(expected));
+        }
+    }
 }
