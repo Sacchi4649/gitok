@@ -47,7 +47,9 @@ jobs:
       - name: Lint
         run: cargo clippy -p gitok-core --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test -p gitok-core --locked
+        # Semua berkas tes dijalankan, supaya satu putaran cukup untuk melihat
+        # seluruh kegagalan di sebuah OS.
+        run: cargo test -p gitok-core --locked --no-fail-fast
 
   app:
     name: App (${{ matrix.os }})
@@ -82,7 +84,7 @@ jobs:
       - name: Test
         run: |
           cargo test -p gitok-app --features production --test channel --locked
-          cargo test -p gitok-app --locked
+          cargo test -p gitok-app --locked --no-fail-fast
       # Memindahkan file sungguhan, jadi tidak ikut dalam tes biasa.
       - name: Test the system Trash
         run: cargo test -p gitok-app --locked -- --ignored files_move_to_the_real_trash

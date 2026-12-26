@@ -322,7 +322,10 @@ fn pair(temp: &TempDir, name: &str) -> (PathBuf, PathBuf) {
     let clone = |suffix: &str| {
         let path = temp.path().join(format!("{name}{suffix}"));
         let (from, to) = (remote.to_str().unwrap(), path.to_str().unwrap());
-        git(temp.path(), &["clone", "-q", from, to]);
+        // Bawaan Git for Windows. Diatur sesudah klon, filenya sudah telanjur
+        // berubah.
+        let config = "core.autocrlf=false";
+        git(temp.path(), &["clone", "-q", "-c", config, from, to]);
         configure(&path);
         path
     };

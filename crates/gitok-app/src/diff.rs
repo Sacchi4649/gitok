@@ -388,6 +388,12 @@ mod tests {
 
     use super::*;
 
+    /// Ditulis git dengan kutip dan kode. Windows menolak kutip dan tab.
+    #[cfg(not(windows))]
+    const ODD_NAME: &str = "é \"kutip\"\t.txt";
+    #[cfg(windows)]
+    const ODD_NAME: &str = "é 'kutip' &.txt";
+
     /// Yang dihasilkan git harus bisa dibaca komponen diff, juga setelah
     /// gpui-kit dinaikkan versinya.
     #[test]
@@ -406,7 +412,7 @@ mod tests {
             ("kosong", b""),
             ("biner", &[0, 159, 146, 150]),
             ("bukan-utf8.txt", &[b'a', 0xff, b'\n']),
-            ("é \"kutip\"\t.txt", b"x\r\ny\r\n"),
+            (ODD_NAME, b"x\r\ny\r\n"),
             ("-u", b"--- a/x\n+++ b/x\n@@ -1 +1 @@\n"),
         ];
         for (name, content) in files {
@@ -423,7 +429,7 @@ mod tests {
             let lines = match change.path.to_str().unwrap() {
                 "kosong" | "biner" => 0,
                 "-u" => 3,
-                "biasa.txt" | "é \"kutip\"\t.txt" => 2,
+                "biasa.txt" | ODD_NAME => 2,
                 _ => 1,
             };
             assert_eq!(files[0].additions(), lines, "{change:?}");

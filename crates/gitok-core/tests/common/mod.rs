@@ -185,7 +185,16 @@ impl Remotes {
         let path = self.path().join(folder);
         git(
             self.0.path(),
-            &["clone", "-q", &self.url(name), path.to_str().unwrap()],
+            &[
+                "clone",
+                "-q",
+                // Bawaan Git for Windows. Diatur sesudah klon, filenya sudah
+                // telanjur berubah.
+                "-c",
+                "core.autocrlf=false",
+                &self.url(name),
+                path.to_str().unwrap(),
+            ],
         );
         configure(&path);
         path

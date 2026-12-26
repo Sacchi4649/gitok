@@ -340,7 +340,7 @@ fn a_submodule_commit_is_recorded_by_staging_its_pointer() {
     write(&submodule, "a.txt", "ubah\n");
     let changes = Workspace::open(dir)
         .unwrap()
-        .find(&fs::canonicalize(&submodule).unwrap())
+        .find(&common::real(&submodule))
         .unwrap()
         .status()
         .unwrap()
