@@ -154,6 +154,28 @@ fn worktrees_of_one_repository_are_told_apart() {
         assert_eq!(current.map(|entry| &entry.path).collect::<Vec<_>>(), [path]);
     }
 
+    // Didaftarkan dari terminal lewat symlink: tetap folder yang sama.
+    #[cfg(unix)]
+    {
+        let link = real(folders.path()).join("tautan");
+        std::os::unix::fs::symlink(folders.path(), &link).unwrap();
+        let path = link.join("tiga");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "tiga",
+                path.to_str().unwrap(),
+            ],
+        );
+        let listed = worktrees(&main, &main).unwrap().entries.pop().unwrap();
+        assert_eq!(listed.path, real(folders.path()).join("tiga"));
+        assert_eq!(root(&path), listed.path);
+    }
+
     // Yang diubah hanya worktree yang dipilih.
     save(&paths[0], "a.txt", "ubah\n");
     assert_eq!(fs::read(main.join("a.txt")).unwrap(), b"awal\n");

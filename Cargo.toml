@@ -16,6 +16,8 @@ gitok-core = { path = "crates/gitok-core" }
 gpui-kit = "=1.1.0"
 # Sudah dipakai GPUI; di sini hanya untuk Trash.
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+# Sudah dipakai GPUI; di sini hanya untuk melepaskan git dari terminal.
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
 tempfile = "3"
 
 [profile.dev]

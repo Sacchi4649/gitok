@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fmt, fs,
-    io::{Read as _, Write as _},
+    io::{ErrorKind, Read as _, Write as _},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -11,7 +11,9 @@ use crate::environment;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitError {
-    /// Program `git` tidak bisa dijalankan.
+    /// Tidak ada program `git` di PATH.
+    NotInstalled,
+    /// Program `git` ada tetapi tidak bisa dijalankan.
     Unavailable(String),
     /// Folder yang dibuka bukan bagian dari repo git.
     NotARepository(PathBuf),
@@ -24,6 +26,9 @@ pub enum GitError {
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotInstalled => {
+                f.write_str("Git was not found on this computer. Install it, then reopen Gitok.")
+            }
             Self::Unavailable(reason) => write!(f, "Git could not be started: {reason}"),
             Self::NotARepository(path) => {
                 write!(f, "{} is not a git repository.", path.display())
@@ -49,19 +54,15 @@ fn command(dir: &Path) -> Command {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_PREFIX")
+        // GPG akan bertanya di terminal ini walau git sudah dilepaskan darinya.
+        .env_remove("GPG_TTY")
         // Tidak ada terminal untuk menjawab: gagal saja daripada menggantung.
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
     if let Some(path) = environment::path() {
         command.env("PATH", path);
     }
-    // Dari terminal, ssh akan bertanya di sana dan menunggu selamanya, padahal
-    // pengguna sedang melihat jendela Gitok.
-    if environment::in_terminal() && std::env::var_os("SSH_ASKPASS").is_none() {
-        command
-            .env("SSH_ASKPASS", "false")
-            .env("SSH_ASKPASS_REQUIRE", "force");
-    }
+    environment::detach(&mut command);
     command
 }
 
@@ -78,7 +79,38 @@ fn reader(dir: &Path) -> Command {
 }
 
 fn unavailable(error: std::io::Error) -> GitError {
-    GitError::Unavailable(error.to_string())
+    match error.kind() {
+        ErrorKind::NotFound => GitError::NotInstalled,
+        _ => GitError::Unavailable(error.to_string()),
+    }
+}
+
+/// Jalan keluar bila git atau alat yang dipanggilnya perlu bertanya. Gitok
+/// tidak punya terminal untuk itu, jadi yang tersisa hanya pesan galatnya.
+fn advice(message: &str) -> Option<&'static str> {
+    let has = |parts: &[&str]| parts.iter().any(|part| message.contains(part));
+    if has(&["terminal prompts disabled", "Authentication failed for"]) {
+        Some(
+            "Gitok cannot ask for a password. Set up a Git credential helper or sign in once from \
+             a terminal, then retry.",
+        )
+    } else if has(&["Host key verification failed"]) {
+        Some("This server is not known yet. Connect to it once from a terminal, then retry.")
+    } else if has(&["Permission denied (publickey"]) {
+        Some(
+            "The server did not accept an SSH key. If yours has a passphrase, add it with ssh-add \
+             first, then retry.",
+        )
+    } else if has(&["gpg failed to sign", "Enter passphrase for"]) {
+        Some(
+            "The commit could not be signed. If your key has a passphrase, unlock it once from a \
+             terminal, then retry.",
+        )
+    } else if has(&["/dev/tty"]) {
+        Some("A hook or tool asked a question that Gitok cannot answer. Run this from a terminal.")
+    } else {
+        None
+    }
 }
 
 /// Baca keluaran git mentah (path di git tidak selalu UTF-8).
@@ -195,7 +227,10 @@ fn finish(output: Output) -> Result<Vec<u8>, GitError> {
         .into_iter()
         .find(|text| !text.is_empty())
         .unwrap_or_else(|| format!("git exited with {}", output.status));
-    Err(GitError::Failed(message))
+    Err(GitError::Failed(match advice(&message) {
+        Some(advice) => format!("{advice}\n{message}"),
+        None => message,
+    }))
 }
 
 /// Ada file yang bentrok dan belum dibereskan.
@@ -266,6 +301,28 @@ mod tests {
         assert_eq!(exact_text("é/a b".as_ref()), Ok("é/a b".into()));
         let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
         assert!(exact_text(lossy.as_ref()).is_err());
+    }
+
+    #[test]
+    fn only_failures_that_need_an_answer_get_advice() {
+        for (message, expected) in [
+            (
+                "fatal: could not read Username for 'https://x': terminal prompts disabled",
+                "credential helper",
+            ),
+            (
+                "Permission denied (publickey).\nfatal: Could not read",
+                "ssh-add",
+            ),
+            (
+                "error: Enter passphrase for \"/k\": \n\nfatal: failed to write commit object",
+                "could not be signed",
+            ),
+        ] {
+            assert!(advice(message).unwrap().contains(expected), "{message}");
+        }
+        assert_eq!(advice("fatal: failed to write commit object"), None);
+        assert_eq!(advice("nothing to commit, working tree clean"), None);
     }
 
     #[test]

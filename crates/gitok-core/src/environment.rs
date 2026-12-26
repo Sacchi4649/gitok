@@ -1,13 +1,16 @@
-//! PATH milik shell pengguna.
+//! Menyamakan keadaan git, dari mana pun Gitok dibuka.
 //!
 //! Aplikasi yang dibuka dari Finder atau Dock hanya mendapat PATH bawaan
 //! sistem. Git LFS, GPG, dan program yang dipanggil hook biasanya terpasang di
 //! luar itu, sehingga git gagal padahal di terminal berjalan. PATH yang benar
 //! hanya diketahui oleh shell login pengguna.
+//!
+//! Sebaliknya, dari terminal git dan hook bisa bertanya di sana dan menunggu
+//! selamanya, padahal pengguna sedang melihat jendela Gitok.
 
 use std::{
     ffi::{OsStr, OsString},
-    io::Read as _,
+    io::Read,
     process::{Command, Stdio},
     sync::{OnceLock, mpsc},
     thread,
@@ -26,8 +29,32 @@ pub fn prepare() {
     thread::spawn(path);
 }
 
+/// Jalankan `command` tanpa terminal, supaya yang bertanya langsung gagal dan
+/// alasannya bisa ditampilkan.
+pub(crate) fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    if in_terminal() {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: `setsid` hanya system call, jadi aman setelah fork. Gagalnya
+        // pun tidak berbahaya: terminalnya hanya tetap terhubung.
+        unsafe {
+            command.pre_exec(|| {
+                let _ = rustix::process::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // Tanpa ini, setiap perintah membuka jendela konsol sekejap.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
 /// Aplikasi yang dibuka dari Finder atau Dock tidak mendapat `TERM`.
-pub(crate) fn in_terminal() -> bool {
+fn in_terminal() -> bool {
     std::env::var_os("TERM").is_some()
 }
 
@@ -53,21 +80,33 @@ fn login_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut output = String::new();
-        let _ = stdout.read_to_string(&mut output);
-        let _ = sender.send(output);
+        let _ = sender.send(between_markers(stdout));
     });
-    let output = receiver.recv_timeout(timeout);
-    if output.is_err() {
-        let _ = child.kill();
-    }
+    let path = receiver.recv_timeout(timeout);
+    // Yang dibutuhkan sudah didapat, atau shell-nya macet.
+    let _ = child.kill();
     let _ = child.wait();
-    let output = output.ok()?;
-    let path = output.split(MARKER).nth(1)?.trim();
-    (!path.is_empty()).then(|| path.into())
+    path.ok()?
+}
+
+/// Tidak menunggu sampai keluarannya ditutup: program latar belakang yang
+/// dijalankan konfigurasi shell bisa menahannya selama komputer menyala.
+fn between_markers(mut output: impl Read) -> Option<OsString> {
+    let mut text = Vec::new();
+    let mut chunk = [0; 1024];
+    loop {
+        let length = output.read(&mut chunk).ok().filter(|length| *length > 0)?;
+        text.extend_from_slice(&chunk[..length]);
+        let text = String::from_utf8_lossy(&text);
+        let mut parts = text.split(MARKER).skip(1);
+        if let (Some(path), Some(_)) = (parts.next(), parts.next()) {
+            let path = path.trim();
+            return (!path.is_empty()).then(|| path.into());
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -101,5 +140,14 @@ mod tests {
         assert_eq!(login_path(&shell, Duration::from_millis(200)), None);
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(login_path("/tidak/ada".as_ref(), TIMEOUT), None);
+    }
+
+    #[test]
+    fn a_background_program_does_not_hide_the_path() {
+        let (_temp, shell) = shell("sleep 8 & PATH=/khusus:/usr/bin:/bin; eval \"$4\"");
+        assert_eq!(
+            login_path(&shell, TIMEOUT),
+            Some("/khusus:/usr/bin:/bin".into())
+        );
     }
 }
