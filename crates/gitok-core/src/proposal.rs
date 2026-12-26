@@ -256,11 +256,11 @@ impl Index {
     fn copy(repo: &Path) -> Result<Self, GitError> {
         let folder = tempfile::TempDir::new().map_err(no_temporary_file)?;
         // Git menggantinya dengan rename, jadi yang terbaca selalu utuh.
-        match fs::copy(
-            git::directory(repo).join("index"),
-            folder.path().join("index"),
+        match copy_with_time(
+            &git::directory(repo).join("index"),
+            &folder.path().join("index"),
         ) {
-            Ok(_) => Ok(Self(folder)),
+            Ok(()) => Ok(Self(folder)),
             // Belum pernah ada yang di-stage.
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self(folder)),
             Err(error) => Err(GitError::Failed(format!(
@@ -276,6 +276,17 @@ impl Index {
     fn tree(&self, repo: &Path) -> Result<String, GitError> {
         self.run(repo, &["write-tree"], Vec::new()).map(name)
     }
+}
+
+/// Git membandingkan waktu file ini dengan waktu file kerja untuk tahu mana
+/// yang isinya masih harus dibaca. Dengan waktu yang lebih baru, perubahan pada
+/// detik yang sama dengan `git add` terakhir bisa terlewat.
+fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut from = fs::File::open(from)?;
+    let time = from.metadata()?.modified()?;
+    let mut to = fs::File::create(to)?;
+    std::io::copy(&mut from, &mut to)?;
+    to.set_modified(time)
 }
 
 /// Pembanding untuk repo yang belum punya commit. Namanya bergantung pada jenis

@@ -2,7 +2,11 @@
 
 mod common;
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 use common::{ODD_NAMES, git, hook, repository, save, status, write};
 use gitok_core::{Cancel, GitError, Proposal, Scope, stage};
@@ -232,6 +236,34 @@ fn files_with_the_same_content_make_no_commit() {
 }
 
 /// Semua yang bisa terjadi di repo selagi agent menulis pesannya.
+/// Ukuran dan waktunya sama seperti yang dicatat git, jadi hanya isinya yang
+/// berbeda. Ini terjadi bila file diubah pada detik yang sama dengan commit.
+#[test]
+fn an_edit_right_after_the_last_commit_is_included() {
+    let temp = three_files();
+    let dir = temp.path();
+    let time = SystemTime::now() - Duration::from_secs(60);
+    let stamp = |name: &str| {
+        let file = fs::File::options().write(true).open(dir.join(name));
+        file.unwrap().set_modified(time).unwrap();
+    };
+    // Waktu yang satu ini tidak bisa diatur.
+    git(dir, &["config", "core.trustctime", "false"]);
+    stamp("b.txt");
+    git(dir, &["update-index", "--refresh"]);
+    stamp(".git/index");
+    write(dir, "b.txt", "B\n");
+    stamp("b.txt");
+    write(dir, "src/c.rs", "lebih panjang\n");
+
+    assert_eq!(
+        auto_commit(dir).unwrap(),
+        "Update 2 files\n\n- Update b.txt\n- Update src/c.rs"
+    );
+    assert_eq!(committed(dir), ["M b.txt", "M src/c.rs"]);
+    assert!(status(dir).is_clean());
+}
+
 #[test]
 fn nothing_is_committed_once_the_repository_has_changed() {
     type Step = fn(&Path);
