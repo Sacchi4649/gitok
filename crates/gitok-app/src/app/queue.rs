@@ -11,8 +11,8 @@ use std::{
 };
 
 use gitok_core::{
-    Agent, BranchEntry, Cancel, Change, GitError, Hunk, Merged, Ongoing, Pulled, PushTarget,
-    RepoNode, Restored, Revision, Scope, Stash,
+    Agent, Branch, BranchEntry, Cancel, Change, GitError, Hunk, Merged, Ongoing, Pulled,
+    PushTarget, RepoNode, Restored, Revision, Scope, Stash,
 };
 
 use super::auto_commit::compose;
@@ -20,6 +20,8 @@ use crate::platform::trash::SystemTrash;
 
 #[derive(Clone)]
 pub(super) enum Action {
+    Clone(String),
+    Init,
     Stage(Vec<Change>),
     Unstage(Vec<Change>),
     /// Kembalikan ke versi yang di-stage atau di-commit.
@@ -50,6 +52,10 @@ pub(super) enum Action {
     },
     Push(PushTarget),
     Switch(BranchEntry),
+    CheckoutCommit {
+        from: Branch,
+        oid: String,
+    },
     CreateBranch(String),
     /// Ganti nama branch lokal.
     RenameBranch {
@@ -127,6 +133,8 @@ impl From<Restored> for Outcome {
 /// Golongan tindakan. Semua aturan hanya bergantung pada ini.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
+    /// Repo belum bisa dibuka sampai clone atau init selesai.
+    Create,
     /// Stage, unstage, dan discard. Sebanyak apa pun boleh mengantre.
     Edit,
     /// Menyusun pesan untuk Auto Commit. Repo hanya dibaca.
@@ -167,7 +175,8 @@ impl Kind {
             Self::Fetch | Self::Push => Lane::Remote,
             Self::Worktree => Lane::Worktrees,
             Self::Compose => Lane::Message,
-            Self::Edit
+            Self::Create
+            | Self::Edit
             | Self::Commit
             | Self::Rewrite
             | Self::Checkout
@@ -194,11 +203,11 @@ impl Kind {
     fn excludes(self, new: Self) -> bool {
         // Persetujuan berlaku hanya untuk HEAD, index, dan remote yang
         // ditinjau. Jangan mengantrekan operasi lain di sela-selanya.
-        if self == Self::Rewrite {
+        if matches!(self, Self::Rewrite | Self::Create) {
             return true;
         }
         match new {
-            Self::Rewrite => true,
+            Self::Rewrite | Self::Create => true,
             Self::Edit => false,
             // Yang dibaca harus sudah termasuk semua yang diminta sebelumnya.
             Self::Compose => matches!(self.lane(), Lane::Files | Lane::Message),
@@ -215,6 +224,7 @@ impl Kind {
     /// Alasan yang lain harus menunggu.
     fn wait(self) -> &'static str {
         match self {
+            Self::Create => "Wait for the repository to be created",
             Self::Edit => "Wait for your last change to finish",
             Self::Compose => "Wait for Auto Commit to finish",
             Self::Rewrite => "Wait for the last commit to be updated",
@@ -237,6 +247,7 @@ const OUTDATED: &str = "Reading what has changed";
 impl Action {
     pub(super) fn kind(&self) -> Kind {
         match self {
+            Self::Clone(_) | Self::Init => Kind::Create,
             Self::Stage(_)
             | Self::Unstage(_)
             | Self::Discard(_)
@@ -246,12 +257,13 @@ impl Action {
             Self::Compose { .. } => Kind::Compose,
             Self::Commit { .. } => Kind::Commit,
             Self::Amend(..) | Self::UndoCommit(_) => Kind::Rewrite,
-            Self::Switch(_) | Self::CreateBranch(_) | Self::UpdateSubmodule { .. } => {
-                Kind::Checkout
-            }
-            Self::RenameBranch { .. } | Self::DeleteBranch(_) | Self::Merge { .. } => {
-                Kind::Checkout
-            }
+            Self::Switch(_)
+            | Self::CheckoutCommit { .. }
+            | Self::CreateBranch(_)
+            | Self::UpdateSubmodule { .. }
+            | Self::RenameBranch { .. }
+            | Self::DeleteBranch(_)
+            | Self::Merge { .. } => Kind::Checkout,
             Self::Initialize(_) => Kind::Initialize,
             Self::Stash(_) | Self::ApplyStash(_) | Self::PopStash(_) => Kind::Stash,
             Self::DropStash(_) => Kind::DropStash,
@@ -264,7 +276,7 @@ impl Action {
 
     /// Bisa mengambil atau mengirim commit.
     pub(super) fn exchanges(&self) -> bool {
-        self.kind().uses_remote() || matches!(self, Self::UpdateSubmodule { .. })
+        self.kind().uses_remote() || matches!(self, Self::UpdateSubmodule { .. } | Self::Clone(_))
     }
 
     /// Amend dan Undo juga memerlukan status publikasi yang stabil selama
@@ -276,13 +288,16 @@ impl Action {
     /// Menghentikan yang lain bisa meninggalkan file setengah jadi.
     fn can_cancel(&self) -> bool {
         let kind = self.kind();
-        kind.uses_remote()
+        matches!(self, Self::Clone(_))
+            || kind.uses_remote()
             || kind == Kind::Compose
             || gitok_core::CAN_CANCEL_COMMIT && kind == Kind::Commit
     }
 
     fn run(&self, repo: &Path, cancel: &Cancel) -> Result<Outcome, GitError> {
         match self {
+            Self::Clone(url) => gitok_core::clone_repository(url, repo, cancel),
+            Self::Init => gitok_core::init_repository(repo),
             Self::Stage(changes) => gitok_core::stage(repo, changes),
             Self::Unstage(changes) => gitok_core::unstage(repo, changes),
             Self::Discard(changes) => gitok_core::discard(repo, changes, &SystemTrash),
@@ -304,6 +319,7 @@ impl Action {
             }
             Self::Push(target) => gitok_core::push(repo, target, cancel),
             Self::Switch(branch) => gitok_core::switch(repo, branch),
+            Self::CheckoutCommit { from, oid } => gitok_core::checkout_commit(repo, from, oid),
             Self::CreateBranch(name) => gitok_core::create_branch(repo, name),
             Self::RenameBranch { branch, to } => gitok_core::rename_branch(repo, branch, to),
             Self::DeleteBranch(branch) => gitok_core::delete_branch(repo, branch),
@@ -327,6 +343,8 @@ impl Action {
     /// Keterangan selama berjalan, misalnya "Committing".
     fn progress(&self) -> &'static str {
         match self {
+            Self::Clone(_) => "Cloning repository",
+            Self::Init => "Initializing repository",
             Self::Stage(_) | Self::StageHunk(..) => "Staging",
             Self::Unstage(_) | Self::UnstageHunk(..) => "Unstaging",
             Self::Discard(_) | Self::DiscardHunk(..) => "Discarding changes",
@@ -343,6 +361,7 @@ impl Action {
             Self::Pull { .. } => "Pulling",
             Self::Push(_) => "Pushing",
             Self::Switch(_) => "Switching branch",
+            Self::CheckoutCommit { .. } => "Checking out commit",
             Self::CreateBranch(_) => "Creating branch",
             Self::RenameBranch { .. } => "Renaming branch",
             Self::DeleteBranch(_) => "Deleting branch",
@@ -360,6 +379,8 @@ impl Action {
     /// Sebutannya di tengah kalimat, misalnya "commit".
     pub(super) fn name(&self) -> &'static str {
         match self {
+            Self::Clone(_) => "clone repository",
+            Self::Init => "initialize repository",
             Self::Stage(_) | Self::StageHunk(..) => "stage",
             Self::Unstage(_) | Self::UnstageHunk(..) => "unstage",
             Self::Discard(_) | Self::DiscardHunk(..) => "discard",
@@ -371,6 +392,7 @@ impl Action {
             Self::Pull { .. } => "pull",
             Self::Push(_) => "push",
             Self::Switch(_) => "switch branch",
+            Self::CheckoutCommit { .. } => "check out commit",
             Self::CreateBranch(_) => "create branch",
             Self::RenameBranch { .. } => "rename branch",
             Self::DeleteBranch(_) => "delete branch",
@@ -452,6 +474,9 @@ impl Job {
             (Action::CreateBranch(branch), Outcome::Done) => format!("Created branch {branch}"),
             (Action::Switch(branch), Outcome::Done) => {
                 format!("Switched to {}", branch.local_name())
+            }
+            (Action::CheckoutCommit { oid, .. }, Outcome::Done) => {
+                format!("HEAD detached at {}", &oid[..7])
             }
             (Action::RenameBranch { branch, to }, Outcome::Done) => {
                 format!("Renamed {} to {to}", branch.name)
@@ -597,7 +622,7 @@ impl Operations {
         if self.is_closing {
             return Some(IS_CLOSING);
         }
-        if (new.uses_remote() || new == Kind::Rewrite)
+        if (new.uses_remote() || matches!(new, Kind::Rewrite | Kind::Create))
             && self.push_all.iter().any(|(waiting, _)| waiting == repo)
         {
             return Some(IN_PUSH_ALL);

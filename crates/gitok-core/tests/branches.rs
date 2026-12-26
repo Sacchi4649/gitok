@@ -2,8 +2,10 @@ mod common;
 
 use std::path::Path;
 
-use common::{commit, git, repository, save, write};
-use gitok_core::{BranchEntry, Merged, branches, delete_branch, merge, rename_branch};
+use common::{commit, git, repository, save, status, write};
+use gitok_core::{
+    BranchEntry, Merged, branches, checkout_commit, delete_branch, merge, rename_branch,
+};
 
 /// Baris `name` seperti yang dibaca Gitok.
 fn entry(repo: &Path, name: &str) -> BranchEntry {
@@ -21,6 +23,88 @@ fn names(repo: &Path) -> Vec<String> {
         .filter(|branch| !branch.is_remote)
         .map(|branch| branch.name)
         .collect()
+}
+
+#[test]
+fn checkout_detaches_without_moving_the_branch_or_losing_local_edits() {
+    let dir = repository(&[("a", b"awal"), ("b", b"awal")]);
+    let repo = dir.path();
+    let target = git(repo, &["rev-parse", "HEAD"]);
+    save(repo, "a", "baru");
+    let from = status(repo).branch;
+    write(repo, "b", "staged");
+    git(repo, &["add", "b"]);
+    write(repo, "b", "lokal");
+
+    checkout_commit(repo, &from, &target).unwrap();
+    assert!(status(repo).branch.is_detached());
+    assert_eq!(git(repo, &["rev-parse", "HEAD"]), target);
+    assert_eq!(git(repo, &["rev-parse", "main"]), from.oid.unwrap());
+    assert_eq!(std::fs::read(repo.join("a")).unwrap(), b"awal");
+    assert_eq!(git(repo, &["show", ":b"]), "staged");
+    assert_eq!(std::fs::read(repo.join("b")).unwrap(), b"lokal");
+    gitok_core::switch(repo, &entry(repo, "main")).unwrap();
+    assert!(entry(repo, "main").is_current);
+}
+
+#[test]
+fn checkout_refuses_to_overwrite_local_or_ignored_files() {
+    let dir = repository(&[("a", b"awal"), ("data", b"lama")]);
+    let repo = dir.path();
+    let target = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["rm", "data"]);
+    save(repo, "a", "baru");
+    let from = status(repo).branch;
+    write(repo, "a", "edit");
+    checkout_commit(repo, &from, &target).unwrap_err();
+    assert_eq!(std::fs::read(repo.join("a")).unwrap(), b"edit");
+    git(repo, &["restore", "a"]);
+    write(repo, ".gitignore", "data\n");
+    write(repo, "data", "pribadi");
+    checkout_commit(repo, &from, &target).unwrap_err();
+    assert_eq!(std::fs::read(repo.join("data")).unwrap(), b"pribadi");
+    assert_eq!(status(repo).branch, from);
+}
+
+#[test]
+fn checkout_checks_the_original_head_and_requires_a_full_hash() {
+    let dir = repository(&[("a", b"awal")]);
+    let repo = dir.path();
+    let target = git(repo, &["rev-parse", "HEAD"]);
+    save(repo, "a", "baru");
+    let from = status(repo).branch;
+    for invalid in [
+        "HEAD^",
+        &target[..7],
+        "--discard-changes",
+        &"g".repeat(target.len()),
+    ] {
+        checkout_commit(repo, &from, invalid).unwrap_err();
+    }
+    git(repo, &["switch", "-c", "lain"]);
+    checkout_commit(repo, &from, &target).unwrap_err();
+    assert!(entry(repo, "lain").is_current);
+    git(repo, &["switch", "main"]);
+    save(repo, "a", "lagi");
+    checkout_commit(repo, &from, &target).unwrap_err();
+    assert!(entry(repo, "main").is_current);
+    assert_eq!(git(repo, &["show", "HEAD:a"]), "lagi");
+}
+
+#[test]
+fn checkout_keeps_commits_made_while_detached() {
+    let dir = repository(&[("a", b"awal")]);
+    let repo = dir.path();
+    let target = git(repo, &["rev-parse", "HEAD"]);
+    checkout_commit(repo, &status(repo).branch, &target).unwrap();
+    save(repo, "a", "sendiri");
+    let here = status(repo).branch;
+    let error = checkout_commit(repo, &here, &target).unwrap_err();
+    assert!(error.to_string().contains("Create a branch first"));
+    assert_eq!(status(repo).branch, here);
+    gitok_core::create_branch(repo, "simpan").unwrap();
+    checkout_commit(repo, &status(repo).branch, &target).unwrap();
+    assert_eq!(git(repo, &["rev-parse", "simpan"]), here.oid.unwrap());
 }
 
 #[test]

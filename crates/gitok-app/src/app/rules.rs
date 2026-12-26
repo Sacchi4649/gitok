@@ -83,6 +83,20 @@ pub(super) fn incomplete(
             (message.trim().is_empty(), NO_MESSAGE),
         ]),
         Action::Compose { .. } => Scope::of(status).err(),
+        Action::CheckoutCommit { from, oid } => first([
+            (
+                status.lock.is_some(),
+                "Wait for the Git lock to be released",
+            ),
+            (
+                status.branch.head != from.head || status.branch.oid != from.oid,
+                "HEAD changed. Review the current branch and commit first",
+            ),
+            (
+                from.is_detached() && from.oid.as_ref() == Some(oid),
+                "HEAD is already detached at this commit",
+            ),
+        ]),
         Action::Push(_) => first([(
             status.branch.upstream.is_some() && status.branch.ahead == 0,
             NOTHING_TO_PUSH,
@@ -112,7 +126,13 @@ pub(super) fn incomplete(
             (branch.is_current, CURRENT_BRANCH),
             (branch.worktree.is_some(), WORKTREE_HAS_IT),
         ]),
-        Action::Merge { source, .. } => first([(source.is_current, CURRENT_BRANCH)]),
+        Action::Merge { source, .. } => first([
+            (
+                status.branch.is_detached(),
+                "Switch to a branch before merging",
+            ),
+            (source.is_current, CURRENT_BRANCH),
+        ]),
         Action::AddWorktree { branch, .. } => first([
             (!has_commits, WORKTREE_NEEDS_COMMIT),
             (branch.is_empty(), NO_WORKTREE_BRANCH),

@@ -74,6 +74,10 @@ Antrean tetap memakai path repo supaya dua cara membuka repo yang sama berbagi
 antrean. Sidebar menampilkan pekerjaan di luar daftar repo aktif. Tombol untuk
 mengulangi Push All hanya tersedia di proyek asal, setelah statusnya dibaca ulang.
 
+**Clone** dan **Initialize** di Projects membuat repo lebih dulu, lewat
+[setup.rs](../crates/gitok-app/src/app/setup.rs) dan antrean `Kind::Create`.
+Baru setelah Git berhasil, path itu dibuka dan dicatat di **Projects**.
+
 ## Perjalanan sebuah tindakan
 
 1. Tombol atau pintasan membuat sebuah `Action` dan memanggil `act`.
@@ -107,7 +111,7 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 
 | Jalur | Tindakan |
 | --- | --- |
-| `Files` | Stage, unstage, discard, commit, amend, undo, ganti branch, submodule, stash, pull |
+| `Files` | Stage, unstage, discard, commit, amend, undo, ganti branch, submodule, stash, pull, clone, init |
 | `Remote` | Fetch dan push |
 | `Worktrees` | Membuat dan menghapus worktree |
 | `Message` | Menulis pesan untuk Auto Commit |
@@ -122,7 +126,10 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 - Push All mencatat branch dan commit setiap repo saat ditekan, mengirim
   submodule terdalam lebih dulu, dan berhenti bila ada yang gagal atau berubah.
 - Hanya tindakan yang aman dihentikan yang bisa dibatalkan: fetch, push, pull
-  sebelum file berubah, dan commit di macOS dan Linux.
+  sebelum file berubah, clone, dan commit di macOS dan Linux.
+- `Kind::Create` (clone dan init) menunggu semua jalur path tujuannya kosong
+  dan tidak saling berjalan dengan operasi lain. Tujuannya belum menjadi proyek
+  sampai Git berhasil.
 
 Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
 

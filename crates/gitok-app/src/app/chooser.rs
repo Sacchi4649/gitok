@@ -12,12 +12,14 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
     assets::IconName,
-    component::{ActiveTheme as _, v_flex},
+    component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
 };
 
-use super::{Gitok, navigation::step, notice::Notice, page::heading, repositories::short_path};
+use super::{
+    Gitok, navigation::step, notice::Notice, page::heading, repositories::short_path, setup::Mode,
+};
 use crate::{
     components::{
         self, ListPlace, blank, button, counted_group, hint, icon_button, open_row, primary_button,
@@ -184,6 +186,16 @@ impl Gitok {
         };
         let open = primary_button("open", "Open folder", true, cx)
             .on_click(cx.listener(|this, _, window, cx| this.choose_folder(None, window, cx)));
+        let actions =
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(open)
+                .children([Mode::Clone, Mode::Init].map(|mode| {
+                    button(mode.label(), mode.label(), true, cx).on_click(
+                        cx.listener(move |this, _, window, cx| this.open_setup(mode, window, cx)),
+                    )
+                }));
         let close = self.chooser.is_open.then(|| {
             hint(
                 button("close-projects", "Close", true, cx),
@@ -205,16 +217,16 @@ impl Gitok {
                         .min_h_0()
                         .items_center()
                         .child(blank(
-                            "Choose a git repository. Its submodules appear in the sidebar.",
+                            "Open a Git repository, clone one, or start tracking a local folder.",
                             cx,
                         ))
-                        .child(open),
+                        .child(actions),
                 )
                 .into_any_element();
         }
         let heading = heading(title)
             .child(div().flex_1())
-            .child(open)
+            .child(actions)
             .children(close);
         let current = self.project.workspace().map(|all| all.root().path.clone());
         let missing = self.chooser.missing.clone();

@@ -65,10 +65,18 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Pintasan untuk commit, membuka folder, dan memuat ulang. Bila belum bisa
   commit, alasannya ditampilkan.
 - Riwayat commit, ganti dan buat branch, worktree, serta stash.
+- Salin nama branch dari **Branches** atau hash lengkap dari detail commit.
+  **Check out…** di **History** membuka versi lama tanpa memindahkan branch.
+  Gitok menjelaskan detached HEAD sebelum Anda menyetujui dan mengingatkan
+  cara menyimpan pekerjaan di branch baru.
 - Ubah nama, gabungkan, dan hapus branch dari daftar branch. Ubah nama membuka
   dialog kecil. Menggabungkan menyeret branch ke branch yang sedang dibuka; bila
   bentrok, bereskan file di editor lalu commit seperti biasa. Menghapus selalu
   menanyakan dulu, dan hanya menghapus branch yang sudah tergabung.
+- **Clone** dan **Initialize** di **Projects**. Clone dari URL HTTPS atau SSH ke
+  folder kosong atau subfolder baru, dengan nama yang disarankan dari URL.
+  Folder yang sudah berisi file tidak diubah. Clone bisa dibatalkan, dan repo
+  dibuka serta masuk daftar proyek setelah berhasil.
 - Penanda di sidebar saat ada versi baru.
 - Tampilan terang dan gelap yang mengikuti sistem. Yang ditunjuk, dipilih, dan
   difokus dengan keyboard terlihat berbeda.

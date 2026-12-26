@@ -102,6 +102,37 @@ pub fn switch(repo: &Path, branch: &BranchEntry) -> Result<(), GitError> {
     git::write(repo, ["switch", "--quiet", mode, &branch.name], Vec::new())
 }
 
+/// Buka commit dari History tanpa menggeser branch. `from` adalah posisi HEAD
+/// saat dialog dibuka. Perubahan lokal yang tidak bertabrakan ikut terbawa.
+pub fn checkout_commit(repo: &Path, from: &Branch, oid: &str) -> Result<(), GitError> {
+    ongoing::refuse(repo)?;
+    let now = Branch::read(repo)?;
+    if now.head != from.head || now.oid != from.oid {
+        return Err(GitError::Failed(
+            "HEAD changed. Review the current branch and commit before checking out again.".into(),
+        ));
+    }
+    // Hanya hash lengkap dalam format repo ini, bukan nama ref atau opsi Git.
+    if now.oid.as_ref().is_none_or(|head| head.len() != oid.len())
+        || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(GitError::Failed("Select a commit from History.".into()));
+    }
+    refuse_to_strand(repo, Some(oid))?;
+    git::write(
+        repo,
+        [
+            "switch",
+            "--quiet",
+            "--detach",
+            "--no-overwrite-ignore",
+            "--no-recurse-submodules",
+            oid,
+        ],
+        Vec::new(),
+    )
+}
+
 /// Buat branch dari commit saat ini dan pindah ke sana. Perubahan yang belum
 /// di-commit ikut terbawa.
 pub fn create_branch(repo: &Path, name: &str) -> Result<(), GitError> {

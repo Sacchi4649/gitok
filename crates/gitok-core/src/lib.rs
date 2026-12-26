@@ -7,6 +7,7 @@
 mod agent;
 mod branches;
 mod cancel;
+mod create;
 mod diff;
 mod discard;
 mod environment;
@@ -32,9 +33,11 @@ mod worktree;
 
 pub use agent::{Agent, AgentError};
 pub use branches::{
-    BranchEntry, Merged, branches, create_branch, delete_branch, merge, rename_branch, switch,
+    BranchEntry, Merged, branches, checkout_commit, create_branch, delete_branch, merge,
+    rename_branch, switch,
 };
 pub use cancel::Cancel;
+pub use create::{clone_repository, init_repository};
 pub use diff::{Diff, commit_diff, diff};
 pub use discard::{Trash, discard};
 pub use environment::{CAN_CANCEL_COMMIT, find_program, launch, prepare as prepare_environment};

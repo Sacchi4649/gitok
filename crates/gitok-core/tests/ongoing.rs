@@ -60,6 +60,11 @@ fn nothing_interrupts(dir: &Path, step: &str) {
     let other = branches.iter().find(|branch| branch.name == "bersih");
     for reason in [
         reason(switch(dir, other.unwrap())),
+        reason(gitok_core::checkout_commit(
+            dir,
+            &before.0.branch,
+            &before.1,
+        )),
         reason(create_branch(dir, "baru")),
         reason(stash(dir, "sisihkan")),
         reason(pull(dir)),

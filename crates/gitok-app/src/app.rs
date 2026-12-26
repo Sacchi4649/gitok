@@ -27,6 +27,7 @@ mod queue;
 mod repositories;
 mod revision;
 mod rules;
+mod setup;
 mod stashes;
 mod updates;
 mod watching;
@@ -99,6 +100,7 @@ pub(crate) struct Gitok {
     outside: Outside,
     review: Option<gpui_kit::WeakEntity<revision::Review>>,
     rename: Option<gpui_kit::WeakEntity<branches::Rename>>,
+    setup: Option<gpui_kit::WeakEntity<setup::Setup>>,
     palette: Option<gpui_kit::WeakEntity<palette::Palette>>,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
@@ -233,6 +235,7 @@ impl Gitok {
             palette: None,
             review: None,
             rename: None,
+            setup: None,
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),

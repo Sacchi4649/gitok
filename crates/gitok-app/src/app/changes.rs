@@ -36,8 +36,8 @@ use crate::{
     theme,
 };
 
-const DETACHED: &str = "HEAD is detached. Commits made here belong to no branch and are easy to \
-                        lose, so switch to a branch before committing.";
+const DETACHED: &str = "HEAD is detached. New commits won’t belong to a branch. Open Branches to \
+                        create a branch here or switch back to an existing one.";
 
 /// Satu baris daftar. Judul grup ikut menjadi baris supaya seluruh daftar
 /// bisa divirtualisasi.

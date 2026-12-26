@@ -45,6 +45,20 @@ Di macOS, `./build-app.sh` membuat `Gitok Dev.app` yang bisa dibuka dari Finder.
 
 Build lokal selalu bernama **Gitok Dev** dan terpisah dari Gitok yang terpasang.
 
+## Clone dan repo baru
+
+Di **Projects** (atau daftar proyek saat belum ada proyek), pilih **Clone**
+untuk mengambil repo dari URL HTTPS atau SSH, atau **Initialize** untuk
+menjadikan folder yang sudah ada sebagai repo Git. Untuk Clone, pilih folder
+induk lewat **Choose folder…**. Isi nama subfolder, atau tekan **Use repo
+name** untuk memakai nama dari URL. Path lengkap tujuan tampil sebelum Clone
+dimulai.
+
+Clone hanya berjalan ke folder kosong atau folder baru. Folder yang sudah berisi
+file tidak diubah; pilih folder atau nama lain. Clone yang berjalan bisa
+dibatalkan. **Initialize** tidak men-stage atau commit file yang sudah ada.
+Setelah selesai, repo dibuka dan masuk daftar **Projects**.
+
 ## Command Palette
 
 Tekan **⌘K** di macOS atau **Ctrl+K** di Windows dan Linux, atau klik kaca
@@ -77,6 +91,20 @@ file di folder kerja. Di **Staged**, pembandingnya adalah commit terakhir.
 Di riwayat, Gitok membandingkan commit dengan induk pertamanya. Pratinjau
 memakai bingkai pertama untuk animasi dan dibatasi hingga 16 MiB per file
 dan 4096 piksel per sisi.
+
+## Membuka versi lama
+
+Di **History**, buka commit lalu klik hash pendek untuk menyalin hash lengkap.
+Untuk menyalin nama branch, klik ikon salin di sebelah namanya di **Branches**.
+
+Pilih **Check out…** di detail commit untuk membuka versi itu di folder kerja.
+Git mempertahankan perubahan lokal yang bisa dibawa dan menolak checkout jika
+perubahan itu akan tertimpa. Posisi branch tetap sama.
+
+Dalam keadaan **detached HEAD**, commit baru tidak masuk ke branch mana pun.
+Di **Branches**, gunakan **Create branch** untuk menyimpan pekerjaan di posisi
+ini. Jika hanya ingin melihat-lihat, pilih **Switch** pada branch semula untuk
+kembali.
 
 ## Mengubah atau membatalkan commit terakhir
 

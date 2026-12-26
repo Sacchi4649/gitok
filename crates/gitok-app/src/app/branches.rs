@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use gitok_core::{BranchEntry, RepoNode};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, WindowExt as _,
@@ -135,8 +135,7 @@ impl Gitok {
         let into = all
             .iter()
             .find(|branch| branch.is_current)
-            .map(|branch| branch.name.clone())
-            .unwrap_or_default();
+            .map(|branch| branch.name.clone());
         let owner = cx.entity().downgrade();
         let list = if rows.is_empty() {
             let text = if name.is_empty() {
@@ -150,7 +149,7 @@ impl Gitok {
                 "branches",
                 rows.len(),
                 &tab.listing_place.scroll,
-                move |ix, cx| render_row(ix, &rows[ix], blocked, &into, &owner, cx),
+                move |ix, cx| render_row(ix, &rows[ix], blocked, into.as_deref(), &owner, cx),
             )
         };
         v_flex()
@@ -175,7 +174,7 @@ fn render_row(
     ix: usize,
     row: &Row,
     blocked: Option<&'static str>,
-    into: &str,
+    into: Option<&str>,
     owner: &WeakEntity<Gitok>,
     cx: &App,
 ) -> AnyElement {
@@ -208,24 +207,27 @@ fn render_row(
     let end: AnyElement = if branch.is_current {
         note("current".into()).into_any_element()
     } else {
-        // Semua branch lain bisa digabungkan ke branch aktif.
-        let (merger, source) = (owner.clone(), branch.clone());
-        let target = into.to_owned();
-        let merge = button("merge", "Merge", enabled, cx).when(enabled, |this| {
-            this.on_click(move |_, window, cx| {
-                let _ = merger.update(cx, |this, cx| {
-                    this.act_here(
-                        Some(Action::Merge {
-                            source: source.clone(),
-                            into: target.clone(),
-                        }),
-                        window,
-                        cx,
-                    );
-                });
-            })
+        // Saat HEAD terlepas tidak ada branch tujuan.
+        let merge = into.map(|into| {
+            let (merger, source) = (owner.clone(), branch.clone());
+            let target = into.to_owned();
+            let merge = button("merge", "Merge", enabled, cx).when(enabled, |this| {
+                this.on_click(move |_, window, cx| {
+                    let _ = merger.update(cx, |this, cx| {
+                        this.act_here(
+                            Some(Action::Merge {
+                                source: source.clone(),
+                                into: target.clone(),
+                            }),
+                            window,
+                            cx,
+                        );
+                    });
+                })
+            });
+            let tip = format!("Merge {} into {into}", branch.name);
+            hint(merge, blocked.unwrap_or(&tip))
         });
-        let merge_tip = format!("Merge {} into {into}", branch.name);
         let first = if let Some((text, tip)) = elsewhere {
             hint(note(text), tip)
         } else {
@@ -248,7 +250,7 @@ fn render_row(
             .flex_none()
             .gap(px(6.))
             .child(first)
-            .child(hint(merge, blocked.unwrap_or(merge_tip.as_str())));
+            .children(merge);
         // Nama dan penghapusan hanya milik branch lokal.
         if !branch.is_remote {
             let (renamer, target) = (owner.clone(), branch.clone());
@@ -293,9 +295,17 @@ fn render_row(
         true => (IconName::Check, theme.info),
         false => (IconName::GitBranch, dim),
     };
+    let name = branch.name.clone();
+    let copy = icon_button("copy-branch", IconName::Copy, "Copy branch name", cx)
+        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())));
     components::row(ix, cx)
         .child(components::row_icon(icon, color))
-        .child(components::row_name(branch.name.clone()))
+        .child(
+            components::row_name(branch.name.clone())
+                .flex_shrink(1.)
+                .min_w_0(),
+        )
+        .child(copy)
         .child(components::row_facts(
             format!("{}  ·  {}", branch.updated, branch.subject),
             cx,

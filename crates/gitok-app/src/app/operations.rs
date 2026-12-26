@@ -94,7 +94,12 @@ impl Gitok {
 
     /// Kerjakan semua yang mengantre di `lane`. `None` berarti sudah ada yang
     /// mengerjakannya.
-    fn work(&mut self, lane: Option<LaneKey>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn work(
+        &mut self,
+        lane: Option<LaneKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
         let Some(lane) = lane else { return };
         if self.clock.is_none() {
@@ -132,6 +137,13 @@ impl Gitok {
     ) {
         let repo = &job.repo;
         let finished = self.operations.finish(lane, Ending::from(&result));
+        if job.action.kind() == Kind::Create {
+            let failed = result.is_err();
+            self.finish_setup(repo, result.err(), window, cx);
+            self.quit_when_done(failed, window, cx);
+            cx.notify();
+            return;
+        }
         if result.is_ok() && job.action.exchanges() {
             self.project.fetching.has_reached(repo);
         }
@@ -300,6 +312,9 @@ impl Gitok {
     ) {
         match action {
             Action::Commit { message, .. } => self.drafts.committed(repo, message, window, cx),
+            Action::CheckoutCommit { oid, .. } if self.reviewing(repo, oid) => {
+                self.show_page(super::navigation::Page::Changes, cx);
+            }
             Action::UndoCommit(revision) => {
                 self.draft(repo, window, cx);
                 self.drafts.suggest(repo, revision.message(), window, cx);

@@ -6,7 +6,7 @@ use gitok_core::{Change, Commit, CommitDetails, GitError, Log, Ref, RefKind, Sta
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Div, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity,
+    Styled as _, Task, WeakEntity, Window,
     assets::IconName,
     component::{ActiveTheme as _, Icon, h_flex, v_flex},
     div,
@@ -17,12 +17,14 @@ use gpui_kit::{
 use super::{
     Gitok,
     changes::{change_line, describe},
+    dialog::Question,
     diff::Source,
     listing::Listing,
+    queue::Action,
     stashes,
 };
 use crate::{
-    components::{self, ROW, blank, hint, icon_button, link, row_hint},
+    components::{self, ROW, blank, button, hint, icon_button, link, row_hint},
     platform::shortcuts,
     theme,
 };
@@ -149,6 +151,67 @@ impl Gitok {
         )
     }
 
+    fn checkout_action(&self, oid: &str) -> Option<Action> {
+        Some(Action::CheckoutCommit {
+            from: self.selected_repo()?.status()?.branch.clone(),
+            oid: oid.to_owned(),
+        })
+    }
+
+    pub(super) fn confirm_checkout(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opened) = &self.navigation.tab().commit else {
+            return;
+        };
+        let commit = &opened.commit;
+        let Some(repo) = self.navigation.repo() else {
+            return;
+        };
+        let Some(action) = self.checkout_action(&commit.oid) else {
+            return;
+        };
+        if opened.stash.is_some() || self.is_covered() || self.refusal_of(repo, &action).is_some() {
+            return;
+        }
+        let question = Question {
+            title: format!("Check out {}?", commit.short_oid()),
+            description: "Git will update your files to this commit without moving any branch. \
+                HEAD will be detached, so new commits won’t belong to a branch. In Branches, \
+                create a branch here to keep your work or switch back to an existing branch."
+                .into(),
+            button: "Check out commit",
+        };
+        self.confirm(question, repo.clone(), action, window, cx);
+    }
+
+    fn commit_buttons(&self, commit: &Commit, cx: &Context<Self>) -> Option<Div> {
+        let repo = self.navigation.repo()?.clone();
+        let oid = commit.oid.clone();
+        let blocked = self.refusal_of(&repo, &self.checkout_action(&oid)?);
+        let checkout = button("checkout", "Check out…", blocked.is_none(), cx).when(
+            blocked.is_none(),
+            |item| {
+                item.on_click(cx.listener(move |this, _, window, cx| {
+                    if this.reviewing(&repo, &oid) {
+                        this.confirm_checkout(window, cx);
+                    }
+                }))
+            },
+        );
+        Some(
+            h_flex()
+                .flex_none()
+                .max_w_1_2()
+                .flex_wrap()
+                .justify_end()
+                .gap_1()
+                .child(hint(
+                    checkout,
+                    blocked.unwrap_or("Check out this commit with a detached HEAD"),
+                ))
+                .children(self.revision_buttons(&commit.oid, cx)),
+        )
+    }
+
     /// Isi satu commit: pesannya, lalu file yang berubah.
     pub(super) fn render_commit(
         &self,
@@ -185,10 +248,11 @@ impl Gitok {
         };
         let buttons = match &opened.stash {
             Some(stash) => Some(self.render_stash_buttons(stash, cx)),
-            None => self.revision_buttons(&commit.oid, cx),
+            None => self.commit_buttons(commit, cx),
         };
         let oid = commit.oid.clone();
         let copy = link("copy", commit.short_oid().to_owned(), cx)
+            .aria_label("Copy full commit hash")
             .font_family(cx.theme().mono_font_family.clone())
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(oid.clone()));

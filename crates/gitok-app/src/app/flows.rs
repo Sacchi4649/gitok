@@ -18,7 +18,7 @@ use gpui_kit::{
     KeyUpEvent, Keystroke, MouseButton, MouseUpEvent, PlatformInput, ScrollStrategy, WeakEntity,
     Window,
     base::{ReduceMotionPreference, set_reduce_motion_preference},
-    component::{ActiveTheme as _, diff::DiffMode},
+    component::{ActiveTheme as _, WindowExt as _, diff::DiffMode},
     point, px,
 };
 
@@ -33,6 +33,7 @@ use super::{
     notice::{self, Place},
     queue::Action,
     revision::Edit,
+    setup::Mode,
 };
 use crate::{
     check,
@@ -108,6 +109,8 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         switching_projects(&mut flow, &repos).await;
         rewrite(&mut flow, &repos).await;
         branching(&mut flow, &repos).await;
+        checkout_commit(&mut flow, &repos.root).await;
+        create_projects(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
         // Terakhir, karena jendela lain bisa menutupi yang ini.
@@ -1626,7 +1629,16 @@ async fn rewrite(flow: &mut Flow<'_>, repos: &Repos) {
                 format_args!("draft {draft:?}, error {error:?}"),
             );
         }
-        flow.pause(Duration::from_millis(300)).await;
+        // Jendela yang tertutup tidak digambar otomatis. Dialog lama baru
+        // dilepas setelah frame terakhir transisi keluar digambar.
+        let start = Instant::now();
+        while flow.with(|this, _, _| this.review.as_ref().and_then(WeakEntity::upgrade).is_some()) {
+            if start.elapsed() > PATIENCE {
+                check::fail("the commit review did not close");
+            }
+            flow.draw();
+            flow.pause(PAUSE).await;
+        }
     }
     flow.open_project(&repos.root).await;
 }
@@ -1916,6 +1928,166 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
             && fs::read_to_string(root.join("topik.txt")).unwrap() == "gabungan\n",
         format_args!("parents {parents}"),
     );
+}
+
+/// Dialog checkout dari History, lalu kembali ke branch dari Branches.
+async fn checkout_commit(flow: &mut Flow<'_>, repo: &Path) {
+    let before = head(repo);
+    let commit = gitok_core::log(repo, 2).unwrap().commits.remove(1);
+    let target = commit.oid.clone();
+    flow.with(|this, _, cx| {
+        this.show_page(Page::History, cx);
+        this.open_details(commit, None, cx);
+    });
+    flow.listed().await;
+    flow.draw();
+    flow.with(|this, window, cx| this.confirm_checkout(window, cx));
+    let opened = flow.with(|_, window, cx| window.has_active_dialog(cx));
+    flow.press("escape");
+    flow.idle().await;
+    let kept = flow
+        .with(|this, window, cx| !window.has_active_dialog(cx) && this.reviewing(repo, &target));
+    flow.check(
+        "cancelling checkout keeps the branch and the open commit",
+        opened
+            && kept
+            && head(repo) == before
+            && git(repo, &["branch", "--show-current"]) == "main",
+        &target,
+    );
+
+    flow.with(|this, window, cx| this.confirm_checkout(window, cx));
+    // Fokus awal ada di Cancel. Pindah ke Check out commit.
+    flow.press("tab");
+    flow.press("enter");
+    flow.idle().await;
+    let branch = flow.status(repo).branch;
+    let page = flow.with(|this, _, _| this.navigation.page());
+    let error = flow.error();
+    flow.check(
+        "checkout opens Changes with HEAD detached at the selected commit",
+        page == Page::Changes
+            && branch.is_detached()
+            && head(repo) == target
+            && git(repo, &["rev-parse", "main"]) == before
+            && error.is_empty(),
+        format_args!("{page:?}, {branch:?}, {error}"),
+    );
+    flow.with(|this, _, cx| this.show_page(Page::Branches, cx));
+    flow.listed().await;
+    flow.draw();
+    let main = gitok_core::branches(repo)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.name == "main")
+        .unwrap();
+    flow.with(|this, window, cx| this.act_here(Some(Action::Switch(main)), window, cx));
+    flow.idle().await;
+    let branch = flow.status(repo).branch;
+    flow.check(
+        "switching back reattaches HEAD to the unchanged branch",
+        branch.label() == "main" && head(repo) == before,
+        format_args!("{branch:?}"),
+    );
+}
+
+/// Isi pilihan folder tanpa membuka dialog sistem. Pekerjaan selanjutnya
+/// memakai dialog, antrean, Git, dan daftar Projects sungguhan.
+async fn create_projects(flow: &mut Flow<'_>, repos: &Repos) {
+    let open = |flow: &mut Flow<'_>, mode| {
+        flow.with(|this, window, cx| this.open_chooser(window, cx));
+        flow.draw();
+        flow.with(|this, window, cx| {
+            this.open_setup(mode, window, cx);
+            this.setup
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .expect("dialog proyek")
+        })
+    };
+    let folder = repos.beside("proyek baru");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("draft"), "belum siap").unwrap();
+    let init = open(flow, Mode::Init);
+    flow.draw();
+    init.update_in(flow.cx, |view, window, cx| {
+        view.folder = Some(folder.clone());
+        view.submit(window, cx);
+    })
+    .unwrap();
+    flow.idle().await;
+    let initial = flow.status(&folder);
+    flow.check(
+        "Initialize opens the new project without staging existing files",
+        initial.branch.oid.is_none()
+            && initial.staged.is_empty()
+            && initial.unstaged.len() == 1
+            && flow.projects()[0] == "proyek baru",
+        format_args!("{initial:?}"),
+    );
+    let clone = open(flow, Mode::Clone);
+    let source = repos.beside("auth.git");
+    let before = flow.projects();
+    flow.draw();
+    clone
+        .update_in(flow.cx, |view, window, cx| {
+            view.folder = Some(folder.clone());
+            view.url.update(cx, |input, cx| {
+                input.set_value(source.display().to_string(), window, cx)
+            });
+            view.submit(window, cx);
+        })
+        .unwrap();
+    flow.idle().await;
+    let problem = flow.with(|_, _, cx| clone.read(cx).problem.clone().unwrap_or_default());
+    let kept = flow.with(|this, _, _| this.is_open_now(&folder));
+    flow.check(
+        "Clone refuses a nonempty folder and keeps the project list intact",
+        kept && problem.contains("not empty")
+            && before == flow.projects()
+            && fs::read(folder.join("draft")).unwrap() == b"belum siap",
+        &problem,
+    );
+
+    let target = repos.beside("salinan");
+    flow.slow_down(&[" clone "]);
+    clone
+        .update_in(flow.cx, |view, window, cx| {
+            view.folder = target.parent().map(Path::to_owned);
+            view.name
+                .update(cx, |input, cx| input.set_value("salinan", window, cx));
+            view.submit(window, cx);
+            view.submit(window, cx);
+        })
+        .unwrap();
+    flow.slow_started().await;
+    let progress = flow.progress(&target).await;
+    flow.draw();
+    flow.with(|this, _, _| this.operations.cancel(&target));
+    flow.idle().await;
+    let count = flow.slow_counts().0;
+    flow.stop_counting();
+    let problem = flow.with(|_, _, cx| clone.read(cx).problem.clone().unwrap_or_default());
+    flow.check(
+        "a slow clone starts once and cancellation leaves the form open",
+        count == 1
+            && progress == "Cloning repository..."
+            && problem.contains("cancelled")
+            && !target.exists()
+            && before == flow.projects(),
+        format_args!("{progress}, {count}, {problem}"),
+    );
+    clone
+        .update_in(flow.cx, |view, window, cx| view.submit(window, cx))
+        .unwrap();
+    flow.idle().await;
+    let opened = flow.with(|this, _, _| this.is_open_now(&target) && !this.shows_chooser());
+    flow.check(
+        "retrying Clone opens the selected remote and remembers the clone",
+        opened && head(&target) == head(&source) && flow.projects()[0] == "salinan",
+        format_args!("{:?}", flow.projects()),
+    );
+    flow.open_project(&repos.root).await;
 }
 
 /// Setiap pilihan digambar, sebelum dan sesudah agent dicari, dan bila tidak

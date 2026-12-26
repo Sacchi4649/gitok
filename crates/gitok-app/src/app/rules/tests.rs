@@ -144,6 +144,29 @@ fn a_push_needs_something_the_remote_lacks() {
 }
 
 #[test]
+fn checkout_needs_the_reviewed_head_and_an_unlocked_index() {
+    let mut status = clean();
+    let checkout = |status: &RepoStatus| Action::CheckoutCommit {
+        from: status.branch.clone(),
+        oid: status.branch.oid.clone().unwrap(),
+    };
+    let action = checkout(&status);
+    assert_eq!(action.kind(), Kind::Checkout);
+    assert_eq!(alone(&status, &action), None);
+    status.lock = Some("index.lock".into());
+    assert!(alone(&status, &action).is_some());
+    status.lock = None;
+    status.branch.head = Head::Detached;
+    assert!(alone(&status, &action).is_some());
+    assert!(alone(&status, &checkout(&status)).is_some());
+    let other = Action::CheckoutCommit {
+        from: status.branch.clone(),
+        oid: "b2c3d4".into(),
+    };
+    assert_eq!(alone(&status, &other), None);
+}
+
+#[test]
 fn a_new_branch_needs_a_name_of_its_own() {
     let branch = |name: &str, is_remote| BranchEntry {
         name: name.into(),
@@ -257,6 +280,11 @@ fn merging_needs_a_branch_other_than_this_one() {
     };
     assert_eq!(alone(&clean(), &action), Some(CURRENT_BRANCH));
     let mut status = clean();
+    status.branch.head = Head::Detached;
+    assert_eq!(
+        alone(&status, &action),
+        Some("Switch to a branch before merging")
+    );
     status.conflicts = vec![change("a")];
     // Konflik dan operasi yang belum selesai dicek lewat golongannya.
     assert_eq!(blocked(&status, action.kind()), Some(HAS_CONFLICTS));

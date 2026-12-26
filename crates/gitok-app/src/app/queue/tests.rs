@@ -109,9 +109,11 @@ fn every_action_knows_what_it_has_to_wait_for() {
     const ALL: [Kind; 11] = [
         Edit, Compose, Commit, Checkout, Initialize, Stash, DropStash, Pull, Fetch, Push, Worktree,
     ];
-    for kind in ALL.into_iter().chain([Rewrite]) {
+    for kind in ALL.into_iter().chain([Rewrite, Create]) {
         assert!(kind.excludes(Rewrite));
         assert!(Rewrite.excludes(kind));
+        assert!(kind.excludes(Create));
+        assert!(Create.excludes(kind));
     }
     let moving = [Compose, Commit, Checkout, Initialize, Pull, Fetch, Push];
     // Yang tidak boleh menyusul selama yang di kiri belum selesai.
@@ -134,6 +136,28 @@ fn every_action_knows_what_it_has_to_wait_for() {
             .collect::<Vec<_>>();
         assert_eq!(found, refused, "selama {active:?}");
     }
+}
+
+#[test]
+fn creating_a_repository_reserves_only_its_destination() {
+    let mut all = Operations::default();
+    let lane = begin(
+        &mut all,
+        "baru",
+        Action::Clone("https://example.org/repo".into()),
+    );
+    assert!(all.refusal("baru".as_ref(), Kind::Create).is_some());
+    assert_eq!(all.refusal("lain".as_ref(), Kind::Create), None);
+    assert!(all.next(&lane).unwrap().can_cancel());
+    all.cancel("baru".as_ref());
+    assert!(all.next(&lane).unwrap().cancel.is_requested());
+    all.finish(&lane, Ending::Stopped);
+    let lane = begin(&mut all, "baru", Action::Init);
+    assert!(!all.next(&lane).unwrap().can_cancel());
+    all.close();
+    assert_eq!(all.refusal("lain".as_ref(), Kind::Create), Some(IS_CLOSING));
+    all.finish(&lane, Ending::Done);
+    assert!(all.is_idle());
 }
 
 #[test]
