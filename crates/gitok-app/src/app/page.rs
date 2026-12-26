@@ -26,7 +26,71 @@ use crate::{
     theme,
 };
 
+/// Tombol di judul repo dan pilihan yang sama di Command Palette.
+pub(super) struct RemoteAction {
+    id: &'static str,
+    pub(super) name: &'static str,
+    count: Option<(char, u32)>,
+    tip: SharedString,
+    pub(super) action: Action,
+}
+
 impl Gitok {
+    pub(super) fn remote_actions(&self, repo: &RepoNode, status: &RepoStatus) -> Vec<RemoteAction> {
+        let branch = &status.branch;
+        let mut actions = Vec::new();
+        let mut add = |id, name, count, tip, action| {
+            actions.push(RemoteAction {
+                id,
+                name,
+                count,
+                tip,
+                action,
+            })
+        };
+        if branch.has_remote {
+            add(
+                "fetch",
+                "Fetch",
+                None,
+                self.fetch_hint(&repo.path),
+                Action::Fetch,
+            );
+        }
+        if let Some(target) = branch.push_target() {
+            let pull = |then_push| Action::Pull {
+                branch: target.branch.clone(),
+                then_push,
+            };
+            if branch.upstream.is_some() {
+                add(
+                    "pull",
+                    "Pull",
+                    Some(('↓', branch.behind)),
+                    "Get new commits and merge them into this branch".into(),
+                    pull(false),
+                );
+                add(
+                    "push",
+                    "Push",
+                    Some(('↑', branch.ahead)),
+                    "Send your commits to the remote".into(),
+                    Action::Push(target.clone()),
+                );
+                add("sync", "Sync", None, "Pull, then push".into(), pull(true));
+            } else if branch.has_remote {
+                add(
+                    "publish",
+                    "Publish",
+                    Some(('↑', branch.ahead)),
+                    "Create this branch on the remote and push its commits".into(),
+                    Action::Push(target),
+                );
+            }
+        }
+        actions
+    }
+
     pub(super) fn render_page(
         &mut self,
         window: &mut Window,
@@ -163,7 +227,6 @@ impl Gitok {
         status: &RepoStatus,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let branch = &status.branch;
         // Tulisannya, dan yang terpanjang yang diberi tempat.
         let label = |name: &str, arrow: char, count: u32| {
             let with = |count| format!("{name} {arrow}{count}");
@@ -174,57 +237,22 @@ impl Gitok {
         };
         let fixed = |name: &str| (name.to_owned(), String::new());
         let mut buttons = Vec::new();
-        let mut add = |id: &'static str,
-                       (label, widest): (String, String),
-                       tip: SharedString,
-                       action: Action| {
+        for remote in self.remote_actions(repo, status) {
+            let (label, widest) = match remote.count {
+                Some((arrow, count)) => label(remote.name, arrow, count),
+                None => fixed(remote.name),
+            };
+            let action = remote.action;
             let blocked = self.refusal_of(&repo.path, &action);
             let path = repo.path.clone();
-            let button = button(id, label, blocked.is_none(), cx)
+            let button = button(remote.id, label, blocked.is_none(), cx)
                 .child(room_for(widest))
                 .when(blocked.is_none(), |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
                         this.act(path.clone(), action.clone(), window, cx);
                     }))
                 });
-            buttons.push(hint(button, blocked.map_or(tip, SharedString::from)));
-        };
-        if branch.has_remote {
-            add(
-                "fetch",
-                fixed("Fetch"),
-                self.fetch_hint(&repo.path),
-                Action::Fetch,
-            );
-        }
-        // Tanpa branch atau commit, tidak ada yang bisa dikirim.
-        if let Some(target) = branch.push_target() {
-            let pull = |then_push| Action::Pull {
-                branch: target.branch.clone(),
-                then_push,
-            };
-            if branch.upstream.is_some() {
-                add(
-                    "pull",
-                    label("Pull", '↓', branch.behind),
-                    "Get new commits and merge them into this branch".into(),
-                    pull(false),
-                );
-                add(
-                    "push",
-                    label("Push", '↑', branch.ahead),
-                    "Send your commits to the remote".into(),
-                    Action::Push(target.clone()),
-                );
-                add("sync", fixed("Sync"), "Pull, then push".into(), pull(true));
-            } else if branch.has_remote {
-                add(
-                    "publish",
-                    label("Publish", '↑', branch.ahead),
-                    "Create this branch on the remote and push its commits".into(),
-                    Action::Push(target.clone()),
-                );
-            }
+            buttons.push(hint(button, blocked.map_or(remote.tip, SharedString::from)));
         }
         h_flex().flex_none().gap(px(6.)).children(buttons)
     }

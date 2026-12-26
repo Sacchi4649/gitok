@@ -152,7 +152,7 @@ async fn until_ready(
     let started = Instant::now();
     loop {
         let is_busy = this.read_with(cx, |this, _| {
-            this.project.is_reading() || this.operations.is_changing_files()
+            this.project.is_reading() || this.changing_files_here()
         });
         let other = match news.cloned() {
             Some(news) => cx.background_spawn(async move { news.is_git_busy() }).await,

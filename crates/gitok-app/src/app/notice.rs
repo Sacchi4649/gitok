@@ -1,17 +1,17 @@
 //! Kabar untuk pengguna. Yang gagal tampil di bawah judul halaman. Yang berhasil
 //! menggantikan keterangan prosesnya, di tempat yang sama.
 
-use std::path::{Path, PathBuf};
+use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     assets::IconName,
     component::{ActiveTheme as _, Icon, Sizable as _, h_flex},
     div, px,
 };
 
-use super::Gitok;
+use super::{Gitok, chooser::project_name, repositories::short_path};
 use crate::{
     components::{button, hint, icon_button, message_with, outlined},
     motion::{Appear, Since},
@@ -47,6 +47,7 @@ impl From<String> for Notice {
 /// mengulangi Push All, atau berhasil mengirim repo itu.
 #[derive(Clone, Debug)]
 pub(super) struct PushFailure {
+    pub(super) project: PathBuf,
     pub(super) repo: PathBuf,
     pub(super) text: SharedString,
 }
@@ -60,21 +61,31 @@ pub(super) enum Place {
     PushAll,
 }
 
-/// Yang baru saja berhasil. Hilang bersama [`Notice`], atau saat pengguna
-/// meninggalkan jendelanya setelah melihatnya.
-#[derive(Clone, Debug)]
+/// Kabar singkat. Menggantinya juga membatalkan pengatur waktu yang lama.
 pub(super) struct Done {
     pub(super) place: Place,
     pub(super) text: SharedString,
     since: Since,
+    _expiry: Task<()>,
 }
 
 impl Done {
-    pub(super) fn new(place: Place, text: impl Into<SharedString>, cx: &App) -> Self {
+    pub(super) fn new(
+        place: Place,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Gitok>,
+    ) -> Self {
         Self {
             place,
             text: text.into(),
             since: Since::now(cx),
+            _expiry: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.done = None;
+                    cx.notify();
+                });
+            }),
         }
     }
 }
@@ -95,37 +106,47 @@ impl Gitok {
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Notice { kind, text } = self.notice.clone()?;
         let choices = match kind {
-            Kind::NoMessage(repo) => Some(render_choices(repo, cx)),
-            Kind::Problem => None,
+            Kind::NoMessage(repo) if self.project.contains(&repo) => Some(render_choices(repo, cx)),
+            Kind::NoMessage(_) | Kind::Problem => None,
         };
         Some(problem("error", text, choices, cx))
     }
 
     fn render_push_failure(&self, failure: &PushFailure, cx: &mut Context<Self>) -> AnyElement {
         let repo = &failure.repo;
-        let is_elsewhere = self.navigation.repo() != Some(repo) || self.is_covered();
-        let can_show = is_elsewhere && self.finds(repo);
-        let show = can_show.then(|| {
-            let repo = repo.clone();
-            let label = format!("Show {}", self.repo_name(&repo));
-            outlined(button("show-failed", label, true, cx), cx).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.select(repo.clone(), window, cx);
-                },
-            ))
-        });
-        let targets = self.push_all_targets();
-        let again = (!targets.is_empty()).then(|| {
-            let blocked = self.push_all_refusal(&targets);
-            let again = button("push-again", "Push all again", blocked.is_none(), cx);
-            let again = outlined(again, cx);
-            match blocked {
-                None => {
-                    again.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
-                }
-                Some((repo, reason)) => hint(again, format!("{}: {reason}", self.repo_name(repo))),
-            }
-        });
+        let here = self.is_open_now(&failure.project);
+        let show =
+            (!here || self.navigation.repo() != Some(repo) || self.is_covered()).then(|| {
+                let project = failure.project.clone();
+                let repo = repo.clone();
+                let name = if here {
+                    self.repo_name(&repo)
+                } else {
+                    project_name(&project)
+                };
+                outlined(button("show-failed", format!("Show {name}"), true, cx), cx).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.show_job(&project, &repo, window, cx);
+                    }),
+                )
+            });
+        let again =
+            here.then(|| self.push_all_targets())
+                .filter(|targets| !targets.is_empty())
+                .map(|targets| {
+                    let blocked = self.push_all_refusal(&targets);
+                    let again = button("push-again", "Push all again", blocked.is_none(), cx);
+                    let again = outlined(again, cx);
+                    let project = failure.project.clone();
+                    match blocked {
+                        None => again.on_click(cx.listener(move |this, _, window, cx| {
+                            this.push_all(&project, window, cx)
+                        })),
+                        Some((repo, reason)) => {
+                            hint(again, format!("{}: {reason}", self.repo_name(repo)))
+                        }
+                    }
+                });
         let close = icon_button("close-failure", IconName::X, "Close", cx).on_click(cx.listener(
             |this, _, _, cx| {
                 this.push_failure = None;
@@ -140,15 +161,14 @@ impl Gitok {
             .child(close);
         problem(
             "push-failure",
-            failure.text.clone(),
+            if here {
+                failure.text.clone()
+            } else {
+                format!("{} · {}", short_path(&failure.project), failure.text).into()
+            },
             Some(choices.into_any_element()),
             cx,
         )
-    }
-
-    fn finds(&self, repo: &Path) -> bool {
-        let workspace = self.project.workspace();
-        workspace.is_some_and(|workspace| workspace.find(repo).is_some())
     }
 
     /// Hasil yang tampil di `place`, bila ada.

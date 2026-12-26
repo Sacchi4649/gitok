@@ -18,9 +18,24 @@ Ini akan menjadi rilis pertama, v0.1.0.
   **Project list** di Settings. Folder yang dipindahkan ditandai dan bisa ditunjuk
   ulang tanpa kehilangan favoritnya.
 - Seret folder ke jendela untuk membukanya, atau file di dalamnya.
+- Saat berpindah proyek di jendela yang sama, Gitok mengingat submodule terakhir
+  dan draf pesan commit tiap repo. Operasi yang masih berjalan tetap terlihat
+  di sidebar. Jika **Push all** gagal, Anda bisa kembali ke proyek asal dari
+  pesan galat untuk mencoba lagi.
 - Tombol di sebelah nama repo untuk membukanya di Finder, File Explorer, atau
   pengelola file Linux, serta di terminal dan editor. Yang dipakai bisa dipilih di
   Settings dari yang terpasang di komputer Anda.
+- Command Palette lewat **⌘K** atau **Ctrl+K** untuk menjalankan tindakan,
+  mencari file, dan membuka commit berdasarkan pesan atau hash.
+- Kabar keberhasilan di footer dan sidebar hilang sendiri setelah empat detik.
+  Pesan kegagalan tetap tersedia untuk diperiksa.
+- Pilihan tema sistem, terang, atau gelap dan ukuran teks di **Settings**.
+  Lebar sidebar dan daftar file tersimpan saat pembatas dilepas.
+- Diff teks satu kolom atau berdampingan, serta perbandingan gambar PNG,
+  JPEG, GIF, dan WebP sebelum dan sesudah perubahan.
+- **Amend** dan **Undo last commit** dari History atau Command Palette.
+  Tinjau pesan, file yang akan disertakan, dan peringatan untuk commit yang
+  sudah dibagikan. Undo mempertahankan staging, file kerja, dan draf yang ada.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
 - Tombol panah untuk berpindah file atau repo. Saat file di-stage per bagian,
   posisi baca dan fokus keyboard pindah ke bagian berikutnya.

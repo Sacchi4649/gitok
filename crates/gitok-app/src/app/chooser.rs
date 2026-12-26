@@ -4,7 +4,7 @@
 //! Daftarnya disimpan oleh [`crate::projects`].
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -34,6 +34,8 @@ pub(super) struct Chooser {
     pub(super) is_open: bool,
     /// Yang foldernya tidak ditemukan saat terakhir dicari.
     pub(super) missing: HashSet<PathBuf>,
+    /// Repo terakhir yang dilihat di tiap proyek selama jendela ini terbuka.
+    pub(super) selections: HashMap<PathBuf, PathBuf>,
     search: Task<()>,
     place: ListPlace,
 }
@@ -50,6 +52,7 @@ impl Chooser {
             projects,
             is_open: false,
             missing: HashSet::new(),
+            selections: HashMap::new(),
             search: Task::ready(()),
             place: ListPlace::default(),
         }
@@ -135,9 +138,8 @@ impl Gitok {
         }
     }
 
-    fn is_open_now(&self, path: &Path) -> bool {
-        let workspace = self.project.workspace();
-        workspace.is_some_and(|workspace| workspace.root().path == path)
+    pub(super) fn is_open_now(&self, path: &Path) -> bool {
+        self.project.root() == Some(path)
     }
 
     pub(super) fn set_favorite(&mut self, path: &Path, is_favorite: bool, cx: &mut Context<Self>) {

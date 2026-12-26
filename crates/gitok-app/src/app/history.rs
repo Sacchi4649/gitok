@@ -87,7 +87,12 @@ impl Gitok {
         self.open_details(stash.commit.clone(), Some(stash), cx);
     }
 
-    fn open_details(&mut self, commit: Commit, stash: Option<Stash>, cx: &mut Context<Self>) {
+    pub(super) fn open_details(
+        &mut self,
+        commit: Commit,
+        stash: Option<Stash>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.navigation.repo().cloned() else {
             return;
         };
@@ -178,10 +183,10 @@ impl Gitok {
                 (commit.subject.clone(), facts)
             }
         };
-        let buttons = opened
-            .stash
-            .as_ref()
-            .map(|stash| self.render_stash_buttons(stash, cx));
+        let buttons = match &opened.stash {
+            Some(stash) => Some(self.render_stash_buttons(stash, cx)),
+            None => self.revision_buttons(&commit.oid, cx),
+        };
         let oid = commit.oid.clone();
         let copy = link("copy", commit.short_oid().to_owned(), cx)
             .font_family(cx.theme().mono_font_family.clone())

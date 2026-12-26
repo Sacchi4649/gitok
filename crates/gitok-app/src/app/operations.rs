@@ -10,9 +10,11 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::i
 
 use super::{
     Gitok,
+    chooser::project_name,
     fetching::make_way,
     notice::{self, Done, Notice, Place, PushFailure},
     queue::{Action, Ending, Finished, Job, Kind, LaneKey, Outcome},
+    repositories::short_path,
     rules,
 };
 
@@ -54,6 +56,10 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Dialog lama bisa disetujui setelah proyeknya ditinggalkan.
+        let Some(project) = self.project.root().filter(|_| self.project.contains(&repo)) else {
+            return;
+        };
         if let Some(reason) = self.refusal_of(&repo, &action) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
             let kind = action.kind();
@@ -65,8 +71,9 @@ impl Gitok {
             }
             return;
         }
+        let job = Job::new(project, repo, action);
         self.clear_news();
-        let lane = self.operations.add(repo, action);
+        let lane = self.operations.enqueue(job);
         self.work(lane, window, cx);
     }
 
@@ -126,11 +133,29 @@ impl Gitok {
         if result.is_ok() && job.action.exchanges() {
             self.project.fetching.has_reached(repo);
         }
-        if finished.is_stale {
+        // Saat membuka proyek kita belum tahu apakah ia juga memuat repo ini.
+        if finished.is_stale
+            && (self.project.contains(repo)
+                || self.project.workspace().is_none() && self.project.is_reading())
+        {
             self.refresh(window, cx);
         }
+        if job.action.kind() == Kind::Rewrite {
+            self.finish_review(
+                &job.action,
+                result.as_ref().err().map(ToString::to_string),
+                window,
+                cx,
+            );
+        }
+        if matches!(
+            &result,
+            Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_))
+        ) {
+            self.settle(repo, &job.action, window, cx);
+        }
         self.celebrate(job, &result, &finished, cx);
-        if self.keep_push_failure(repo, &result, &finished) {
+        if self.keep_push_failure(job, &result, &finished) {
             self.quit_when_done(true, window, cx);
             cx.notify();
             return;
@@ -142,10 +167,7 @@ impl Gitok {
                 Some(reason)
             }
             Ok(Outcome::Composed(message)) => self.fill(job, &message, window, cx),
-            Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_)) => {
-                self.settle(repo, &job.action, window, cx);
-                None
-            }
+            Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_)) => None,
             Ok(Outcome::StashConflicts) => Some(STASH_CONFLICTS.to_owned()),
             Ok(Outcome::PullConflicts(message)) => {
                 self.draft(repo, window, cx);
@@ -185,7 +207,7 @@ impl Gitok {
         job: &Job,
         result: &Result<Outcome, GitError>,
         finished: &Finished,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) {
         let Some(text) = result.as_ref().ok().and_then(|ok| job.success(ok)) else {
             return;
@@ -204,7 +226,15 @@ impl Gitok {
                     1 => "Pushed 1 repo".to_owned(),
                     total => format!("Pushed {total} repos"),
                 };
-                Done::new(Place::PushAll, text, cx)
+                if self.is_open_now(&job.project) {
+                    Done::new(Place::PushAll, text, cx)
+                } else {
+                    Done::new(
+                        Place::Footer,
+                        format!("{}: {text}", short_path(&job.project)),
+                        cx,
+                    )
+                }
             }
             Some(_) => return,
         });
@@ -214,7 +244,7 @@ impl Gitok {
     /// bukan itu yang terjadi.
     fn keep_push_failure(
         &mut self,
-        repo: &Path,
+        job: &Job,
         result: &Result<Outcome, GitError>,
         finished: &Finished,
     ) -> bool {
@@ -225,14 +255,27 @@ impl Gitok {
         if matches!(error, GitError::Cancelled(_)) {
             return false;
         }
-        let name = self.repo_name(repo);
+        let repo = &job.repo;
+        // Pesan ini juga dibaca setelah berpindah. Nama proyek ditambahkan
+        // oleh tampilan saat pengguna berada di proyek lain.
+        let name_in_project = |path: &Path| match path.strip_prefix(&job.project) {
+            Ok(relative) if path != job.project => relative.display().to_string(),
+            _ => project_name(path),
+        };
+        let name = name_in_project(repo);
         let mut text = format!("{name} could not be pushed ({turn}).");
         // Sebelum pesan git, yang bisa panjang.
         if !finished.not_pushed.is_empty() {
-            let left = self.repo_names(&finished.not_pushed);
+            let left = finished
+                .not_pushed
+                .iter()
+                .map(|path| name_in_project(path))
+                .collect::<Vec<_>>()
+                .join(", ");
             text.push_str(&format!(" Not pushed yet: {left}"));
         }
         self.push_failure = Some(PushFailure {
+            project: job.project.clone(),
             repo: repo.to_owned(),
             text: format!("{text}\n{error}").into(),
         });
@@ -249,14 +292,26 @@ impl Gitok {
     ) {
         match action {
             Action::Commit { message, .. } => self.drafts.committed(repo, message, window, cx),
-            Action::CreateBranch(name) => clear(&self.branch_name, name, window, cx),
-            Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
-            Action::Stash(message) => clear(&self.stash_message, message, window, cx),
-            Action::PopStash(stash) | Action::DropStash(stash) => self.forget_stash(stash),
+            Action::UndoCommit(revision) => {
+                self.draft(repo, window, cx);
+                self.drafts.suggest(repo, revision.message(), window, cx);
+                if self.reviewing(repo, revision.oid()) {
+                    self.show_page(super::navigation::Page::Changes, cx);
+                }
+            }
+            Action::Amend(revision, _) if self.reviewing(repo, revision.oid()) => {
+                self.close_commit(cx)
+            }
             // Tanpa ini, folder yang sengaja dihapus tampil sebagai hilang.
             Action::RemoveWorktree(path) => {
                 let _ = self.chooser.projects.forget(path);
             }
+            // Kotak nama dan daftar stash hanya milik repo yang terlihat.
+            _ if self.navigation.repo().is_none_or(|shown| shown != repo) => {}
+            Action::CreateBranch(name) => clear(&self.branch_name, name, window, cx),
+            Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
+            Action::Stash(message) => clear(&self.stash_message, message, window, cx),
+            Action::PopStash(stash) | Action::DropStash(stash) => self.forget_stash(stash),
             Action::Stage(all) => self.navigation.has_moved(repo, Area::Staged, all),
             Action::Unstage(all) => self.navigation.has_moved(repo, Area::Unstaged, all),
             Action::StageHunk(change, _) => self.navigation.has_moved(repo, Area::Staged, [change]),
@@ -295,7 +350,7 @@ impl Gitok {
         match self.project.workspace().and_then(|all| all.find(repo)) {
             Some(repo) => repo.name(),
             // Proyek lain sudah dibuka selagi menunggu.
-            None => repo.file_name().unwrap_or_default().display().to_string(),
+            None => short_path(repo),
         }
     }
 
@@ -324,22 +379,30 @@ impl Gitok {
         })
     }
 
-    pub(super) fn push_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn push_all(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // Tombol bisa berasal dari gambar sebelum pengguna berpindah.
+        if !self.is_open_now(project) || self.operations.pushing_all().is_some() {
+            return;
+        }
         let targets = self.push_all_targets();
         if let Some((repo, reason)) = self.push_all_refusal(&targets) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
-            let is_repeated = self.operations.pushing_all().is_some()
-                || self.operations.is_outdated(repo, Kind::Push);
-            if !is_repeated {
+            if !self.operations.is_outdated(repo, Kind::Push) {
                 self.report(repo, format!("{reason}."));
                 cx.notify();
             }
             return;
         }
-        self.clear_news();
-        self.push_failure = None;
         if let Some((repo, action)) = self.operations.push_all(targets) {
-            let lane = self.operations.add(repo, action);
+            self.clear_news();
+            if self
+                .push_failure
+                .as_ref()
+                .is_some_and(|failure| failure.project == project)
+            {
+                self.push_failure = None;
+            }
+            let lane = self.operations.enqueue(Job::new(project, repo, action));
             self.work(lane, window, cx);
         }
     }

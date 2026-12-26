@@ -174,6 +174,8 @@ mod tests {
             block_signals();
             let mut command = Command::new("sleep");
             command.arg("30").stdin(Stdio::null());
+            // Seperti git dan agent, dari terminal maupun peluncur desktop.
+            environment::detach(&mut command);
             environment::own_group(&mut command);
             let cancel = Cancel::default();
             cancel.request();

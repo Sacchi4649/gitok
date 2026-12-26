@@ -15,25 +15,32 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    App, FontFeatures, Pixels, Window,
+    App, FontFeatures, Pixels, Rems, Window,
     base::{self, ScrollbarThumbStyle},
-    component::{Theme, ThemeRegistry},
-    px,
+    component::{Theme, ThemeMode, ThemeRegistry},
+    px, rems,
 };
+
+use crate::settings::{Appearance, FontSize, Scheme};
+
+/// Satu rem mengikuti ukuran dasar tema, semula 14 px.
+pub(crate) const fn text(size: f32) -> Rems {
+    rems(size / 14.)
+}
 
 const THEMES: &str = include_str!("../themes/gitok.json");
 
 /// Tulisan pelengkap yang boleh terlewat, misalnya jumlah di dalam tombol.
-pub(crate) const TINY: Pixels = px(10.);
+pub(crate) const TINY: Rems = text(10.);
 /// Keterangan, angka, dan tautan.
-pub(crate) const SMALL: Pixels = px(11.);
+pub(crate) const SMALL: Rems = text(11.);
 /// Tombol dan isi diff.
-pub(crate) const COMPACT: Pixels = px(11.5);
+pub(crate) const COMPACT: Rems = text(11.5);
 /// Tab dan penjelasan.
-pub(crate) const MEDIUM: Pixels = px(12.);
+pub(crate) const MEDIUM: Rems = text(12.);
 
 /// Judul halaman.
-pub(crate) const TITLE: Pixels = px(18.);
+pub(crate) const TITLE: Rems = text(18.);
 
 /// Tebal cincin fokus.
 pub(crate) const RING: Pixels = px(2.);
@@ -60,9 +67,20 @@ pub(crate) fn init(cx: &mut App) {
     slim_scrollbar(cx);
 }
 
-/// Ikuti mode terang atau gelap dari sistem.
-pub(crate) fn follow_system(window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
+pub(crate) fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
+    match appearance.theme {
+        Scheme::System => Theme::sync_system_appearance(Some(window), cx),
+        Scheme::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        Scheme::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
+    // Memuat palet juga mengembalikan ukuran font ke bawaan tema.
+    Theme::update(cx, |theme| {
+        theme.font_size = px(match appearance.font {
+            FontSize::Small => 12.,
+            FontSize::Default => 14.,
+            FontSize::Large => 16.,
+        });
+    });
     slim_scrollbar(cx);
 }
 

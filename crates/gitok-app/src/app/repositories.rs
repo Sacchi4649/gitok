@@ -13,7 +13,14 @@ use gpui_kit::{
     px, rgb, uniform_list,
 };
 
-use super::{Gitok, navigation::step, notice::Place, updates};
+use super::{
+    Gitok,
+    chooser::project_name,
+    navigation::step,
+    notice::Place,
+    queue::{Action, Job},
+    updates,
+};
 use crate::{
     channel,
     components::{Pressable as _, ROW, button, hint, icon_button, outlined, ringed, scrollbar},
@@ -56,9 +63,97 @@ impl Gitok {
                     .child(self.render_repositories(cx))
                     .child(scrollbar(&self.repositories_place.scroll)),
             )
+            .children(self.render_other_jobs(cx))
             .children(self.render_push_all(cx))
             .children(marker)
             .child(self.render_project(cx))
+    }
+
+    /// Tindakan yang tidak terlihat di daftar repo. Push All sudah punya
+    /// tempat sendiri, termasuk selama berpindah proyek.
+    pub(super) fn other_jobs(&self) -> Vec<&Job> {
+        let pushing = self.operations.pushing_all().map(|(repo, _)| repo);
+        let mut jobs = self
+            .operations
+            .active()
+            .filter(|job| {
+                job.quiet_left().is_zero()
+                    && !self.project.contains(&job.repo)
+                    && !(matches!(job.action, Action::Push(_)) && pushing == Some(&job.repo))
+            })
+            .collect::<Vec<_>>();
+        jobs.sort_by_key(|job| (&job.repo, job.action.name()));
+        jobs
+    }
+
+    fn render_other_jobs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let jobs = self.other_jobs();
+        if jobs.is_empty() {
+            return None;
+        }
+        let rows = jobs
+            .into_iter()
+            .enumerate()
+            .map(|(ix, job)| {
+                let (project, repo) = (job.project.clone(), job.repo.clone());
+                let name = if project == repo {
+                    project_name(&repo)
+                } else {
+                    format!("{} / {}", project_name(&project), project_name(&repo))
+                };
+                let progress = job.progress();
+                let label = format!("{} · {progress} Open this repository", short_path(&repo));
+                let glow = Glow::new(cx.theme().muted, cx.theme().secondary_active);
+                let row = ringed(h_flex().id(ix))
+                    .flex_none()
+                    .px(px(6.))
+                    .py_1()
+                    .gap_2()
+                    .rounded_md()
+                    .pressable(label.clone(), cx)
+                    .child(glow)
+                    .child(Spinner::new().xsmall())
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .text_size(theme::COMPACT)
+                            .child(div().truncate().child(name))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(progress),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_job(&project, &repo, window, cx);
+                    }));
+                hint(row, label)
+            })
+            .collect::<Vec<_>>();
+        Some(
+            v_flex()
+                .id("other-jobs")
+                .flex_none()
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn show_job(
+        &mut self,
+        project: &Path,
+        repo: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_open_now(project) && self.project.contains(repo) {
+            self.select(repo.to_owned(), window, cx);
+        } else {
+            self.open(project.to_owned(), Some(repo.to_owned()), window, cx);
+        }
     }
 
     /// Kirim semua repo sekaligus. Hanya muncul bila ada yang bisa dikirim dan
@@ -69,6 +164,11 @@ impl Gitok {
         let content = if let Some((repo, turn)) = self.operations.pushing_all() {
             let is_stopping = self.operations.is_stopping();
             let name = self.repo_name(repo);
+            let shown = if self.project.contains(repo) {
+                name.clone()
+            } else {
+                project_name(repo)
+            };
             let next = self.operations.waiting_to_push();
             let next = next.map(|repo| self.repo_name(repo)).collect::<Vec<_>>();
             let rest = if next.is_empty() {
@@ -88,7 +188,7 @@ impl Gitok {
                 .child(if is_stopping {
                     "Stopping...".to_owned()
                 } else {
-                    format!("{turn}: {name}")
+                    format!("{turn}: {shown}")
                 });
             h_flex()
                 .gap(px(6.))
@@ -125,9 +225,12 @@ impl Gitok {
                     order.collect::<Vec<_>>().join(", then ")
                 ),
             };
-            let button = outlined("push-all", label, blocked.is_none())
-                .when(blocked.is_none(), |this| {
-                    this.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
+            let project = workspace.root().path.clone();
+            let button =
+                outlined("push-all", label, blocked.is_none()).when(blocked.is_none(), |this| {
+                    this.on_click(
+                        cx.listener(move |this, _, window, cx| this.push_all(&project, window, cx)),
+                    )
                 });
             hint(button, tip).into_any_element()
         };
@@ -209,10 +312,7 @@ impl Gitok {
 
     /// Letak proyek dan versi aplikasi. Tingginya tetap selama memuat ulang.
     fn render_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let path = self
-            .project
-            .workspace()
-            .map(|workspace| short_path(&workspace.root().path));
+        let path = self.project.root();
         v_flex()
             .flex_none()
             .px_2()
@@ -221,6 +321,8 @@ impl Gitok {
             .text_color(cx.theme().muted_foreground)
             .when_some(path, |this, path| {
                 let glow = Glow::new(cx.theme().muted, cx.theme().secondary_active);
+                let name = project_name(path);
+                let path = short_path(path);
                 let project = ringed(h_flex().id("project"))
                     .h(px(ROW))
                     // Tulisannya, bukan latarnya, yang sejajar dengan yang lain.
@@ -230,7 +332,7 @@ impl Gitok {
                     .rounded_md()
                     .pressable(format!("Projects, {path} is open"), cx)
                     .child(glow)
-                    .child(div().flex_1().min_w_0().truncate().child(path.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(
                         Icon::new(IconName::ChevronsUpDown)
                             .size(px(12.))
@@ -256,6 +358,15 @@ impl Gitok {
                             } else {
                                 concat!("Version ", env!("CARGO_PKG_VERSION"))
                             }),
+                    )
+                    .child(
+                        icon_button(
+                            "palette",
+                            IconName::Search,
+                            shortcuts::with_key("Command Palette", shortcuts::PALETTE),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                     )
                     .child(
                         icon_button(
@@ -310,7 +421,7 @@ fn brand(cx: &App) -> impl IntoElement {
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(theme::text(13.5))
                         .line_height(px(16.))
                         .font_weight(FontWeight::BOLD)
                         .child(channel::NAME),
@@ -384,7 +495,7 @@ fn repo_item(
         .pl(px(6. + 12. * repo.depth as f32))
         .gap_2()
         .rounded_md()
-        .text_size(px(12.5))
+        .text_size(theme::text(12.5))
         .text_color(if active { theme.foreground } else { dim })
         .when(active, |this| this.font_weight(FontWeight::MEDIUM))
         .pressable(format!("{name}, {description}"), cx)

@@ -21,7 +21,7 @@ use crate::{
         programs::{Kind, Program},
         shortcuts,
     },
-    settings::AUTO_FETCH,
+    settings::{AUTO_FETCH, Appearance, FontSize, Scheme},
     theme,
 };
 
@@ -132,6 +132,9 @@ impl Gitok {
             .child(section("General", cx))
             .child(self.render_start(cx))
             .child(self.render_auto_fetch(cx))
+            .child(section("Appearance", cx))
+            .child(self.render_theme(cx))
+            .child(self.render_font(cx))
             .child(self.render_motion(cx))
             .child(section("Open repositories in", cx))
             .children(Kind::ALL.map(|kind| self.render_programs(kind, cx)))
@@ -269,6 +272,63 @@ impl Gitok {
             cx,
         )
         .children(problem)
+    }
+
+    pub(super) fn choose_appearance(
+        &mut self,
+        choice: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = self.settings.set_appearance(choice).err().map(Notice::from);
+        theme::apply(self.settings.appearance(), window, cx);
+        cx.notify();
+    }
+
+    fn render_theme(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = self.settings.appearance();
+        let choices = [
+            ("System", Scheme::System),
+            ("Light", Scheme::Light),
+            ("Dark", Scheme::Dark),
+        ]
+        .map(|(label, theme)| {
+            choice(label, theme == chosen.theme, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.choose_appearance(Appearance { theme, ..chosen }, window, cx);
+                },
+            ))
+        });
+        setting(
+            "Theme",
+            "Choose the colors for Gitok.",
+            choices,
+            "System follows changes to your computer’s appearance.",
+            cx,
+        )
+    }
+
+    fn render_font(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = self.settings.appearance();
+        let choices = [
+            ("Small", FontSize::Small),
+            ("Default", FontSize::Default),
+            ("Large", FontSize::Large),
+        ]
+        .map(|(label, font)| {
+            choice(label, font == chosen.font, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.choose_appearance(Appearance { font, ..chosen }, window, cx);
+                },
+            ))
+        });
+        setting(
+            "Font size",
+            "Adjust the text throughout Gitok.",
+            choices,
+            "The new size also applies to code in diffs.",
+            cx,
+        )
     }
 
     fn render_motion(&self, cx: &mut Context<Self>) -> impl IntoElement {

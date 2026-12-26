@@ -14,9 +14,11 @@ use std::{
 
 use gitok_core::{Agent, Area, Change, RepoStatus, Workspace};
 use gpui_kit::{
-    AsyncWindowContext, Context, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke,
-    MouseButton, MouseUpEvent, PlatformInput, ScrollStrategy, WeakEntity, Window,
+    AsyncWindowContext, Context, ExternalPaths, FileDropEvent, Focusable as _, KeyDownEvent,
+    KeyUpEvent, Keystroke, MouseButton, MouseUpEvent, PlatformInput, ScrollStrategy, WeakEntity,
+    Window,
     base::{ReduceMotionPreference, set_reduce_motion_preference},
+    component::{ActiveTheme as _, diff::DiffMode},
     point, px,
 };
 
@@ -29,13 +31,14 @@ use super::{
     navigation::Page,
     notice::{self, Place},
     queue::Action,
+    revision::Edit,
 };
 use crate::{
     check,
     components::ROW,
     platform::{folders, programs::Kind, shortcuts},
     projects::Projects,
-    settings::{AUTO_FETCH, Settings},
+    settings::{AUTO_FETCH, Appearance, FontSize, Panel, Scheme, Settings},
 };
 
 /// Berisi lama jeda dan potongan perintah git yang harus diperlambat.
@@ -78,6 +81,8 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
             inti: root.join("libs/inti"),
             root,
         };
+        appearance(&mut flow, &repos).await;
+        palette(&mut flow, &repos).await;
         part_of_a_file(&mut flow, &repos).await;
         arrows(&mut flow, &repos).await;
         late_results(&mut flow, &repos).await;
@@ -99,6 +104,8 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         pages(&mut flow, &repos).await;
         projects(&mut flow, &repos).await;
         dropping(&mut flow, &repos).await;
+        switching_projects(&mut flow, &repos).await;
+        rewrite(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
         // Terakhir, karena jendela lain bisa menutupi yang ini.
@@ -122,6 +129,192 @@ impl Repos {
     }
 }
 
+/// Jalankan di repo sementara agar kedua versi PNG berbeda dari HEAD.
+async fn appearance(flow: &mut Flow<'_>, repos: &Repos) {
+    flow.with(|this, _, cx| this.open_settings(cx));
+    for (theme, font, dark, size) in [
+        (Scheme::Light, FontSize::Small, false, 12.),
+        (Scheme::Dark, FontSize::Large, true, 16.),
+    ] {
+        let choice = Appearance { theme, font };
+        flow.with(|this, window, cx| this.choose_appearance(choice, window, cx));
+        flow.draw();
+        let actual = flow.with(|_, window, cx| (cx.theme().is_dark(), window.rem_size()));
+        let saved = Settings::load(folders::settings()).0.appearance();
+        flow.check(
+            "theme and font size apply immediately and persist",
+            actual == (dark, px(size)) && saved == choice,
+            format_args!("{actual:?}, {saved:?}"),
+        );
+    }
+    flow.with(|this, window, cx| {
+        this.choose_appearance(Appearance::default(), window, cx);
+        this.close_settings(cx);
+    });
+
+    let name = "preview.png";
+    let path = repos.root.join(name);
+    let save = |width| {
+        image::RgbaImage::from_pixel(width, 4, image::Rgba([25, 120, 229, 255]))
+            .save(&path)
+            .unwrap()
+    };
+    save(8);
+    git(&repos.root, &["add", "--", name]);
+    save(12);
+    flow.reload().await;
+    flow.open_file(Path::new(name));
+    flow.until("the image comparison", |this| {
+        this.navigation
+            .tab()
+            .file
+            .as_ref()
+            .is_some_and(|file| file.has_images())
+    })
+    .await;
+    flow.draw();
+    let widths = flow.with(|this, _, cx| {
+        let file = this.navigation.tab().file.as_ref()?;
+        file.parts.is_empty().then(|| file.image_widths(cx))?
+    });
+    flow.check(
+        "PNG compares index and worktree without hunk actions",
+        widths == Some([Some(8), Some(12)]),
+        format_args!("{widths:?}"),
+    );
+
+    flow.with(|this, window, cx| {
+        this.panes
+            .update(cx, |state, cx| state.resize_panel(0, px(225.), window, cx));
+    });
+    flow.draw();
+    flow.with(|this, window, cx| {
+        this.file_panels
+            .update(cx, |state, cx| state.resize_panel(0, px(265.), window, cx));
+    });
+    let saved = Settings::load(folders::settings()).0;
+    let sizes = (saved.width(Panel::Sidebar), saved.width(Panel::Files));
+    flow.check(
+        "both panel widths persist after resizing",
+        sizes == (225., 265.),
+        format_args!("{sizes:?}"),
+    );
+
+    flow.with(|this, _, cx| this.close_file(cx));
+    git(&repos.root, &["restore", "--staged", "--", name]);
+    fs::remove_file(path).unwrap();
+    flow.reload().await;
+}
+
+/// Tombol panah, Enter dan Esc dikirim melalui jendela, seperti di daftar lain.
+async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
+    let root = &repos.root;
+    flow.write(root, "pesan tetap");
+    flow.with(|this, window, cx| {
+        let draft = this.draft(root, window, cx);
+        draft.focus_handle(cx).focus(window, cx);
+    });
+    flow.press(shortcuts::PALETTE);
+    flow.query("Commit");
+    let (focused, matched, selected) = flow.palette_state();
+    flow.press("enter");
+    flow.press("escape");
+    let cleared = flow.palette_state().1 > 1;
+    flow.press("escape");
+    flow.draw();
+    flow.pause(Duration::from_millis(350)).await;
+    flow.draw();
+    let restored = flow.with(|this, window, cx| {
+        this.draft(root, window, cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    });
+    let draft = flow.message(root);
+    flow.check(
+        "the command palette skips disabled actions and returns focus to the draft",
+        focused && matched == 1 && !selected && cleared && restored && draft == "pesan tetap",
+        format_args!("focus {focused} matches {matched} selected {selected} cleared {cleared} restored {restored} draft {draft}"),
+    );
+
+    flow.press(shortcuts::PALETTE);
+    flow.query("Show Branches");
+    flow.press("enter");
+    flow.draw();
+    let shown = flow.with(|this, _, _| this.navigation.page() == Page::Branches);
+    flow.check(
+        "a palette command opens its tab",
+        shown,
+        "Branches did not open",
+    );
+    flow.pause(Duration::from_millis(300)).await;
+    flow.press(shortcuts::PALETTE);
+    flow.query("Find files");
+    flow.press("enter");
+    flow.query("PANJANG");
+    let file = flow.palette_state();
+    flow.press("enter");
+    let opened = flow.with(|this, _, _| {
+        this.navigation.page() == Page::Changes
+            && this.navigation.tab().file.as_ref().is_some_and(|file| {
+                file.change.path == Path::new("panjang.txt")
+                    && file.source == Source::Area(Area::Unstaged)
+            })
+    });
+    flow.check(
+        "file search opens the matching diff",
+        opened && file == (true, 1, true),
+        format_args!("{file:?} open {opened}"),
+    );
+    flow.pause(Duration::from_millis(300)).await;
+
+    flow.press(shortcuts::PALETTE);
+    flow.query("Find commits");
+    flow.press("enter");
+    flow.query("Tambah");
+    flow.query("awal app");
+    let start = Instant::now();
+    while flow.palette_state().1 != 1 && start.elapsed() < Duration::from_secs(5) {
+        flow.pause(PAUSE).await;
+    }
+    flow.press("enter");
+    let found = flow.with(|this, _, _| {
+        this.navigation
+            .tab()
+            .commit
+            .as_ref()
+            .map(|opened| opened.commit.subject.clone())
+    });
+    flow.check(
+        "commit search only opens the latest match",
+        found.as_deref() == Some("Awal app"),
+        format_args!("{found:?}"),
+    );
+    flow.with(|this, window, cx| {
+        this.show_page(Page::Changes, cx);
+        this.close_file(cx);
+        this.focus.focus(window, cx);
+    });
+    flow.pause(Duration::from_millis(300)).await;
+    flow.press(shortcuts::PALETTE);
+    flow.query("Stage all");
+    flow.press("enter");
+    flow.idle().await;
+    let staged = flow.status(root).staged.len();
+    flow.pause(Duration::from_millis(300)).await;
+    flow.press(shortcuts::PALETTE);
+    flow.query("Unstage all");
+    flow.press("enter");
+    flow.idle().await;
+    let left = flow.status(root).staged.len();
+    flow.check(
+        "palette actions use the repository queue",
+        staged == 1 && left == 0,
+        format_args!("{staged} staged, {left} left"),
+    );
+    flow.write(root, "");
+    flow.pause(Duration::from_millis(300)).await;
+}
+
 /// Stage satu bagian dari sebuah file, lalu commit.
 async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
     let file = Path::new("panjang.txt");
@@ -132,6 +325,14 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
     })
     .await;
     flow.draw();
+    flow.with(|this, _, cx| this.set_diff_mode(DiffMode::Split, cx));
+    flow.draw();
+    let split = flow.with(|this, _, cx| this.navigation.tab().file.as_ref().unwrap().mode(cx));
+    flow.check(
+        "side-by-side diff is saved",
+        split == DiffMode::Split && Settings::load(folders::settings()).0.split_diff(),
+        format_args!("{split:?}"),
+    );
     flow.with(|this, window, cx| {
         let opened = this.navigation.tab().file.as_ref();
         let first = opened.map(|opened| opened.toggles.of(0, cx));
@@ -164,6 +365,14 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
         "a staged part leaves the rest unstaged",
         has(&status.staged) && has(&status.unstaged),
         format_args!("{status:?}"),
+    );
+    flow.with(|this, _, cx| this.set_diff_mode(DiffMode::Unified, cx));
+    flow.draw();
+    let unified = flow.with(|this, _, cx| this.navigation.tab().file.as_ref().unwrap().mode(cx));
+    flow.check(
+        "unified diff is restored",
+        unified == DiffMode::Unified && !Settings::load(folders::settings()).0.split_diff(),
+        format_args!("{unified:?}"),
     );
     flow.write(&repos.root, "Ubah bagian awal");
     flow.commit().await;
@@ -607,6 +816,16 @@ async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
         matches!(&this.navigation.tab().listing, Some(Ok(Listing::Worktrees(all))) if all.entries.len() == 2)
     })
     .await;
+    let result = flow.done();
+    flow.until("the worktree notification to expire", |this| {
+        this.done.is_none()
+    })
+    .await;
+    flow.check(
+        "successful operations are announced briefly",
+        result == Some((Place::Footer, "Created worktree for sampingan".into())),
+        format_args!("{result:?}"),
+    );
     let path = flow.with(|this, _, _| match &this.navigation.tab().listing {
         Some(Ok(Listing::Worktrees(all))) => {
             let mut other = all.entries.iter().filter(|one| !one.is_current);
@@ -715,17 +934,39 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
     flow.reload().await;
     flow.select(&repos.auth);
 
+    // Proyek lain juga punya sesuatu untuk dikirim. Tombol lama tidak
+    // boleh menjalankan Push All di sana.
+    let other = repos.beside("awal-inti");
+    save(&other, "sendiri.txt", "belum dikirim\n");
     let before = remotes.each_ref().map(|remote| head(remote));
     let refuse = remotes[0].join("hooks/pre-receive");
     write_hook(&refuse, "sleep 1; echo ditolak remote >&2; exit 1");
-    flow.with(|this, window, cx| this.push_all(window, cx));
+    flow.with(|this, window, cx| this.push_all(&repos.root, window, cx));
     flow.select(&repos.root);
     let progress = flow.progress(&repos.auth).await;
     let turn = flow.with(|this, _, _| {
         let (_, turn) = this.operations.pushing_all()?;
         Some(turn.to_string())
     });
+    flow.open_project(&other).await;
+    let retained = flow.with(|this, window, cx| {
+        let targets = this.push_all_targets();
+        this.push_all(&repos.root, window, cx);
+        this.push_failure
+            .as_ref()
+            .is_some_and(|failure| failure.project == repos.root && failure.repo == repos.auth)
+            && this.operations.is_idle()
+            && targets.len() == 1
+            && targets[0].0 == other
+    });
+    flow.with(|this, window, cx| this.show_job(&repos.root, &repos.auth, window, cx));
     flow.idle().await;
+    let returned = flow.with(|this, _, _| this.navigation.repo() == Some(&repos.auth));
+    flow.check(
+        "a failed Push all still belongs to its original project",
+        retained && returned,
+        format_args!("kept {retained}, returned {returned}"),
+    );
     // Kegagalannya harus tetap terlihat, dan menyebut repo yang gagal.
     flow.select(&repos.inti);
     flow.with(|this, _, cx| this.show_page(Page::History, cx));
@@ -755,7 +996,7 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
     );
 
     fs::remove_file(refuse).expect("hook uji");
-    flow.with(|this, window, cx| this.push_all(window, cx));
+    flow.with(|this, window, cx| this.push_all(&repos.root, window, cx));
     flow.idle().await;
     let (error, done) = (flow.error(), flow.done());
     let sent = remotes.each_ref().map(|remote| head(remote));
@@ -1137,8 +1378,6 @@ async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
-/// Setiap pilihan digambar, sebelum dan sesudah agent dicari, dan bila tidak
-/// ada yang terpasang.
 /// Daftar proyek, termasuk yang foldernya dipindahkan dari luar.
 async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
     let root = &repos.root;
@@ -1202,6 +1441,8 @@ async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
 /// Folder atau file yang diseret dari pengelola file.
 async fn dropping(flow: &mut Flow<'_>, repos: &Repos) {
     let friend = repos.beside("teman");
+    flow.select(&repos.inti);
+    flow.write(&repos.inti, "pesan inti");
     // Seperti setelah menulis pesan, tanpa menyentuh mouse.
     flow.press("escape");
     flow.drop_on_window(&friend.join("a.txt"));
@@ -1215,12 +1456,177 @@ async fn dropping(flow: &mut Flow<'_>, repos: &Repos) {
         error.is_empty(),
         &error,
     );
-    flow.drop_on_window(&repos.root);
-    flow.until("the first project", |this| {
-        this.navigation.repo() == Some(&repos.root) && this.selected_repo().is_some()
-    })
-    .await;
+    flow.write(&friend, "pesan teman");
+    flow.drop_on_window(&repos.root.join("libs"));
+    flow.until("the first project", |this| this.is_open_now(&repos.root))
+        .await;
     flow.idle().await;
+    let selected = flow.with(|this, _, _| this.navigation.repo().cloned());
+    let draft = flow.message(&repos.inti);
+    flow.check(
+        "dropping a subfolder restores the project's repository and draft",
+        selected.as_ref() == Some(&repos.inti) && draft == "pesan inti",
+        format_args!("selected {selected:?}, draft {draft:?}"),
+    );
+}
+
+/// Commit-nya selesai di proyek lama selagi pengguna menulis di proyek baru.
+async fn switching_projects(flow: &mut Flow<'_>, repos: &Repos) {
+    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    let before = head(&friend);
+    flow.select(auth);
+    fs::write(auth.join("lokal.txt"), "uji proyek").expect("file uji");
+    flow.reload().await;
+    flow.stage(auth).await;
+    flow.write(auth, "Hanya di auth");
+    flow.slow_down(&[" commit --quiet"]);
+    flow.with(|this, window, cx| this.commit(window, cx));
+    flow.slow_started().await;
+    flow.with(|this, window, cx| this.open_chooser(window, cx));
+    flow.draw();
+    flow.with(|this, window, cx| this.choose_project(friend.clone(), window, cx));
+    flow.until("the other project", |this| this.is_open_now(&friend))
+        .await;
+    let previous = flow.message(&friend);
+    flow.write(&friend, "Hanya di auth");
+    flow.progress(auth).await;
+    flow.draw();
+    let visible = flow.with(|this, _, _| {
+        this.other_jobs()
+            .iter()
+            .any(|job| job.project == repos.root && job.repo == *auth)
+            && !this.changing_files_here()
+    });
+    flow.idle().await;
+    flow.slow_finished().await;
+    let subject = subject(auth);
+    let other = flow.message(&friend);
+    let done = flow.done();
+    flow.check(
+        "a background commit stays visible and only changes its own repository",
+        visible
+            && previous == "pesan teman"
+            && other == "Hanya di auth"
+            && subject == other
+            && head(&friend) == before
+            && done
+                .as_ref()
+                .is_some_and(|(_, text)| text.contains("auth") && text.contains("Committed")),
+        format_args!(
+            "visible {visible}, drafts {previous:?} {other:?}, commit {subject:?}, done {done:?}"
+        ),
+    );
+    flow.with(|this, window, cx| this.choose_project(repos.root.clone(), window, cx));
+    flow.idle().await;
+    let restored = flow
+        .with(|this, _, _| this.navigation.repo() == Some(auth) && this.other_jobs().is_empty());
+    let (committed, draft) = (flow.message(auth), flow.message(&repos.inti));
+    let staged = flow.status(auth).staged.len();
+    flow.check(
+        "the chooser returns to the last submodule with its current draft",
+        restored && committed.is_empty() && draft == "pesan inti" && staged == 0,
+        format_args!("restored {restored}, drafts {committed:?} {draft:?}"),
+    );
+}
+
+/// Repo terpisah agar riwayat skenario push tetap utuh.
+async fn rewrite(flow: &mut Flow<'_>, repos: &Repos) {
+    let repo = repos.beside("rewrite");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-qb", "main"]);
+    git(&repo, &["config", "user.name", "Gitok"]);
+    git(&repo, &["config", "user.email", "gitok@example.invalid"]);
+    git(&repo, &["commit", "--allow-empty", "-qm", "base"]);
+    let base = head(&repo);
+    let path = repo.join("a.txt");
+    fs::write(&path, "first").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "subject\n\nbody"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fs::write(&path, "staged").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    fs::write(&path, "local").unwrap();
+    flow.open_project(&repo).await;
+    flow.write(&repo, "my draft");
+    flow.press("escape");
+    flow.press(shortcuts::PALETTE);
+    flow.query("Amend last commit");
+    flow.press("enter");
+    for edit in Edit::ALL {
+        if edit == Edit::Undo {
+            let commit = gitok_core::log(&repo, 1).unwrap().commits.remove(0);
+            flow.with(|this, window, cx| {
+                this.show_page(Page::History, cx);
+                this.open_details(commit, None, cx);
+                this.review(edit, window, cx);
+            });
+        }
+        let start = Instant::now();
+        let view = loop {
+            let ready = flow.with(|this, _, cx| {
+                let view = this.review.as_ref()?.upgrade()?;
+                view.read(cx).revision.is_some().then_some(view)
+            });
+            if let Some(view) = ready {
+                break view;
+            }
+            if start.elapsed() > PATIENCE {
+                check::fail("the commit review did not open");
+            }
+            flow.pause(PAUSE).await;
+        };
+        flow.draw();
+        if edit == Edit::Amend {
+            let shown = flow.with(|_, window, cx| {
+                let review = view.read(cx);
+                let revision = review.revision.as_ref().unwrap();
+                let shown = revision.published()
+                    && revision.staged().len() == 1
+                    && revision.changes().len() == 1
+                    && review.message.read(cx).value() == "subject\n\nbody";
+                review
+                    .message
+                    .clone()
+                    .update(cx, |input, cx| input.set_value("amended", window, cx));
+                shown
+            });
+            flow.check(
+                "amend previews staged files, the full message and publication",
+                shown,
+                "wrong preview",
+            );
+        }
+        view.update_in(flow.cx, |view, window, cx| view.submit(window, cx))
+            .unwrap();
+        drop(view);
+        flow.idle().await;
+        let draft = flow.message(&repo);
+        let error = flow.error();
+        let preserved = draft == "my draft"
+            && fs::read_to_string(&path).unwrap() == "local"
+            && error.is_empty();
+        if edit == Edit::Amend {
+            flow.check(
+                "amend uses staged content and keeps the draft and local edits",
+                preserved
+                    && subject(&repo) == "amended"
+                    && git(&repo, &["show", "HEAD:a.txt"]) == "staged",
+                format_args!("draft {draft:?}, error {error:?}"),
+            );
+        } else {
+            let changes = flow.with(|this, _, _| this.navigation.page() == Page::Changes);
+            flow.check(
+                "undo returns to Changes with the index and draft intact",
+                preserved
+                    && changes
+                    && head(&repo) == base
+                    && git(&repo, &["show", ":a.txt"]) == "staged",
+                format_args!("draft {draft:?}, error {error:?}"),
+            );
+        }
+        flow.pause(Duration::from_millis(300)).await;
+    }
+    flow.open_project(&repos.root).await;
 }
 
 /// Program lain benar-benar dibuka, di folder repo yang dipilih.
@@ -1310,6 +1716,8 @@ async fn programs_open(flow: &mut Flow<'_>, repo: &Path) {
     }
 }
 
+/// Setiap pilihan digambar, sebelum dan sesudah agent dicari, dan bila tidak
+/// ada yang terpasang.
 async fn settings(flow: &mut Flow<'_>) {
     let choices = || [None].into_iter().chain(Agent::ALL.map(Some));
     flow.with(|this, _, cx| this.open_settings(cx));
@@ -1466,6 +1874,35 @@ impl Flow<'_> {
         if let Err(error) = sent {
             check::fail(error);
         }
+    }
+
+    fn query(&mut self, query: &'static str) {
+        self.draw();
+        self.with(|this, window, cx| {
+            let palette = this
+                .palette
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .expect("palet terbuka");
+            let state = palette.read(cx).state.clone();
+            state.update(cx, |state, cx| state.set_query(query, window, cx));
+        });
+        self.draw();
+    }
+
+    fn palette_state(&mut self) -> (bool, usize, bool) {
+        self.draw();
+        self.with(|this, window, cx| {
+            let Some(palette) = this.palette.as_ref().and_then(WeakEntity::upgrade) else {
+                return (false, 0, false);
+            };
+            let state = &palette.read(cx).state;
+            (
+                state.focus_handle(cx).is_focused(window),
+                state.read(cx).matched_count(),
+                state.read(cx).selected_index().is_some(),
+            )
+        })
     }
 
     /// Tekan dan lepas sebuah tombol, seperti dari keyboard.

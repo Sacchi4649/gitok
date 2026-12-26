@@ -23,6 +23,7 @@ harness = false
 [dependencies]
 gitok-core.workspace = true
 gpui-kit.workspace = true
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

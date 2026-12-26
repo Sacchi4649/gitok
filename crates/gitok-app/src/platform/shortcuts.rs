@@ -8,6 +8,7 @@ use crate::channel;
 gpui_kit::actions!(
     gitok,
     [
+        OpenPalette,
         OpenFolder,
         Refresh,
         Commit,
@@ -24,6 +25,7 @@ pub(crate) const CONTEXT: &str = "Gitok";
 /// Tombol panah milik kotak teks dan diff tetap untuk mereka.
 const LISTS: &str = "Gitok && !Input && !Diff";
 
+pub(crate) const PALETTE: &str = key("cmd-k", "ctrl-k");
 pub(crate) const OPEN_FOLDER: &str = key("cmd-o", "ctrl-o");
 pub(crate) const REFRESH: &str = key("cmd-r", "ctrl-r");
 pub(crate) const COMMIT: &str = key("cmd-enter", "ctrl-enter");
@@ -38,8 +40,9 @@ const fn key(mac: &'static str, other: &'static str) -> &'static str {
     }
 }
 
-fn bindings() -> [KeyBinding; 9] {
+fn bindings() -> [KeyBinding; 10] {
     [
+        KeyBinding::new(PALETTE, OpenPalette, Some(CONTEXT)),
         KeyBinding::new(OPEN_FOLDER, OpenFolder, Some(CONTEXT)),
         KeyBinding::new(REFRESH, Refresh, Some(CONTEXT)),
         KeyBinding::new(COMMIT, Commit, Some(CONTEXT)),
@@ -61,6 +64,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action(format!("Quit {}", channel::NAME), Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("Command Palette…", OpenPalette),
             MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::action("Refresh", Refresh),
         ]),
@@ -96,6 +100,14 @@ mod tests {
         } else {
             ("Ctrl+R", "Ctrl+Enter")
         };
+        assert_eq!(
+            label(PALETTE),
+            if cfg!(target_os = "macos") {
+                "⌘K"
+            } else {
+                "Ctrl+K"
+            }
+        );
         assert_eq!(label(REFRESH), refresh);
         assert_eq!(label(COMMIT), commit);
         assert_eq!(with_key("Close", BACK), "Close (Esc)");

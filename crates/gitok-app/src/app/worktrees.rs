@@ -27,7 +27,7 @@ use crate::{
 };
 
 impl Gitok {
-    fn new_worktree(&self, cx: &App) -> Option<Action> {
+    pub(super) fn new_worktree(&self, cx: &App) -> Option<Action> {
         let Some(Ok(Listing::Worktrees(all))) = &self.navigation.tab().listing else {
             return None;
         };

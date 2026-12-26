@@ -65,7 +65,7 @@ impl Fetching {
     /// karena dua git di repo yang sama saling mengunci.
     pub(super) fn makes_wait(&self, job: &Job) -> bool {
         let running = self.running.as_ref();
-        let running = running.filter(|one| one.repo == job.repo && job.action.exchanges());
+        let running = running.filter(|one| one.repo == job.repo && job.action.blocks_auto_fetch());
         running.is_some_and(|one| one.cancel.request())
     }
 }
@@ -140,7 +140,7 @@ impl Gitok {
     fn begin_fetch(&mut self, repo: &Path) -> Option<Cancel> {
         let is_free = self.settings.auto_fetch().is_some()
             && !self.operations.is_closing()
-            && !self.operations.is_exchanging(repo);
+            && !self.operations.blocks_auto_fetch(repo);
         is_free.then(|| {
             let cancel = Cancel::default();
             self.project.fetching.running = Some(Running {

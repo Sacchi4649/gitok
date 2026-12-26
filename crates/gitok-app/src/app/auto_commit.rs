@@ -72,7 +72,12 @@ fn coverage(status: &RepoStatus) -> &'static str {
 
 impl Gitok {
     /// Auto Commit di `repo` menurut keadaannya sekarang.
-    fn new_auto_commit(&self, repo: &Path, agent: Option<Agent>, cx: &App) -> Option<Action> {
+    pub(super) fn new_auto_commit(
+        &self,
+        repo: &Path,
+        agent: Option<Agent>,
+        cx: &App,
+    ) -> Option<Action> {
         let status = self.project.workspace()?.find(repo)?.status()?;
         Some(Action::Compose {
             // Bila tidak ada cakupannya, `rules` yang menolak dan menjelaskannya.

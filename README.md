@@ -37,9 +37,72 @@ cargo run -p gitok-app -- /path/ke/proyek
 ```
 
 Tanpa path, Gitok membuka proyek terakhir. Bila belum ada, pilih lewat **Open folder**.
+Untuk berpindah proyek di jendela yang sama, klik nama proyek di kiri bawah atau
+seret folder ke jendela. Selama jendela terbuka, Gitok mengingat repo yang dipilih
+di tiap proyek dan draf pesan commit di tiap repo.
+
 Di macOS, `./build-app.sh` membuat `Gitok Dev.app` yang bisa dibuka dari Finder.
 
 Build lokal selalu bernama **Gitok Dev** dan terpisah dari Gitok yang terpasang.
+
+## Command Palette
+
+Tekan **⌘K** di macOS atau **Ctrl+K** di Windows dan Linux, atau klik kaca
+pembesar di kiri bawah. Ketik nama tindakan, pilih dengan ↑ atau ↓, lalu tekan
+Enter. Alasan tindakan yang belum tersedia tertulis di sebelah namanya.
+
+- **Find files** mencari nama atau path di repo terpilih. Pilih perubahan untuk
+  membuka diff. Bila satu file punya perubahan di **Staged** dan **Changes**,
+  pilih versi yang ingin dibaca. File bersih ditunjukkan di pengelola file.
+- **Find commits** mencari teks dalam pesan commit atau awalan hash sepanjang
+  minimal empat karakter di riwayat HEAD. Tekan Enter untuk membuka isi commit.
+
+Palet menampilkan hingga 60 hasil. Persempit pencarian bila perlu. Esc pertama
+mengosongkan pencarian yang terisi. Saat kotaknya kosong, Esc menutup palet.
+
+## Tampilan dan diff
+
+Buka **Settings → Appearance** untuk memilih tema sistem, terang, atau gelap
+dan ukuran teks. Seret pembatas sidebar atau daftar file untuk mengatur lebarnya.
+Gitok menyimpan pilihan itu untuk sesi berikutnya.
+
+Di atas diff teks, klik **Side by side** untuk membandingkan dua kolom atau
+**Unified** untuk kembali ke satu kolom. Pilihan ini berlaku juga untuk file
+berikutnya. Tombol stage, unstage, dan discard per bagian tetap tersedia sesuai
+jenis perubahan.
+
+Untuk PNG, JPEG, GIF, dan WebP, **Before** dan **After** menampilkan gambar
+serta dimensinya. Di **Changes**, Gitok membandingkan versi di staging dengan
+file di folder kerja. Di **Staged**, pembandingnya adalah commit terakhir.
+Di riwayat, Gitok membandingkan commit dengan induk pertamanya. Pratinjau
+memakai bingkai pertama untuk animasi dan dibatasi hingga 16 MiB per file
+dan 4096 piksel per sisi.
+
+## Mengubah atau membatalkan commit terakhir
+
+Buka commit paling baru di **History**, atau cari **Amend last commit** atau
+**Undo last commit** di Command Palette. Periksa hash, branch, dan daftar file
+di dialog sebelum menyetujui.
+
+- **Amend** mengganti commit terakhir. Untuk memperbaiki pesan saja, kosongkan
+  **Staged** terlebih dahulu. Untuk mengganti isinya, stage perubahan yang
+  diinginkan di **Changes**. Dialog menampilkan pesan lama, perubahan tambahan
+  di staging, dan isi akhir commit dibandingkan dengan induk pertamanya.
+- **Undo last commit** memindahkan HEAD ke induk pertama. Isi staging dan file
+  kerja tetap utuh. Perubahan commit yang dibatalkan bergabung dengan staging
+  yang ada, sehingga perubahan yang saling membatalkan bisa hilang dari daftar.
+  Edit yang belum di-stage tetap di luar staging. Gitok mengisi draf yang kosong
+  dengan pesan lama. Hash sebelum Undo tersimpan di `ORIG_HEAD` sampai operasi
+  Git lain menimpanya.
+
+Undo pada commit pertama mengembalikan branch ke keadaan tanpa commit.
+Untuk merge, membuat commit biasa setelah Undo tidak mengembalikan hubungan
+dengan induk kedua.
+
+Kedua tindakan hanya mengubah riwayat lokal. Gitok memperingatkan jika commit
+sudah ada di branch remote yang diketahui secara lokal. Jalankan **Fetch** dahulu
+jika informasi itu mungkin tertinggal. Koordinasikan perubahan riwayat yang
+sudah dibagikan dengan tim.
 
 ## Status platform
 

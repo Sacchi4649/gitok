@@ -20,10 +20,12 @@ mod notice;
 mod operations;
 mod outside;
 mod page;
+mod palette;
 mod preferences;
 mod project;
 mod queue;
 mod repositories;
+mod revision;
 mod rules;
 mod stashes;
 mod updates;
@@ -53,11 +55,12 @@ use crate::{
     platform::{
         folders,
         shortcuts::{
-            self, Back, Commit, OpenFolder, OpenSettings, Refresh, SelectNext, SelectPrevious,
+            self, Back, Commit, OpenFolder, OpenPalette, OpenSettings, Refresh, SelectNext,
+            SelectPrevious,
         },
     },
     projects::Projects,
-    settings::Settings,
+    settings::{Panel, Settings},
     theme,
 };
 
@@ -94,24 +97,45 @@ pub(crate) struct Gitok {
     /// Proyek yang bisa dibuka.
     chooser: Chooser,
     outside: Outside,
+    review: Option<gpui_kit::WeakEntity<revision::Review>>,
+    palette: Option<gpui_kit::WeakEntity<palette::Palette>>,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
     update: Option<Version>,
     repositories_place: ListPlace,
     /// Lebar daftar file di sebelah diff, juga setelah diff-nya ditutup.
     file_panels: Entity<ResizableState>,
+    panes: Entity<ResizableState>,
     focus: FocusHandle,
     _updates: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Gitok {
+    fn panel(&self, panel: Panel) -> gpui_kit::component::resizable::ResizablePanel {
+        let (min, max) = panel.limits();
+        resizable_panel()
+            .size(px(self.settings.width(panel)))
+            .size_range(px(min)..px(max))
+    }
+
+    /// Hanya simpan saat pembatas dilepas, bukan saat ukuran jendela berubah.
+    fn save_width(&mut self, panel: Panel, state: &Entity<ResizableState>, cx: &mut Context<Self>) {
+        if let Some(&width) = state.read(cx).sizes().first()
+            && let Err(error) = self.settings.set_width(panel, width.into())
+        {
+            self.notice = Some(error.into());
+            cx.notify();
+        }
+    }
+
     pub(crate) fn new(
         folder: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        theme::follow_system(window, cx);
+        let (settings, problem) = Settings::load(folders::settings());
+        theme::apply(settings.appearance(), window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let branch_name = cx
@@ -121,7 +145,15 @@ impl Gitok {
         let stash_message = cx.new(|cx| {
             InputState::new(window, cx).placeholder("What are these changes? (optional)")
         });
+        let panes = cx.new(|_| ResizableState::default());
+        let file_panels = cx.new(|_| ResizableState::default());
         let subscriptions = vec![
+            cx.subscribe(&panes, |this, state, _, cx| {
+                this.save_width(Panel::Sidebar, &state, cx)
+            }),
+            cx.subscribe(&file_panels, |this, state, _, cx| {
+                this.save_width(Panel::Files, &state, cx)
+            }),
             cx.subscribe_in(
                 &branch_name,
                 window,
@@ -145,8 +177,8 @@ impl Gitok {
                     this.create_stash(window, cx);
                 }
             }),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                theme::follow_system(window, cx);
+            cx.observe_window_appearance(window, |this, window, cx| {
+                theme::apply(this.settings.appearance(), window, cx);
             }),
             // Elemen yang terfokus bisa hilang, misalnya kotak pesan saat pindah
             // repo atau baris yang baru di-stage. Tanpa ini semua pintasan mati.
@@ -174,7 +206,6 @@ impl Gitok {
                 }
             }),
         ];
-        let (settings, problem) = Settings::load(folders::settings());
         motion::reduce(settings.reduces_motion(), cx);
         let (projects, unread) = Projects::load(folders::settings());
         let folder = folder.or_else(|| {
@@ -198,10 +229,13 @@ impl Gitok {
             preferences: None,
             chooser: Chooser::new(projects),
             outside: Outside::new(),
+            palette: None,
+            review: None,
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),
-            file_panels: cx.new(|_| ResizableState::default()),
+            file_panels,
+            panes,
             focus,
             _updates: updates::watch(cx),
             _subscriptions: subscriptions,
@@ -252,6 +286,9 @@ impl Render for Gitok {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .font_features(theme::steady_digits())
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
                 this.choose_folder(None, window, cx);
             }))
@@ -275,12 +312,8 @@ impl Render for Gitok {
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .child(
                 h_resizable("panes")
-                    .child(
-                        resizable_panel()
-                            .size(px(210.))
-                            .size_range(px(158.)..px(380.))
-                            .child(self.render_sidebar(cx)),
-                    )
+                    .with_state(&self.panes)
+                    .child(self.panel(Panel::Sidebar).child(self.render_sidebar(cx)))
                     .child(resizable_panel().child(self.render_page(window, cx))),
             )
             .on_drag_move(outside::notice_drag)

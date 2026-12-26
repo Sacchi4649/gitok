@@ -37,7 +37,7 @@ pub(super) fn origin(stash: &Stash) -> String {
 }
 
 impl Gitok {
-    fn new_stash(&self, cx: &App) -> Action {
+    pub(super) fn new_stash(&self, cx: &App) -> Action {
         Action::Stash(typed(&self.stash_message, cx))
     }
 

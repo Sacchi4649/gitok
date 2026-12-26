@@ -13,9 +13,53 @@ const FILE: &str = "settings.json";
 /// Pilihan jeda Auto Fetch, dalam menit.
 pub(crate) const AUTO_FETCH: [u64; 3] = [5, 15, 60];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Scheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FontSize {
+    Small,
+    #[default]
+    Default,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Appearance {
+    pub(crate) theme: Scheme,
+    pub(crate) font: FontSize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Panel {
+    Sidebar,
+    Files,
+}
+
+impl Panel {
+    pub(crate) fn limits(self) -> (f32, f32) {
+        match self {
+            Self::Sidebar => (158., 380.),
+            Self::Files => (160., 600.),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Content {
+    appearance: Appearance,
+    sidebar_width: Option<f32>,
+    files_width: Option<f32>,
+    split_diff: bool,
     /// [`Agent::id`]; `None` berarti tanpa AI.
     agent: Option<String>,
     /// Bila tidak, preferensi sistem yang berlaku.
@@ -53,6 +97,46 @@ impl Settings {
             None => (Content::default(), None),
         };
         (Self { folder, content }, problem)
+    }
+
+    pub(crate) fn appearance(&self) -> Appearance {
+        self.content.appearance
+    }
+
+    pub(crate) fn set_appearance(&mut self, appearance: Appearance) -> Result<(), String> {
+        self.save(Content {
+            appearance,
+            ..self.content.clone()
+        })
+    }
+
+    pub(crate) fn split_diff(&self) -> bool {
+        self.content.split_diff
+    }
+
+    pub(crate) fn set_split_diff(&mut self, split_diff: bool) -> Result<(), String> {
+        self.save(Content {
+            split_diff,
+            ..self.content.clone()
+        })
+    }
+
+    pub(crate) fn width(&self, panel: Panel) -> f32 {
+        let width = match panel {
+            Panel::Sidebar => self.content.sidebar_width.unwrap_or(210.),
+            Panel::Files => self.content.files_width.unwrap_or(250.),
+        };
+        let (min, max) = panel.limits();
+        width.clamp(min, max)
+    }
+
+    pub(crate) fn set_width(&mut self, panel: Panel, width: f32) -> Result<(), String> {
+        let mut content = self.content.clone();
+        match panel {
+            Panel::Sidebar => content.sidebar_width = Some(width),
+            Panel::Files => content.files_width = Some(width),
+        }
+        self.save(content)
     }
 
     /// Yang menulis pesan untuk Auto Commit; `None` berarti tanpa AI. Agent
@@ -147,6 +231,35 @@ mod tests {
 
     fn load(folder: &Path) -> (Settings, Option<String>) {
         Settings::load(Some(folder.to_owned()))
+    }
+
+    #[test]
+    fn appearance_and_panel_widths_survive_restart_and_respect_limits() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (mut settings, _) = load(temp.path());
+        assert_eq!(settings.appearance(), Appearance::default());
+        assert!(!settings.split_diff());
+        assert_eq!(settings.width(Panel::Sidebar), 210.);
+        assert_eq!(settings.width(Panel::Files), 250.);
+        let appearance = Appearance {
+            theme: Scheme::Dark,
+            font: FontSize::Large,
+        };
+        settings.set_appearance(appearance).unwrap();
+        settings.set_split_diff(true).unwrap();
+        settings.set_width(Panel::Sidebar, 254.5).unwrap();
+        settings.set_width(Panel::Files, 314.).unwrap();
+        let (mut saved, problem) = load(temp.path());
+        assert_eq!(problem, None);
+        assert_eq!(saved.appearance(), appearance);
+        assert!(saved.split_diff());
+        assert_eq!(saved.width(Panel::Sidebar), 254.5);
+        assert_eq!(saved.width(Panel::Files), 314.);
+        saved.set_width(Panel::Sidebar, -1.).unwrap();
+        saved.set_width(Panel::Files, 12345.).unwrap();
+        let (saved, _) = load(temp.path());
+        assert_eq!(saved.width(Panel::Sidebar), 158.);
+        assert_eq!(saved.width(Panel::Files), 600.);
     }
 
     #[test]

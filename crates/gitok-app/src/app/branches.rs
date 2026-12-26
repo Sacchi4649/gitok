@@ -47,7 +47,7 @@ fn rows(all: &[BranchEntry], filter: &str) -> Vec<Row> {
 }
 
 impl Gitok {
-    fn new_branch(&self, cx: &App) -> Action {
+    pub(super) fn new_branch(&self, cx: &App) -> Action {
         Action::CreateBranch(typed(&self.branch_name, cx))
     }
 

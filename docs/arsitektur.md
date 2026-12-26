@@ -36,12 +36,43 @@ diubah lewat fungsinya sendiri.
 | [settings.rs](../crates/gitok-app/src/settings.rs) | Pilihan pengguna, disimpan di folder konfigurasi milik kanalnya |
 | [projects.rs](../crates/gitok-app/src/projects.rs) | Proyek terakhir dan favorit, di file terpisah di folder yang sama. Tampil di [chooser.rs](../crates/gitok-app/src/app/chooser.rs) |
 | [outside.rs](../crates/gitok-app/src/app/outside.rs) | Terminal dan editor yang terpasang. Cara membukanya di setiap OS ada di [programs.rs](../crates/gitok-app/src/platform/programs.rs) |
+| [palette.rs](../crates/gitok-app/src/app/palette.rs) | Daftar tindakan di Command Palette dan [pencarian](../crates/gitok-app/src/app/palette/search.rs) di repo terpilih |
 | [notice.rs](../crates/gitok-app/src/app/notice.rs) | Masalah atau hasil terakhir, beserta pilihan untuk melanjutkan |
 
 **Isi tab ikut dibuang saat berpindah.** Yang hanya berlaku di satu tab disimpan
 di dalam `Tab`, termasuk task yang membacanya. GPUI tidak melanjutkan task yang
 sudah dibuang, jadi hasil yang terlambat tidak pernah muncul di tempat lain.
 Jangan memakai `detach` untuk pembacaan yang hasilnya ditampilkan di tab.
+
+## Tampilan dan diff
+
+[Settings](../crates/gitok-app/src/settings.rs) menyimpan tema, ukuran teks,
+mode diff, dan lebar kedua panel. Lebar disimpan setelah `ResizablePanelEvent`
+dan dibatasi sesuai rentang panel saat dibaca. [Tema](../crates/gitok-app/src/theme.rs)
+menerapkan ukuran dasar setelah palet dimuat, termasuk saat sistem berganti tema.
+
+[OpenedFile](../crates/gitok-app/src/app/diff.rs) memiliki satu `DiffState`.
+Beralih antara satu dan dua kolom memakai patch dan hunk yang sama.
+Untuk gambar, [versions.rs](../crates/gitok-core/src/versions.rs) membaca kedua
+versi dari Git atau folder kerja sesuai sumber diff, termasuk parent ketiga
+untuk file baru di stash. [Dekoder](../crates/gitok-app/src/app/diff/images.rs)
+memeriksa format dan membatasi ukuran gambar di thread latar. Tekstur dilepas
+saat perbandingan diganti atau ditutup. File teks berekstensi gambar, misalnya
+pointer Git LFS, tetap memakai diff teks.
+
+## Berpindah proyek
+
+Memilih proyek dari sidebar, membuka folder, atau menyeret folder ke jendela
+mengganti proyek aktif dan mencatatnya di **Projects** setelah berhasil dibaca.
+Selama jendela terbuka, `Chooser` mengingat repo pilihan berdasarkan akar proyek
+yang dilaporkan Git. Membuka worktree secara eksplisit mendahului pilihan itu.
+Bila repo pilihan sudah hilang, Gitok menampilkan repo utama. Draf tetap mengikuti
+path repo, termasuk bila submodule dibuka sendiri sebagai proyek.
+
+Setiap `Job` membawa akar proyek asal sampai langkah terakhir Sync atau Push All.
+Antrean tetap memakai path repo supaya dua cara membuka repo yang sama berbagi
+antrean. Sidebar menampilkan pekerjaan di luar daftar repo aktif. Tombol untuk
+mengulangi Push All hanya tersedia di proyek asal, setelah statusnya dibaca ulang.
 
 ## Perjalanan sebuah tindakan
 
@@ -55,6 +86,14 @@ Jangan memakai `detach` untuk pembacaan yang hasilnya ditampilkan di tab.
 
 Keterangan proses baru muncul setelah `QUIET`, supaya yang selesai dalam sekejap
 tidak berkedip. Hasilnya menggantikan keterangan itu di tempat yang sama.
+Setiap `Done` memiliki pengatur waktu sendiri. Mengganti hasil membatalkan
+pengatur waktu sebelumnya supaya kabar baru tetap terlihat selama empat detik.
+
+Command Palette memakai `refusal_of` dan antrean yang sama dengan tombol.
+Dialog menyimpan path repo asal dan mengabaikan pilihan yang sudah berganti
+repo atau kueri. Daftar file dibaca sekali setiap membuka **Find files**.
+Pencarian commit menunggu jeda ketikan 150 ms sebelum memanggil Git.
+Keduanya memakai [search.rs](../crates/gitok-core/src/search.rs) di thread latar.
 
 Alasan penolakan datang dari dua tempat:
 [queue.rs](../crates/gitok-app/src/app/queue.rs) untuk tindakan lain yang belum
@@ -68,7 +107,7 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 
 | Jalur | Tindakan |
 | --- | --- |
-| `Files` | Stage, unstage, discard, commit, ganti branch, submodule, stash, pull |
+| `Files` | Stage, unstage, discard, commit, amend, undo, ganti branch, submodule, stash, pull |
 | `Remote` | Fetch dan push |
 | `Worktrees` | Membuat dan menghapus worktree |
 | `Message` | Menulis pesan untuk Auto Commit |
@@ -87,6 +126,25 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 
 Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
 
+## Perubahan commit terakhir
+
+[Dialog peninjauan](../crates/gitok-app/src/app/revision.rs) memiliki editor
+sendiri. [Revision](../crates/gitok-core/src/revision.rs) membaca hash HEAD,
+branch, tree index dan keterjangkauan commit dari `refs/remotes`. Dua perbandingan
+menjelaskan perubahan yang ditambahkan terhadap HEAD dan hasil akhir terhadap
+induk pertama. Commit pertama dibandingkan dengan tree kosong.
+
+`Kind::Rewrite` menunggu semua jalur repo yang sama kosong, termasuk giliran
+Push All. Auto Fetch juga memberi jalan. Core memeriksa kembali data yang
+disetujui sebelum menjalankan `git commit --amend` atau Undo. Hook dan tanda
+tangan commit tetap mengikuti konfigurasi Git.
+
+Undo memakai transaksi `git update-ref --stdin` dengan syarat hash lama cocok.
+Transaksi menyimpan `ORIG_HEAD` sekaligus memindahkan HEAD atau, untuk commit
+pertama, menghapus ref branch yang aktif. Gitok menolak Undo commit pertama
+ketika HEAD terlepas. Induk asli yang tersembunyi di batas shallow clone
+mencegah kedua tindakan agar commit itu tidak dianggap sebagai awal riwayat.
+
 ## Yang berjalan sendiri
 
 Pengawas dan Auto Fetch tidak diminta pengguna, jadi keduanya tidak boleh terasa.
@@ -95,12 +153,12 @@ Pengawas dan Auto Fetch tidak diminta pengguna, jadi keduanya tidak boleh terasa
   pesan yang sedang dibaca, dan tidak menggambar ulang bila hasilnya sama. Bila
   gagal, data lama tetap tampil. Alasannya baru muncul bila percobaan berikutnya
   juga gagal.
-- Pengawas menunggu sampai tidak ada tindakan di jalur `Files` dan tidak ada Git
-  lain yang memegang `index.lock`. Yang terbaca di tengahnya hanya akan berkedip.
+- Pengawas menunggu sampai tidak ada tindakan di jalur `Files` dalam proyek aktif
+  dan tidak ada Git lain yang memegang `index.lock` di sana.
 - Perubahan beruntun digabung, dan jeda sesudahnya mengikuti lamanya membaca. Repo
   yang lambat tidak membuat komputer terus sibuk.
 - Auto Fetch berada di luar antrean, supaya tombol tidak ikut redup. Tindakan yang
-  menghubungi remote (`Action::exchanges`) menghentikannya lebih dulu di `make_way`.
+  memerlukan akses ke ref remote (`Action::blocks_auto_fetch`) menghentikannya lebih dulu di `make_way`.
 
 Skenario alur mematikan pengawas, supaya urutannya pasti. Yang mengujinya
 menyalakannya sendiri.

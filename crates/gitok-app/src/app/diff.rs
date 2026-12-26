@@ -1,5 +1,8 @@
 //! Panel di sebelah daftar changes yang menampilkan isi perubahan satu file.
 
+mod images;
+
+use images::Images;
 use std::{cell::Cell, rc::Rc};
 
 use gitok_core::{Area, Change, Commit, Diff as Patch, GitError, Hunk, Span};
@@ -10,7 +13,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, ElementExt as _,
-        diff::{Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide, DiffState},
+        diff::{Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState},
         h_flex,
         resizable::{h_resizable, resizable_panel},
         v_flex,
@@ -25,6 +28,7 @@ use crate::{
     components::{self, Focuses, ROW, blank, icon_button, waiting_link},
     motion::{Appear, Since},
     platform::shortcuts,
+    settings::Panel,
     theme,
 };
 
@@ -43,7 +47,7 @@ pub(super) struct OpenedFile {
     /// Ukuran panel saat terakhir digambar.
     size: Rc<Cell<Size<Pixels>>>,
     /// Yang sedang tampil; `None` sampai pembacaan pertama selesai.
-    shown: Option<Result<Patch, GitError>>,
+    shown: Option<Shown>,
     /// Saat pembacaan pertama itu selesai.
     since: Option<Since>,
     /// Sisi yang nomor barisnya tidak berubah saat sebagian isi yang tampil
@@ -56,6 +60,20 @@ pub(super) struct OpenedFile {
     /// Alasan tidak ada diff yang bisa ditampilkan.
     note: Option<SharedString>,
     load: Task<()>,
+}
+
+enum Shown {
+    Text(Result<Patch, GitError>),
+    Images(Entity<Images>),
+}
+
+enum Loaded {
+    Text(
+        Result<Patch, GitError>,
+        Result<Vec<DiffFile>, String>,
+        Vec<Hunk>,
+    ),
+    Images(Images),
 }
 
 pub(super) struct Part {
@@ -82,6 +100,15 @@ fn parse(patch: &Result<Patch, GitError>) -> Result<Vec<DiffFile>, String> {
 }
 
 impl Gitok {
+    pub(super) fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if let Err(error) = self.settings.set_split_diff(mode == DiffMode::Split) {
+            self.notice = Some(error.into());
+        } else if let Some(opened) = self.navigation.file_mut() {
+            opened.view.update(cx, |view, cx| view.set_mode(mode, cx));
+        }
+        cx.notify();
+    }
+
     /// Buka diff sebuah file, atau tutup bila sudah terbuka.
     pub(super) fn toggle_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
         let shown = self.navigation.tab().file.as_ref();
@@ -95,10 +122,15 @@ impl Gitok {
     /// Yang lama dibuang seluruhnya, juga pembacaannya, jadi isinya tidak
     /// pernah tampil di bawah judul yang baru.
     pub(super) fn open_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
+        let mode = if self.settings.split_diff() {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
         self.navigation.open_file(OpenedFile {
             source,
             change,
-            view: cx.new(|cx| DiffState::new([], cx)),
+            view: cx.new(|cx| DiffState::new([], cx).with_mode(mode)),
             size: Rc::default(),
             shown: None,
             since: None,
@@ -171,8 +203,11 @@ impl Gitok {
         };
         let (source, change) = (opened.source.clone(), opened.change.clone());
         opened.load = cx.spawn(async move |this, cx| {
-            let (patch, files, parts) = cx
+            let loaded = cx
                 .background_spawn(async move {
+                    if let Some(images) = Images::load(&repo, &source, &change) {
+                        return Loaded::Images(images);
+                    }
                     let patch = match &source {
                         Source::Area(area) => gitok_core::diff(&repo, *area, &change),
                         Source::Commit(commit) => gitok_core::commit_diff(&repo, commit, &change),
@@ -184,16 +219,29 @@ impl Gitok {
                         }
                         _ => Vec::new(),
                     };
-                    (patch, files, parts)
+                    Loaded::Text(patch, files, parts)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(opened) = this.navigation.file_mut() {
-                    let parts = parts.into_iter().map(|hunk| Part {
-                        hunk,
-                        is_busy: false,
-                    });
-                    opened.show(patch, files, parts.collect(), cx);
+                    match loaded {
+                        Loaded::Text(patch, files, parts) => {
+                            let parts = parts.into_iter().map(|hunk| Part {
+                                hunk,
+                                is_busy: false,
+                            });
+                            opened.show(patch, files, parts.collect(), cx);
+                        }
+                        Loaded::Images(images) => {
+                            opened.shown = Some(Shown::Images(images.track(cx)));
+                            opened.since.get_or_insert_with(|| Since::now(cx));
+                            opened.parts.clear();
+                            opened.note = None;
+                            opened
+                                .view
+                                .update(cx, |view, cx| view.set_files(Vec::new(), cx));
+                        }
+                    }
                     cx.notify();
                 }
             });
@@ -204,6 +252,24 @@ impl Gitok {
 impl OpenedFile {
     pub(super) fn is(&self, source: &Source, change: &Change) -> bool {
         self.source == *source && self.change.path == change.path
+    }
+
+    #[cfg(not(feature = "production"))]
+    pub(super) fn mode(&self, cx: &App) -> DiffMode {
+        self.view.read(cx).mode()
+    }
+
+    #[cfg(not(feature = "production"))]
+    pub(super) fn has_images(&self) -> bool {
+        matches!(self.shown, Some(Shown::Images(_)))
+    }
+
+    #[cfg(not(feature = "production"))]
+    pub(super) fn image_widths(&self, cx: &App) -> Option<[Option<u32>; 2]> {
+        match &self.shown {
+            Some(Shown::Images(images)) => Some(images.read(cx).widths()),
+            _ => None,
+        }
     }
 
     /// File yang isinya sedang tampil.
@@ -234,7 +300,7 @@ impl OpenedFile {
     ) {
         // Dibaca ulang setiap kali jendela aktif; bila isinya sama, posisi
         // gulir dan teks yang dipilih tidak boleh hilang.
-        let is_same = self.shown.as_ref() == Some(&patch);
+        let is_same = matches!(&self.shown, Some(Shown::Text(old)) if old == &patch);
         let steady = match self.source {
             Source::Area(Area::Staged) => DiffSide::Original,
             _ => DiffSide::Modified,
@@ -245,7 +311,7 @@ impl OpenedFile {
         if is_same {
             return;
         }
-        self.shown = Some(patch);
+        self.shown = Some(Shown::Text(patch));
         self.since.get_or_insert_with(|| Since::now(cx));
         let files = match files {
             Ok(files) => {
@@ -409,12 +475,7 @@ impl Gitok {
         };
         h_resizable("file")
             .with_state(&self.file_panels)
-            .child(
-                resizable_panel()
-                    .size(px(250.))
-                    .size_range(px(160.)..px(600.))
-                    .child(list),
-            )
+            .child(self.panel(Panel::Files).child(list))
             .child(resizable_panel().child(self.render_file(opened, cx)))
             .into_any_element()
     }
@@ -429,7 +490,8 @@ impl Gitok {
             // Hampir selalu selesai dalam sekejap; tulisan sementara hanya
             // akan berkedip.
             (None, None) => div().into_any_element(),
-            (None, Some(_)) => {
+            (None, Some(Shown::Images(images))) => images.read(cx).render(cx).into_any_element(),
+            (None, Some(Shown::Text(_))) => {
                 let size = opened.size.clone();
                 div()
                     .size_full()
@@ -481,6 +543,16 @@ impl Gitok {
                                 )
                             }),
                     )
+                    .when(!files.is_empty(), |bar| {
+                        let (label, next) = if self.settings.split_diff() {
+                            ("Unified", DiffMode::Unified)
+                        } else {
+                            ("Side by side", DiffMode::Split)
+                        };
+                        bar.child(components::button("diff-mode", label, true, cx).on_click(
+                            cx.listener(move |this, _, _, cx| this.set_diff_mode(next, cx)),
+                        ))
+                    })
                     .child(
                         icon_button(
                             "close",

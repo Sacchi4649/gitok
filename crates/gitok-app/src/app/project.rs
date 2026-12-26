@@ -1,9 +1,12 @@
 //! Proyek yang sedang dibuka: folder pilihan pengguna dan isi terakhirnya.
 
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use gitok_core::{RepoNode, Workspace};
-use gpui_kit::{AppContext as _, Context, PathPromptOptions, Task, Window};
+use gpui_kit::{AppContext as _, Context, PathPromptOptions, ScrollStrategy, Task, Window};
 
 use super::{
     Gitok, fetching::Fetching, navigation::Navigation, navigation::Page, operations::redraw_after,
@@ -49,6 +52,14 @@ impl Project {
         self.workspace.as_ref()
     }
 
+    pub(super) fn root(&self) -> Option<&Path> {
+        Some(&self.workspace()?.root().path)
+    }
+
+    pub(super) fn contains(&self, repo: &Path) -> bool {
+        self.workspace().is_some_and(|all| all.find(repo).is_some())
+    }
+
     pub(super) fn is_reading(&self) -> bool {
         self.reading.is_some()
     }
@@ -79,6 +90,12 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (Some(root), Some(repo)) = (self.project.root(), self.navigation.repo()) {
+            self.chooser
+                .selections
+                .insert(root.to_owned(), repo.clone());
+        }
+        self.repositories_place = Default::default();
         self.project = Project {
             folder: Some(folder),
             ..Project::default()
@@ -86,7 +103,6 @@ impl Gitok {
         self.navigation = Navigation::starting_at(repo);
         self.preferences = None;
         self.chooser.is_open = false;
-        self.push_failure = None;
         self.clear_names(window, cx);
         self.reload(window, cx);
     }
@@ -127,14 +143,16 @@ impl Gitok {
                 this.project.reading = None;
                 // Terbaca di tengah perubahan. Yang mengubahnya akan membaca
                 // ulang setelah selesai.
-                if is_quiet && this.operations.is_changing_files() {
+                if is_quiet && this.changing_files_here() {
                     return;
                 }
                 match result {
                     Ok(workspace) => {
                         this.project.read_at = Some(started);
                         this.remember(&workspace);
-                        let was_outdated = this.operations.has_been_read(started);
+                        let was_outdated = this
+                            .operations
+                            .has_been_read(started, |repo| workspace.find(repo).is_some());
                         let is_same = this.project.workspace() == Some(&workspace);
                         if is_quiet && is_same && !was_outdated {
                             // Branch atau stash bisa berubah tanpa terlihat di
@@ -173,12 +191,25 @@ impl Gitok {
         });
     }
 
+    pub(super) fn changing_files_here(&self) -> bool {
+        self.operations
+            .is_changing_files(|repo| self.project.contains(repo))
+    }
+
     /// Catat proyek yang baru dibuka, sekali saja.
     fn remember(&mut self, workspace: &Workspace) {
         if !std::mem::replace(&mut self.project.is_remembered, true) {
             let replaces = self.project.replaces.take();
             let root = &workspace.root().path;
             self.chooser.projects.opened(root, replaces.as_deref());
+            // Tunggu sampai git menyebut akar yang sebenarnya. Folder yang
+            // dipilih bisa berupa subfolder atau symlink. Worktree yang
+            // diminta secara khusus mendahului pilihan yang diingat.
+            if self.navigation.repo().is_none()
+                && let Some(repo) = self.chooser.selections.get(root)
+            {
+                self.navigation.go_to(repo.clone());
+            }
         }
     }
 
@@ -189,6 +220,16 @@ impl Gitok {
         if selected.is_none_or(|repo| workspace.find(repo).is_none()) {
             self.navigation.go_to(workspace.root().path.clone());
             self.clear_names(window, cx);
+        }
+        if self.project.workspace().is_none()
+            && let Some(ix) = workspace
+                .repos
+                .iter()
+                .position(|repo| self.navigation.repo() == Some(&repo.path))
+        {
+            self.repositories_place
+                .scroll
+                .scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         self.project.workspace = Some(workspace);
         if let Some(before) = before {

@@ -1,0 +1,416 @@
+//! Command Palette. Dialog GPUI menjaga fokus di kotak pencarian dan
+//! mengembalikannya ke pemicu sesudah ditutup.
+
+mod search;
+
+use std::path::PathBuf;
+
+use gitok_core::{Area, Commit, RepoState};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Task, WeakEntity, Window,
+    component::{
+        ActiveTheme as _, Disableable as _, WindowExt as _,
+        command::{Command, CommandItem, CommandState},
+        dialog::{DialogEntrance, DialogId},
+        h_flex,
+    },
+    div, px,
+};
+
+use super::{
+    Gitok,
+    navigation::Page,
+    queue::{Action, Kind},
+    revision::Edit,
+};
+use crate::{platform::shortcuts, theme};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Actions,
+    Files,
+    Commits,
+}
+
+#[derive(Clone)]
+enum Choice {
+    Find(Mode),
+    Open,
+    Projects,
+    Settings,
+    Refresh,
+    Page(Page),
+    Git(Box<Action>),
+    ToggleAll(Area),
+    Review(Edit),
+    File(PathBuf, Option<Area>),
+    Commit(Box<Commit>),
+}
+
+struct Entry {
+    label: String,
+    detail: String,
+    key: Option<&'static str>,
+    blocked: Option<&'static str>,
+    choice: Choice,
+}
+
+impl Entry {
+    fn new(label: impl Into<String>, choice: Choice) -> Self {
+        Self {
+            label: label.into(),
+            detail: String::new(),
+            key: None,
+            blocked: None,
+            choice,
+        }
+    }
+
+    fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    fn blocked(mut self, reason: Option<&'static str>) -> Self {
+        self.blocked = reason;
+        self
+    }
+
+    fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    fn item(&self) -> CommandItem {
+        let label = self.label.clone();
+        let detail = self
+            .blocked
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.detail.clone());
+        let key = self.key.map(shortcuts::label);
+        CommandItem::new()
+            .label(label.clone())
+            .disabled(self.blocked.is_some())
+            .child(move |_, cx| {
+                let dim = cx.theme().muted_foreground;
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .text_size(theme::text(13.))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .child(
+                        div()
+                            .max_w_2_3()
+                            .truncate()
+                            .text_size(theme::MEDIUM)
+                            .text_color(dim)
+                            .child(detail.clone()),
+                    )
+                    .children(key.clone().map(|key| {
+                        div()
+                            .flex_none()
+                            .text_size(theme::MEDIUM)
+                            .text_color(dim)
+                            .child(key)
+                    }))
+            })
+    }
+}
+
+pub(super) struct Palette {
+    owner: WeakEntity<Gitok>,
+    repo: Option<PathBuf>,
+    dialog: Option<DialogId>,
+    pub(super) state: Entity<CommandState>,
+    mode: Mode,
+    files: Vec<search::File>,
+    commits: Vec<Commit>,
+    loading: Option<Task<()>>,
+    problem: Option<String>,
+}
+
+impl Gitok {
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .palette
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some()
+        {
+            return;
+        }
+        let owner = cx.entity();
+        let repo = self.navigation.repo().cloned();
+        let palette = cx.new(|cx| {
+            // Alasan penolakan dapat berubah saat Git selesai bekerja.
+            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+            Palette {
+                owner: owner.downgrade(),
+                repo,
+                dialog: None,
+                state: cx.new(|cx| CommandState::new(window, cx)),
+                mode: Mode::Actions,
+                files: Vec::new(),
+                commits: Vec::new(),
+                loading: None,
+                problem: None,
+            }
+        });
+        self.palette = Some(palette.downgrade());
+        let content = palette.clone();
+        let id = window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .width(px(560.))
+                .centered()
+                .close_button(false)
+                .entrance(DialogEntrance::Fade)
+                .p_0()
+                .child(content.clone())
+        });
+        palette.update(cx, |palette, cx| {
+            palette.dialog = Some(id);
+            window.focus(&palette.state.focus_handle(cx), cx);
+        });
+    }
+
+    /// Gunakan pembuat tindakan dan alasan penolakan yang sama dengan tombol.
+    fn commands(&self, cx: &App) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        let selected = self.selected_repo().filter(|_| !self.is_covered());
+        if let Some(status) = selected.and_then(|repo| repo.status()) {
+            entries.push(Entry::new("Find files", Choice::Find(Mode::Files)));
+            entries.push(
+                Entry::new("Find commits", Choice::Find(Mode::Commits))
+                    .blocked(status.branch.oid.is_none().then_some("No commits yet")),
+            );
+        }
+        entries.push(Entry::new("Open folder", Choice::Open).key(shortcuts::OPEN_FOLDER));
+        entries.push(Entry::new("Projects", Choice::Projects));
+        entries.push(Entry::new("Settings", Choice::Settings).key(shortcuts::SETTINGS));
+        if self.project.folder().is_some() {
+            entries.push(Entry::new("Refresh", Choice::Refresh).key(shortcuts::REFRESH));
+        }
+        let Some(repo) = selected else { return entries };
+        let git = |name: &str, action: Action| {
+            let reason = self.refusal_of(&repo.path, &action);
+            Entry::new(name, Choice::Git(Box::new(action))).blocked(reason)
+        };
+        if repo.state == RepoState::Uninitialized {
+            entries.push(git(
+                "Initialize submodule",
+                Action::Initialize(repo.clone()),
+            ));
+        }
+        let Some(status) = repo.status() else {
+            return entries;
+        };
+        for page in Page::ALL {
+            entries.push(Entry::new(
+                format!("Show {}", page.title()),
+                Choice::Page(page),
+            ));
+        }
+        match self.navigation.page() {
+            Page::Changes => {
+                if let Some(action) = self.new_commit(cx) {
+                    entries.push(git("Commit", action).key(shortcuts::COMMIT));
+                }
+                let agent = self.settings.agent();
+                if let Some(action) = self.new_auto_commit(&repo.path, agent, cx) {
+                    let writer = agent.map_or_else(
+                        || "Without AI".into(),
+                        |a| format!("Send diff to {}", a.name()),
+                    );
+                    entries.push(git("Auto Commit", action).detail(writer));
+                }
+                for (area, name) in [(Area::Unstaged, "Stage all"), (Area::Staged, "Unstage all")] {
+                    let count = status.changes(area).len();
+                    let blocked = self
+                        .refusal(&repo.path, Kind::Edit)
+                        .or(match (area, count) {
+                            (Area::Unstaged, 0) => Some("No changes to stage"),
+                            (Area::Staged, 0) => Some("Nothing is staged"),
+                            _ => None,
+                        });
+                    entries.push(
+                        Entry::new(name, Choice::ToggleAll(area))
+                            .detail(count.to_string())
+                            .blocked(blocked),
+                    );
+                }
+            }
+            Page::Branches => entries.push(git("Create branch", self.new_branch(cx))),
+            Page::Stashes if self.navigation.tab().commit.is_none() => {
+                entries.push(git("Stash changes", self.new_stash(cx)));
+            }
+            Page::Worktrees => {
+                if let Some(action) = self.new_worktree(cx) {
+                    entries.push(git("Create worktree", action));
+                }
+            }
+            _ => {}
+        }
+        for edit in Edit::ALL {
+            entries.push(
+                Entry::new(edit.title(), Choice::Review(edit))
+                    .blocked(self.refusal(&repo.path, Kind::Rewrite)),
+            );
+        }
+        for remote in self.remote_actions(repo, status) {
+            entries.push(git(remote.name, remote.action).detail(status.branch.label()));
+        }
+        entries
+    }
+}
+
+impl Palette {
+    fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.dialog else { return };
+        if !self
+            .owner
+            .read_with(cx, |app, _| self.repo.as_ref() == app.navigation.repo())
+            .unwrap_or(false)
+        {
+            self.dialog = None;
+            window.close_dialog_by_id(id, cx);
+            return;
+        }
+        if let Choice::Find(mode) = choice {
+            self.start_search(mode, window, cx);
+            return;
+        }
+        self.dialog = None;
+        window.close_dialog_by_id(id, cx);
+        let _ = self.owner.update(cx, |app, owner| {
+            app.palette = None;
+            match choice {
+                Choice::Open => app.choose_folder(None, window, owner),
+                Choice::Projects => app.open_chooser(window, owner),
+                Choice::Settings => app.open_settings(owner),
+                Choice::Refresh => app.reload(window, owner),
+                Choice::Page(page) => app.show_page(page, owner),
+                Choice::Review(edit) => app.review(edit, window, owner),
+                Choice::Git(action) => app.act_here(Some(*action), window, owner),
+                Choice::ToggleAll(area) => app.toggle_all(area, window, owner),
+                Choice::File(path, area) => app.show_found_file(path, area, window, owner),
+                Choice::Commit(commit) => {
+                    app.show_page(Page::History, owner);
+                    app.open_details(*commit, None, owner);
+                }
+                Choice::Find(_) => unreachable!(),
+            }
+        });
+    }
+}
+
+impl Render for Palette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.state.read(cx).query(cx);
+        let mut entries = match self.mode {
+            Mode::Actions => self
+                .owner
+                .read_with(cx, Gitok::commands)
+                .unwrap_or_default(),
+            Mode::Files => self.matching_files(&query),
+            Mode::Commits => self
+                .commits
+                .iter()
+                .map(|commit| {
+                    Entry::new(&commit.subject, Choice::Commit(Box::new(commit.clone())))
+                        .detail(format!("{} · {}", commit.short_oid(), commit.author))
+                })
+                .collect(),
+        };
+        // "Commit" yang belum bisa dipakai tidak boleh memilih "Auto Commit"
+        // atau "Find commits" sebagai gantinya.
+        if self.mode == Mode::Actions
+            && entries
+                .iter()
+                .any(|entry| entry.label.eq_ignore_ascii_case(query.trim()))
+        {
+            entries.retain(|entry| entry.label.eq_ignore_ascii_case(query.trim()));
+        }
+        let more = self.mode != Mode::Actions && entries.len() > search::LIMIT;
+        if more {
+            entries.truncate(search::LIMIT);
+        }
+        let (title, placeholder, empty) = match self.mode {
+            Mode::Actions => ("Command Palette", "Find a command…", "No matching commands"),
+            Mode::Files => ("Files", "Search by file name or path…", "No matching files"),
+            Mode::Commits => (
+                "Commits",
+                "Search by message or commit hash…",
+                "No matching commits",
+            ),
+        };
+        let empty = if self.loading.is_some() {
+            "Searching…".to_owned()
+        } else {
+            self.problem.clone().unwrap_or_else(|| empty.into())
+        };
+        let mode = self.mode;
+        let this = cx.entity().downgrade();
+        let typing = this.clone();
+        let owner = self
+            .owner
+            .read_with(cx, |app, _| app.selected_repo().map(|repo| repo.name()))
+            .ok()
+            .flatten();
+        let heading = owner.map_or_else(|| title.to_owned(), |repo| format!("{title}  ·  {repo}"));
+        let heading = if more {
+            format!("{heading}  ·  First {} results", search::LIMIT)
+        } else {
+            heading
+        };
+        Command::new(&self.state)
+            .h(px(340.))
+            .bordered(false)
+            .aria_label(title)
+            .placeholder(placeholder)
+            .max_h(px(268.))
+            .filterable(mode == Mode::Actions)
+            .items(entries.iter().map(Entry::item))
+            .empty(move |_, _, cx| {
+                div()
+                    .p_3()
+                    .text_size(theme::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(empty.clone())
+            })
+            .footer(move |_, _, cx| {
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .text_size(theme::SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().min_w_0().truncate().child(heading.clone()))
+                    .child("↑ ↓  Select     Enter  Open     Esc  Clear or close")
+            })
+            .on_query(move |value, _, cx| {
+                let _ = typing.update(cx, |palette, cx| {
+                    if palette.mode == mode {
+                        if mode == Mode::Commits {
+                            palette.find_commits(value.to_owned(), cx);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .on_confirm(move |index, window, cx| {
+                let Some(entry) = entries.get(index.row).filter(|item| item.blocked.is_none())
+                else {
+                    return;
+                };
+                let _ = this.update(cx, |palette, cx| {
+                    if palette.mode == mode && palette.state.read(cx).query(cx) == query {
+                        palette.choose(entry.choice.clone(), window, cx);
+                    }
+                });
+            })
+    }
+}

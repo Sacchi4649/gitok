@@ -70,7 +70,7 @@ type Key<'a> = (Area, Option<&'a Path>);
 
 impl Row {
     /// Yang membuatnya baris yang sama di status berikutnya.
-    fn key(&self) -> Key<'_> {
+    pub(super) fn key(&self) -> Key<'_> {
         match self {
             Self::Group { area, .. } => (*area, None),
             Self::File { area, change } | Self::Submodule { area, change, .. } => {
@@ -464,7 +464,7 @@ impl Gitok {
         }
     }
 
-    fn toggle_all(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_all(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let changes = self
             .selected_repo()
             .and_then(|repo| repo.status())

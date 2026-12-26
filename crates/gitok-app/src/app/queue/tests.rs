@@ -5,6 +5,12 @@ use tempfile::TempDir;
 
 use super::*;
 
+impl Operations {
+    fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
+        self.enqueue(Job::new(Path::new("proyek"), repo, action))
+    }
+}
+
 fn target(branch: &str) -> PushTarget {
     PushTarget {
         branch: branch.into(),
@@ -60,7 +66,7 @@ fn one_repository_works_in_the_order_of_the_clicks() {
 
     for left in [&["unstage", "commit"][..], &["commit"], &[]] {
         let finished = all.finish(&lane, Ending::Done);
-        all.has_been_read(Instant::now());
+        all.has_been_read(Instant::now(), |_| true);
         assert_eq!(names(&all, &lane), left);
         assert_eq!(finished.is_stale, left.is_empty());
         assert!(finished.dropped.is_empty() && finished.then.is_none());
@@ -103,6 +109,10 @@ fn every_action_knows_what_it_has_to_wait_for() {
     const ALL: [Kind; 11] = [
         Edit, Compose, Commit, Checkout, Initialize, Stash, DropStash, Pull, Fetch, Push, Worktree,
     ];
+    for kind in ALL.into_iter().chain([Rewrite]) {
+        assert!(kind.excludes(Rewrite));
+        assert!(Rewrite.excludes(kind));
+    }
     let moving = [Compose, Commit, Checkout, Initialize, Pull, Fetch, Push];
     // Yang tidak boleh menyusul selama yang di kiri belum selesai.
     for (active, refused) in [
@@ -151,10 +161,13 @@ fn nothing_uses_what_was_shown_before_the_last_commit() {
     let waiting = Some(OUTDATED);
     assert_eq!(ask(&all, "a"), [waiting, waiting, waiting, None]);
     assert_eq!(ask(&all, "b"), [None; 4]);
-    // Yang mulai dibaca sebelum commit selesai belum tentu memuatnya.
-    assert!(!all.has_been_read(before));
+    // Membaca proyek lain tidak menyegarkan repo ini.
+    assert!(!all.has_been_read(Instant::now(), |repo| repo == Path::new("b")));
     assert_eq!(ask(&all, "a"), [waiting, waiting, waiting, None]);
-    assert!(all.has_been_read(Instant::now()));
+    // Yang mulai dibaca sebelum commit selesai belum tentu memuatnya.
+    assert!(!all.has_been_read(before, |_| true));
+    assert_eq!(ask(&all, "a"), [waiting, waiting, waiting, None]);
+    assert!(all.has_been_read(Instant::now(), |_| true));
     assert_eq!(ask(&all, "a"), [None; 4]);
 
     // Yang gagal tidak mengubah apa pun, jadi bisa langsung diulangi.
@@ -180,7 +193,8 @@ fn quick_actions_never_mention_their_progress() {
 
 #[test]
 fn success_is_told_in_the_words_of_the_request() {
-    let told = |action, outcome| Job::new("a".into(), action).success(&outcome);
+    let told =
+        |action, outcome| Job::new(Path::new("proyek"), "a".into(), action).success(&outcome);
     let sent = || Action::Push(target("main"));
     let committed = Outcome::Committed(Some("1a2b3c4".into()));
     assert_eq!(told(commit(), committed).unwrap(), "Committed 1a2b3c4");
@@ -299,15 +313,24 @@ fn push_all_goes_one_by_one_and_stops_at_a_failure() {
         Some(format!("{} {turn}", repo.display()))
     };
     assert_eq!(turn(&all).unwrap(), "inti 1 of 3");
+    assert!(
+        all.push_all(vec![("lain".into(), target("lain"))])
+            .is_none()
+    );
     assert_eq!(all.waiting(), 2);
     // Yang menunggu giliran tidak boleh didahului.
     assert_eq!(all.refusal("app".as_ref(), Kind::Pull), Some(IN_PUSH_ALL));
+    assert_eq!(
+        all.refusal("app".as_ref(), Kind::Rewrite),
+        Some(IN_PUSH_ALL)
+    );
     assert_eq!(all.refusal("app".as_ref(), Kind::Edit), None);
 
     let finished = all.finish(&first, Ending::Done);
     assert!(!finished.turn.unwrap().is_last());
     let then = finished.then.unwrap();
     assert_eq!(then.repo, Path::new("libs"));
+    assert_eq!(then.project, Path::new("proyek"));
     let second = all.enqueue(then).unwrap();
     assert_eq!(turn(&all).unwrap(), "libs 2 of 3");
     let finished = all.finish(&second, Ending::Stopped);
@@ -386,7 +409,7 @@ fn nothing_new_is_accepted_while_closing() {
     assert!(all.is_idle() && all.is_closing());
 
     all.keep_open();
-    all.has_been_read(Instant::now());
+    all.has_been_read(Instant::now(), |_| true);
     assert_eq!(all.refusal("a".as_ref(), Kind::Edit), None);
 }
 
@@ -438,6 +461,26 @@ fn repository() -> TempDir {
 fn status(dir: &Path) -> RepoStatus {
     let workspace = Workspace::open(dir).unwrap();
     workspace.root().status().unwrap().clone()
+}
+
+#[test]
+fn rewrites_hold_auto_fetch_without_reporting_a_remote_connection() {
+    let temp = repository();
+    let repo = temp.path();
+    let revision = Arc::new(Revision::read(repo, &status(repo).branch).unwrap());
+    for action in [
+        Action::Amend(revision.clone(), "new".into()),
+        Action::UndoCommit(revision),
+    ] {
+        let mut operations = Operations::default();
+        assert!(!action.exchanges());
+        let lane = operations.add(repo.to_owned(), action).unwrap();
+        assert!(operations.blocks_auto_fetch(repo));
+        assert!(!operations.blocks_auto_fetch(&repo.join("other")));
+        operations.finish(&lane, Ending::Done);
+        assert!(!operations.blocks_auto_fetch(repo));
+        assert_eq!(operations.refusal(repo, Kind::Rewrite), Some(OUTDATED));
+    }
 }
 
 /// Remote bernama `name` beserta dua klonnya, dengan satu commit bersama.

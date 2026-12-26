@@ -24,9 +24,17 @@ const NOTHING_TO_STASH: &str = "There is nothing to stash";
 
 /// Alasan yang berlaku untuk semua tindakan golongan `kind` di repo ini.
 pub(super) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
+    if kind == Kind::Rewrite {
+        if status.branch.oid.is_none() {
+            return Some("No commits yet");
+        }
+        if status.lock.is_some() {
+            return Some("Wait for the Git lock to be released");
+        }
+    }
     if !matches!(
         kind,
-        Kind::Compose | Kind::Commit | Kind::Checkout | Kind::Pull | Kind::Stash
+        Kind::Compose | Kind::Commit | Kind::Rewrite | Kind::Checkout | Kind::Pull | Kind::Stash
     ) {
         return None;
     }
@@ -56,6 +64,12 @@ pub(super) fn incomplete(
 ) -> Option<&'static str> {
     let has_commits = status.branch.oid.is_some();
     match action {
+        Action::Amend(revision, _) | Action::UndoCommit(revision)
+            if status.branch.oid.as_deref() != Some(revision.oid()) =>
+        {
+            Some("Review the new last commit first")
+        }
+        Action::Amend(_, message) if message.trim().is_empty() => Some(NO_MESSAGE),
         Action::Commit { message, .. } => first([
             (
                 status.staged.is_empty() && !is_ready_without_changes(status),

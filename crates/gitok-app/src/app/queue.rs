@@ -12,7 +12,7 @@ use std::{
 
 use gitok_core::{
     Agent, BranchEntry, Cancel, Change, GitError, Hunk, Ongoing, Pulled, PushTarget, RepoNode,
-    Restored, Scope, Stash,
+    Restored, Revision, Scope, Stash,
 };
 
 use super::auto_commit::compose;
@@ -32,6 +32,8 @@ pub(super) enum Action {
         /// Operasi yang belum selesai saat pengguna menekan tombolnya.
         during: Option<Ongoing>,
     },
+    Amend(Arc<Revision>, String),
+    UndoCommit(Arc<Revision>),
     /// Auto Commit: susun pesan untuk kotak pesan di repo ini.
     Compose {
         scope: Scope,
@@ -109,6 +111,7 @@ pub(super) enum Kind {
     /// Menyusun pesan untuk Auto Commit. Repo hanya dibaca.
     Compose,
     Commit,
+    Rewrite,
     /// Memindahkan HEAD ke branch atau commit lain.
     Checkout,
     Initialize,
@@ -145,6 +148,7 @@ impl Kind {
             Self::Compose => Lane::Message,
             Self::Edit
             | Self::Commit
+            | Self::Rewrite
             | Self::Checkout
             | Self::Initialize
             | Self::Stash
@@ -161,13 +165,19 @@ impl Kind {
     fn moves_head(self) -> bool {
         matches!(
             self,
-            Self::Commit | Self::Checkout | Self::Initialize | Self::Pull
+            Self::Commit | Self::Rewrite | Self::Checkout | Self::Initialize | Self::Pull
         )
     }
 
     /// `new` tidak boleh menyusul di repo yang sama selama `self` belum selesai.
     fn excludes(self, new: Self) -> bool {
+        // Persetujuan berlaku hanya untuk HEAD, index, dan remote yang
+        // ditinjau. Jangan mengantrekan operasi lain di sela-selanya.
+        if self == Self::Rewrite {
+            return true;
+        }
         match new {
+            Self::Rewrite => true,
             Self::Edit => false,
             // Yang dibaca harus sudah termasuk semua yang diminta sebelumnya.
             Self::Compose => matches!(self.lane(), Lane::Files | Lane::Message),
@@ -186,6 +196,7 @@ impl Kind {
         match self {
             Self::Edit => "Wait for your last change to finish",
             Self::Compose => "Wait for Auto Commit to finish",
+            Self::Rewrite => "Wait for the last commit to be updated",
             Self::Commit => "Wait for the commit to finish",
             Self::Checkout => "Wait for the checkout to finish",
             Self::Initialize => "Wait for the submodule to finish initializing",
@@ -213,6 +224,7 @@ impl Action {
             | Self::DiscardHunk(..) => Kind::Edit,
             Self::Compose { .. } => Kind::Compose,
             Self::Commit { .. } => Kind::Commit,
+            Self::Amend(..) | Self::UndoCommit(_) => Kind::Rewrite,
             Self::Switch(_) | Self::CreateBranch(_) | Self::UpdateSubmodule { .. } => {
                 Kind::Checkout
             }
@@ -231,6 +243,12 @@ impl Action {
         self.kind().uses_remote() || matches!(self, Self::UpdateSubmodule { .. })
     }
 
+    /// Amend dan Undo juga memerlukan status publikasi yang stabil selama
+    /// pemeriksaan terakhir, walau tidak menghubungi remote.
+    pub(super) fn blocks_auto_fetch(&self) -> bool {
+        self.exchanges() || self.kind() == Kind::Rewrite
+    }
+
     /// Menghentikan yang lain bisa meninggalkan file setengah jadi.
     fn can_cancel(&self) -> bool {
         let kind = self.kind();
@@ -247,6 +265,10 @@ impl Action {
             Self::StageHunk(change, hunk) => gitok_core::stage_hunk(repo, change, hunk),
             Self::UnstageHunk(change, hunk) => gitok_core::unstage_hunk(repo, change, hunk),
             Self::DiscardHunk(change, hunk) => gitok_core::discard_hunk(repo, change, hunk),
+            Self::Amend(revision, message) => {
+                return revision.amend(repo, message).map(Outcome::Committed);
+            }
+            Self::UndoCommit(revision) => revision.undo(repo),
             Self::Commit { message, during } => {
                 let committed = gitok_core::commit(repo, message, *during, cancel);
                 return committed.map(Outcome::Committed);
@@ -286,6 +308,8 @@ impl Action {
                 Some(Agent::Hermes) => "Hermes is writing the message",
             },
             Self::Commit { .. } => "Committing",
+            Self::Amend(..) => "Amending the last commit",
+            Self::UndoCommit(_) => "Undoing the last commit",
             Self::Fetch => "Fetching",
             Self::Pull { .. } => "Pulling",
             Self::Push(_) => "Pushing",
@@ -308,6 +332,8 @@ impl Action {
             Self::Unstage(_) | Self::UnstageHunk(..) => "unstage",
             Self::Discard(_) | Self::DiscardHunk(..) => "discard",
             Self::Commit { .. } => "commit",
+            Self::Amend(..) => "amend the last commit",
+            Self::UndoCommit(_) => "undo the last commit",
             Self::Compose { .. } => "auto commit",
             Self::Fetch => "fetch",
             Self::Pull { .. } => "pull",
@@ -328,6 +354,8 @@ impl Action {
 
 /// Satu tindakan yang sudah diterima.
 pub(super) struct Job {
+    /// Akar proyek saat diminta. Jalur antrean tetap berdasarkan repo.
+    pub(super) project: PathBuf,
     pub(super) repo: PathBuf,
     pub(super) action: Action,
     /// Saat pengguna memintanya, termasuk langkah-langkah sebelumnya.
@@ -345,8 +373,9 @@ pub(super) const QUIET: Duration = Duration::from_millis(150);
 const SLOW: Duration = Duration::from_secs(10);
 
 impl Job {
-    fn new(repo: PathBuf, action: Action) -> Self {
+    pub(super) fn new(project: &Path, repo: PathBuf, action: Action) -> Self {
         Self {
+            project: project.to_owned(),
             repo,
             action,
             asked: Instant::now(),
@@ -361,7 +390,7 @@ impl Job {
     fn followed_by(&self, repo: PathBuf, action: Action) -> Self {
         Self {
             asked: self.asked,
-            ..Self::new(repo, action)
+            ..Self::new(&self.project, repo, action)
         }
     }
 
@@ -375,8 +404,28 @@ impl Job {
         let text = match (&self.action, outcome) {
             (_, Outcome::Committed(hash)) => {
                 let hash = hash.as_deref().map(|hash| format!(" {hash}"));
-                format!("Committed{}", hash.unwrap_or_default())
+                let label = if matches!(self.action, Action::Amend(..)) {
+                    "Amended"
+                } else {
+                    "Committed"
+                };
+                format!("{label}{}", hash.unwrap_or_default())
             }
+            (Action::UndoCommit(revision), Outcome::Done) => {
+                format!("Undid {} · Files kept", &revision.oid()[..7])
+            }
+            (Action::CreateBranch(branch), Outcome::Done) => format!("Created branch {branch}"),
+            (Action::Switch(branch), Outcome::Done) => {
+                format!("Switched to {}", branch.local_name())
+            }
+            (Action::Stash(_), Outcome::Done) => "Stashed changes".into(),
+            (Action::ApplyStash(_) | Action::PopStash(_), Outcome::Done) => "Applied stash".into(),
+            (Action::DropStash(_), Outcome::Done) => "Deleted stash".into(),
+            (Action::Initialize(_), Outcome::Done) => "Initialized submodule".into(),
+            (Action::AddWorktree { branch, .. }, Outcome::Done) => {
+                format!("Created worktree for {branch}")
+            }
+            (Action::RemoveWorktree(_), Outcome::Done) => "Removed worktree".into(),
             (Action::Fetch, _) => "Fetched from the remote".into(),
             (Action::Pull { branch, then_push }, Outcome::Pulled(_)) if !then_push => {
                 format!("Pulled {branch} from the remote")
@@ -496,7 +545,9 @@ impl Operations {
         if self.is_closing {
             return Some(IS_CLOSING);
         }
-        if new.uses_remote() && self.push_all.iter().any(|(waiting, _)| waiting == repo) {
+        if (new.uses_remote() || new == Kind::Rewrite)
+            && self.push_all.iter().any(|(waiting, _)| waiting == repo)
+        {
             return Some(IN_PUSH_ALL);
         }
         if new == Kind::Initialize && self.kinds(None).any(|kind| kind == Kind::Initialize) {
@@ -515,17 +566,24 @@ impl Operations {
         uses_it && self.outdated.contains_key(repo)
     }
 
-    /// Semua repo sudah dibaca ulang, dimulai pada `started`. `true` bila ada
+    /// Repo dalam proyek ini sudah dibaca ulang sejak `started`. `true` bila ada
     /// tindakan yang karenanya bisa dipakai lagi.
-    pub(super) fn has_been_read(&mut self, started: Instant) -> bool {
+    pub(super) fn has_been_read(
+        &mut self,
+        started: Instant,
+        contains: impl Fn(&Path) -> bool,
+    ) -> bool {
         let count = self.outdated.len();
-        self.outdated.retain(|_, finished| *finished > started);
+        self.outdated
+            .retain(|repo, finished| *finished > started || !contains(repo));
         self.outdated.len() < count
     }
 
     /// Git sedang mengubah file atau area stage, atas permintaan Gitok.
-    pub(super) fn is_changing_files(&self) -> bool {
-        self.lanes.keys().any(|(_, lane)| *lane == Lane::Files)
+    pub(super) fn is_changing_files(&self, contains: impl Fn(&Path) -> bool) -> bool {
+        self.lanes
+            .keys()
+            .any(|(repo, lane)| *lane == Lane::Files && contains(repo))
     }
 
     fn kinds(&self, repo: Option<&Path>) -> impl Iterator<Item = Kind> {
@@ -535,10 +593,10 @@ impl Operations {
             .flat_map(|(_, queue)| queue.iter().map(|job| job.action.kind()))
     }
 
-    /// Ada yang sedang atau akan bertukar commit di `repo`.
-    pub(super) fn is_exchanging(&self, repo: &Path) -> bool {
+    /// Ada tindakan di `repo` yang perlu didahulukan oleh Auto Fetch.
+    pub(super) fn blocks_auto_fetch(&self, repo: &Path) -> bool {
         let mut queues = self.lanes.iter().filter(|((path, _), _)| path == repo);
-        queues.any(|(_, queue)| queue.iter().any(|job| job.action.exchanges()))
+        queues.any(|(_, queue)| queue.iter().any(|job| job.action.blocks_auto_fetch()))
     }
 
     pub(super) fn is_doing(&self, repo: &Path, kind: Kind) -> bool {
@@ -554,11 +612,6 @@ impl Operations {
 
     /// Masukkan ke antrean tanpa memeriksa aturannya; itu tugas pemanggil.
     /// Mengembalikan jalurnya bila belum ada yang mengerjakannya.
-    pub(super) fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
-        self.enqueue(Job::new(repo, action))
-    }
-
-    /// Seperti [`Self::add`], untuk langkah berikutnya dari sebuah permintaan.
     pub(super) fn enqueue(&mut self, job: Job) -> Option<LaneKey> {
         let lane = (job.repo.clone(), job.action.kind().lane());
         let queue = self.lanes.entry(lane.clone()).or_default();
@@ -644,6 +697,9 @@ impl Operations {
         &mut self,
         targets: Vec<(PathBuf, PushTarget)>,
     ) -> Option<(PathBuf, Action)> {
+        if !self.push_all.is_empty() {
+            return None;
+        }
         self.push_all_total = targets.len();
         self.push_all = targets.into();
         self.next_push()
