@@ -12,7 +12,10 @@ use gpui_kit::{
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Position, RenderOnce,
     Rgba, Style, Styled as _, Window,
-    base::motion::{Interpolate, Transition, transition},
+    base::{
+        self, ReduceMotionPreference,
+        motion::{Interpolate, Transition, transition},
+    },
     component::ActiveTheme as _,
     div, fill, px,
 };
@@ -30,6 +33,22 @@ const APPEAR: Duration = Duration::from_millis(120);
 const RESULT: Duration = Duration::from_millis(140);
 /// Sorotan pada yang baru saja berpindah.
 const FLASH: Duration = Duration::from_millis(180);
+
+/// Selalu kurangi gerak, atau ikuti preferensi sistem.
+pub(crate) fn reduce(always: bool, cx: &mut App) {
+    let preference = if always {
+        ReduceMotionPreference::Reduce
+    } else {
+        ReduceMotionPreference::System
+    };
+    base::set_reduce_motion_preference(preference, cx);
+}
+
+/// Baca ulang preferensi sistem, yang bisa berubah selagi Gitok terbuka. Pilihan
+/// pengguna di Gitok tetap didahulukan.
+pub(crate) fn follow_system(cx: &mut App) {
+    base::apply_system_reduce_motion(cx);
+}
 
 /// Awal sebuah gerak yang hanya terjadi sekali. Disimpan bersama datanya, jadi
 /// menggambar ulang, mengubah ukuran, atau menggulir tidak mengulanginya.

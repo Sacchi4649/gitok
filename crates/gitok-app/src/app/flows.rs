@@ -8,13 +8,16 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
 use gitok_core::{Agent, Area, Change, RepoStatus};
 use gpui_kit::{
-    AsyncWindowContext, Context, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, WeakEntity,
-    Window,
+    AsyncWindowContext, Context, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
+    ScrollStrategy, WeakEntity, Window,
+    base::{ReduceMotionPreference, set_reduce_motion_preference},
+    px,
 };
 
 use super::{
@@ -26,7 +29,12 @@ use super::{
     notice::{self, Place},
     queue::Action,
 };
-use crate::{check, platform::folders, settings::Settings};
+use crate::{
+    check,
+    components::ROW,
+    platform::{folders, shortcuts},
+    settings::Settings,
+};
 
 /// Berisi lama jeda dan potongan perintah git yang harus diperlambat.
 const SLOW_GIT: &str = "GITOK_SLOW_GIT";
@@ -37,6 +45,9 @@ const SLOW: Duration = Duration::from_secs(2);
 /// Yang lebih lama dari ini dianggap tidak akan pernah selesai.
 const PATIENCE: Duration = Duration::from_secs(40);
 const PAUSE: Duration = Duration::from_millis(50);
+
+/// Berapa kali seluruh jendela sudah digambar.
+pub(super) static DRAWN: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
     cx.spawn_in(window, async move |gitok, cx| {
@@ -73,8 +84,11 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         sync_with_conflicts(&mut flow, &repos).await;
         push_all(&mut flow, &repos).await;
         discard(&mut flow, &repos).await;
+        in_a_hurry(&mut flow, &repos).await;
+        long_list(&mut flow, &repos.inti).await;
         pages(&mut flow, &repos).await;
         settings(&mut flow).await;
+        motion(&mut flow, &repos).await;
         println!("Flows finished, {} failed.", flow.failures);
         process::exit(i32::from(flow.failures > 0));
     })
@@ -717,6 +731,123 @@ async fn discard(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
+/// Ditekan lagi sebelum yang sebelumnya selesai.
+async fn in_a_hurry(flow: &mut Flow<'_>, repos: &Repos) {
+    let all = [&repos.root, &repos.inti, &repos.auth];
+    let own = |repo: &Path| {
+        let name = repo.file_name().unwrap_or_default();
+        PathBuf::from(format!("milik-{}.txt", name.display()))
+    };
+    for repo in all {
+        fs::write(repo.join(own(repo)), "baru\n").expect("file uji");
+    }
+    flow.reload().await;
+    flow.slow_down(&[" diff "]);
+    for repo in all.into_iter().cycle().take(12) {
+        flow.select(repo);
+        flow.open_file(&own(repo));
+        flow.draw();
+    }
+    flow.slow_started().await;
+    flow.slow_finished().await;
+    let last = &repos.auth;
+    let (shown, path) = flow.with(|this, _, cx| {
+        let opened = this.navigation.tab().file.as_ref();
+        let path = opened.and_then(|opened| opened.shown_path(cx));
+        (this.navigation.repo().cloned(), path)
+    });
+    flow.check(
+        "switching repositories quickly shows the last one, with its own file",
+        shown.as_ref() == Some(last) && path.as_deref().map(Path::new) == Some(own(last).as_path()),
+        format_args!("{shown:?}, {path:?}"),
+    );
+
+    let count = |repo: &Path| git(repo, &["rev-list", "--count", "HEAD"]);
+    let before = count(last);
+    flow.stage(last).await;
+    flow.write(last, "Sekali saja");
+    for _ in 0..3 {
+        flow.press(shortcuts::COMMIT);
+    }
+    flow.idle().await;
+    let (after, error) = (count(last), flow.error());
+    let [first, second] = [&before, &after].map(|count| count.parse::<usize>().unwrap_or(0));
+    flow.check(
+        "pressing commit three times makes one commit",
+        second == first + 1 && error.is_empty(),
+        format_args!("{before} → {after}, error {error:?}"),
+    );
+    for repo in [&repos.root, &repos.inti] {
+        fs::remove_file(repo.join(own(repo))).expect("file uji");
+    }
+    flow.reload().await;
+}
+
+/// Stage beruntun dengan keyboard di tengah daftar yang sudah digulir.
+async fn long_list(flow: &mut Flow<'_>, repo: &Path) {
+    /// Baris pertama adalah judulnya, jadi ini file ke-30.
+    const START: usize = 30;
+    let folder = repo.join("panjang");
+    fs::create_dir(&folder).expect("folder uji");
+    for ix in 1..=80 {
+        fs::write(folder.join(format!("{ix:02}.txt")), "baru\n").expect("file uji");
+    }
+    flow.select(repo);
+    flow.reload().await;
+    flow.with(|this, window, cx| {
+        let place = &this.navigation.tab().changes_place;
+        place.scroll.scroll_to_item(START, ScrollStrategy::Center);
+        place.buttons.of(START, cx).focus(window, cx);
+    });
+    flow.draw();
+    // Letak tombol yang terfokus di layar.
+    let spot = |this: &mut Gitok, window: &mut Window, _: &mut Context<Gitok>| {
+        let place = &this.navigation.tab().changes_place;
+        let offset = place.scroll.0.borrow().base_handle.offset().y;
+        place
+            .buttons
+            .focused(window)
+            .map(|ix| offset + px(ROW) * ix as f32)
+    };
+    let before = flow.with(spot);
+    for _ in 0..4 {
+        flow.press("enter");
+        flow.idle().await;
+        flow.draw();
+    }
+    // Yang ini semuanya masih berarti baris yang sama.
+    for _ in 0..3 {
+        flow.press("enter");
+    }
+    flow.idle().await;
+    flow.draw();
+    let after = flow.with(spot);
+    let staged = git(repo, &["diff", "--cached", "--name-only"]);
+    let staged = staged.lines().collect::<Vec<_>>();
+    let expected = (START..START + 5).map(|ix| format!("panjang/{ix}.txt"));
+    let error = flow.error();
+    flow.check(
+        "staging one by one keeps the list, and the focus, in place",
+        before.is_some() && before == after && staged == expected.collect::<Vec<_>>(),
+        format_args!("{before:?} → {after:?}, staged {staged:?}, error {error:?}"),
+    );
+
+    flow.stage(repo).await;
+    flow.draw();
+    let status = flow.status(repo);
+    let (staged, left) = (status.staged.len(), status.unstaged.len());
+    let has_focus = flow.with(|this, window, cx| this.focus.contains_focused(window, cx));
+    let error = flow.error();
+    flow.check(
+        "staging many files at once keeps the shortcuts working",
+        staged == 80 && left == 0 && has_focus && error.is_empty(),
+        format_args!("{staged} staged, {left} left, focus {has_focus}, error {error:?}"),
+    );
+    git(repo, &["reset", "--quiet"]);
+    fs::remove_dir_all(folder).expect("folder uji");
+    flow.reload().await;
+}
+
 async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
     let mut errors = Vec::new();
     for repo in [&repos.root, &repos.auth, &repos.inti] {
@@ -773,6 +904,34 @@ async fn settings(flow: &mut Flow<'_>) {
     );
 }
 
+/// Gerak hanya meminta gambar baru selama ada yang bergerak.
+async fn motion(flow: &mut Flow<'_>, repos: &Repos) {
+    const WHILE: Duration = Duration::from_secs(1);
+    /// Yang wajar untuk keterangan yang berganti, tetapi tidak untuk gerak.
+    const FEW: usize = 5;
+    // Apa pun preferensi komputer ini.
+    flow.with(|_, _, cx| set_reduce_motion_preference(ReduceMotionPreference::Allow, cx));
+    let (_, moving) = flow.drawn_while_fetching(repos, WHILE).await;
+    let resting = flow.drawn(WHILE).await;
+    flow.with(|this, _, cx| this.reduce_motion(true, cx));
+    let (progress, reduced) = flow.drawn_while_fetching(repos, WHILE).await;
+    let saved = Settings::load(folders::settings()).0.reduces_motion();
+    flow.with(|this, _, cx| this.reduce_motion(false, cx));
+    let error = flow.error();
+    let counts = format!("drawn {moving} times while moving, {resting} at rest, {reduced} reduced");
+    if moving <= FEW {
+        // Jendela yang tertutup jendela lain tidak digambar sama sekali.
+        println!("skipped  motion stops when nothing changes ({counts})");
+    } else {
+        flow.check("motion stops when nothing changes", resting <= FEW, &counts);
+    }
+    flow.check(
+        "with less motion, the text still says what is running",
+        saved && reduced <= FEW && progress == "Fetching..." && error.is_empty(),
+        format_args!("saved {saved}, {progress:?}, {counts}, error {error:?}"),
+    );
+}
+
 struct Flow<'a> {
     gitok: WeakEntity<Gitok>,
     cx: &'a mut AsyncWindowContext,
@@ -796,6 +955,26 @@ impl Flow<'_> {
         if let Err(error) = drawn {
             check::fail(error);
         }
+    }
+
+    /// Berapa kali jendela digambar selama `time`, tanpa disentuh.
+    async fn drawn(&mut self, time: Duration) -> usize {
+        let before = DRAWN.load(Ordering::Relaxed);
+        self.pause(time).await;
+        DRAWN.load(Ordering::Relaxed) - before
+    }
+
+    /// Sama, selagi fetch yang lambat berjalan; beserta keterangannya.
+    async fn drawn_while_fetching(&mut self, repos: &Repos, time: Duration) -> (String, usize) {
+        self.slow_down(&["proyek ", " fetch "]);
+        self.select(&repos.root);
+        self.with(|this, window, cx| this.act_here(Some(Action::Fetch), window, cx));
+        let progress = self.progress(&repos.root).await;
+        self.draw();
+        let count = self.drawn(time).await;
+        self.idle().await;
+        self.slow_finished().await;
+        (progress, count)
     }
 
     /// Tekan dan lepas sebuah tombol, seperti dari keyboard.

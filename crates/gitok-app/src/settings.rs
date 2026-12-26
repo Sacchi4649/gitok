@@ -17,6 +17,8 @@ const FILE: &str = "settings.json";
 struct Content {
     /// [`Agent::id`]; `None` berarti tanpa AI.
     agent: Option<String>,
+    /// Bila tidak, preferensi sistem yang berlaku.
+    reduce_motion: bool,
     /// Milik versi Gitok lain. Disimpan kembali apa adanya.
     #[serde(flatten)]
     others: Map<String, Value>,
@@ -52,13 +54,28 @@ impl Settings {
         Agent::ALL.into_iter().find(|agent| agent.id() == id)
     }
 
-    /// Yang gagal disimpan tidak berlaku, supaya tidak berubah lagi sendiri
-    /// saat Gitok dibuka kembali.
     pub(crate) fn set_agent(&mut self, agent: Option<Agent>) -> Result<(), String> {
-        let content = Content {
+        self.save(Content {
             agent: agent.map(|agent| agent.id().into()),
             ..self.content.clone()
-        };
+        })
+    }
+
+    /// Selalu kurangi gerak, apa pun preferensi sistem.
+    pub(crate) fn reduces_motion(&self) -> bool {
+        self.content.reduce_motion
+    }
+
+    pub(crate) fn set_reduce_motion(&mut self, reduce_motion: bool) -> Result<(), String> {
+        self.save(Content {
+            reduce_motion,
+            ..self.content.clone()
+        })
+    }
+
+    /// Yang gagal disimpan tidak berlaku, supaya tidak berubah lagi sendiri
+    /// saat Gitok dibuka kembali.
+    fn save(&mut self, content: Content) -> Result<(), String> {
         let saved = match &self.folder {
             Some(folder) => write(folder, &content),
             None => Err(io::Error::other("The settings folder is unknown.")),
@@ -108,6 +125,13 @@ mod tests {
             settings.set_agent(agent).unwrap();
             assert_eq!(settings.agent(), agent);
             assert_eq!(load(&folder).0.agent(), agent);
+        }
+        settings.set_agent(Some(Agent::Claude)).unwrap();
+        for reduce in [true, false] {
+            settings.set_reduce_motion(reduce).unwrap();
+            let saved = load(&folder).0;
+            assert_eq!(saved.reduces_motion(), reduce);
+            assert_eq!(saved.agent(), Some(Agent::Claude), "tidak ikut berubah");
         }
         // Tidak ada file sementara yang tertinggal.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);

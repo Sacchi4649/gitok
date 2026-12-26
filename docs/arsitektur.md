@@ -99,6 +99,15 @@ sedang berjalan. Permintaan batalnya dipakai bersama oleh semua tahap.
 Agent yang gagal menghasilkan pemberitahuan dengan dua pilihan: mencoba lagi atau
 memakai pesan tanpa AI. Alasannya ada di [keputusan 8 dan 9](keputusan.md).
 
+## Kelancaran
+
+- Gerak baru dibuat di [motion.rs](../crates/gitok-app/src/motion.rs), supaya
+  berhenti sendiri dan mengikuti pilihan **Settings → Motion**. Jangan meminta
+  gambar baru bila tidak ada yang bergerak.
+- Semua yang berjalan saat menggambar atau saat status diterima menahan jendela.
+  Status bisa berisi ribuan file, jadi cari lewat indeks, bukan dengan
+  mencocokkan setiap file dengan semua file lain.
+
 ## Menambah operasi
 
 1. **Core.** Tulis fungsinya di modul yang sesuai di `gitok-core/src`. Periksa

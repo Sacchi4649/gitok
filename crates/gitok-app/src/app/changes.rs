@@ -1,6 +1,7 @@
 //! Tab Changes: perubahan yang belum di-commit di repo atau submodule terpilih.
 
 use std::{
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -64,9 +65,12 @@ pub(super) enum Row {
     },
 }
 
+/// Judul grup tidak punya path.
+type Key<'a> = (Area, Option<&'a Path>);
+
 impl Row {
     /// Yang membuatnya baris yang sama di status berikutnya.
-    fn key(&self) -> (Area, Option<&Path>) {
+    fn key(&self) -> Key<'_> {
         match self {
             Self::Group { area, .. } => (*area, None),
             Self::File { area, change } | Self::Submodule { area, change, .. } => {
@@ -76,12 +80,20 @@ impl Row {
     }
 }
 
+/// Letak setiap baris. Daftarnya bisa berisi ribuan file, jadi tidak dicari satu
+/// per satu.
+fn places(rows: &[Row]) -> HashMap<Key<'_>, usize> {
+    let keys = rows.iter().map(Row::key);
+    keys.enumerate().map(|(ix, key)| (key, ix)).collect()
+}
+
 /// Berapa jauh baris yang terlihat bergeser di `after`. `before` dimulai dari
 /// baris teratas yang terlihat, yaitu baris ke-`top`. Bila baris itu sudah tidak
 /// ada, yang diikuti adalah baris di bawahnya.
 fn moved_by(before: &[Row], top: usize, after: &[Row]) -> Option<isize> {
+    let after = places(after);
     before.iter().enumerate().find_map(|(ix, row)| {
-        let now = after.iter().position(|other| other.key() == row.key())?;
+        let now = *after.get(&row.key())?;
         Some(now as isize - (top + ix) as isize)
     })
 }
@@ -93,10 +105,10 @@ fn successor(before: &[Row], ix: usize, after: &[Row]) -> Option<usize> {
     let (area, _) = before.get(ix)?.key();
     let below = before[ix..].iter();
     let mut near = below.chain(before[..ix].iter().rev()).map(Row::key);
+    let after = places(after);
     near.find_map(|key| {
         let is_change = key.0 == area && key.1.is_some();
-        let position = || after.iter().position(|row| row.key() == key);
-        is_change.then(position).flatten()
+        after.get(&key).copied().filter(|_| is_change)
     })
 }
 
@@ -116,9 +128,11 @@ impl Arrival {
         changes: impl Fn(Area) -> Vec<Change>,
         since: Since,
     ) -> Vec<Self> {
+        let moved = moved.iter().map(|(area, path)| (*area, path.as_path()));
+        let moved = moved.collect::<HashSet<_>>();
         let arrived = [Area::Staged, Area::Unstaged].into_iter().map(|area| {
             let mut found = changes(area);
-            found.retain(|change| moved.contains(&(area, change.path.clone())));
+            found.retain(|change| moved.contains(&(area, change.path.as_path())));
             (area, found)
         });
         arrived
@@ -701,6 +715,8 @@ fn badge(kind: ChangeKind, cx: &App) -> (&'static str, Hsla) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn change(path: &str) -> Change {
@@ -790,5 +806,20 @@ mod tests {
         assert_eq!(flashed("b", 0..2), [0], "barisnya tidak terlihat");
         assert_eq!(flashed("a b", 0..7), [0], "lebih dari satu");
         assert_eq!(flashed("d", 0..7), [0; 0], "tidak jadi pindah");
+    }
+
+    /// Bila setiap file dicocokkan dengan semua file lain, ini perlu belasan
+    /// detik, dan selama itu jendela tidak menanggapi.
+    #[test]
+    fn staging_very_many_files_at_once_does_not_freeze_the_window() {
+        let names = (0..20_000).map(|ix| format!("folder/berkas-{ix}"));
+        let names = names.collect::<Vec<_>>().join(" ");
+        let (before, after) = (list("", &names), list(&names, ""));
+        let started = Instant::now();
+        assert_eq!(moved_by(&before, 0, &after), None);
+        assert_eq!(successor(&before, 5, &after), None);
+        assert_eq!(flashed(&names, &after, 0..20, Since::for_test()), [0]);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
     }
 }

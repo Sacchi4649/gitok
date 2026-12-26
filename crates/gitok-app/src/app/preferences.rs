@@ -2,8 +2,8 @@
 
 use gitok_core::Agent;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Task,
+    AnyElement, App, AppContext as _, Context, Div, FontWeight, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -12,6 +12,7 @@ use gpui_kit::{
 use super::{Gitok, notice::Notice, page::heading};
 use crate::{
     components::{button, choice, hint},
+    motion,
     platform::shortcuts,
     theme,
 };
@@ -61,6 +62,14 @@ impl Gitok {
         cx.notify();
     }
 
+    pub(super) fn reduce_motion(&mut self, always: bool, cx: &mut Context<Self>) {
+        let saved = self.settings.set_reduce_motion(always);
+        self.notice = saved.err().map(Notice::from);
+        // Yang gagal disimpan tidak berlaku.
+        motion::reduce(self.settings.reduces_motion(), cx);
+        cx.notify();
+    }
+
     pub(super) fn render_settings(
         &self,
         preferences: &Preferences,
@@ -82,6 +91,7 @@ impl Gitok {
             )
             .children(self.render_notices(cx))
             .child(self.render_agents(preferences, cx))
+            .child(self.render_motion(cx))
             .into_any_element()
     }
 
@@ -126,35 +136,81 @@ impl Gitok {
                 agent.name()
             )
         });
-        v_flex()
-            .px_6()
-            .py_2()
-            .gap_2()
-            .text_sm()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().font_weight(FontWeight::MEDIUM).child("Agent"))
-                            .child(
-                                div()
-                                    .text_size(theme::SMALL)
-                                    .text_color(dim)
-                                    .child("Writes the message for Auto Commit."),
-                            ),
-                    )
-                    .child(h_flex().flex_none().gap_1().children(choices)),
-            )
-            .child(div().text_size(theme::MEDIUM).text_color(dim).child(effect))
-            .children(absent.map(|text| {
-                div()
-                    .text_size(theme::MEDIUM)
-                    .text_color(warning)
-                    .child(text)
-            }))
-            .into_any_element()
+        let absent = absent.map(|text| {
+            div()
+                .text_size(theme::MEDIUM)
+                .text_color(warning)
+                .child(text)
+        });
+        setting(
+            "Agent",
+            "Writes the message for Auto Commit.",
+            choices,
+            effect,
+            cx,
+        )
+        .children(absent)
+        .into_any_element()
     }
+
+    fn render_motion(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.settings.reduces_motion();
+        let choices = [("Follow system", false), ("Reduced", true)].map(|(label, always)| {
+            choice(label, always == chosen, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.reduce_motion(always, cx)))
+        });
+        let effect = if chosen {
+            "Every change shows at once. Spinners stand still; the text next to them still says \
+             what is running."
+        } else if cx.reduce_motion() {
+            "Your system asks for less motion, so every change shows at once."
+        } else {
+            "Changes fade in briefly. Gitok uses less motion when your system asks for it."
+        };
+        setting(
+            "Motion",
+            "How changes appear on the screen.",
+            choices,
+            effect,
+            cx,
+        )
+    }
+}
+
+/// Satu pilihan pengguna, dengan penjelasan akibatnya di bawah.
+fn setting(
+    title: &'static str,
+    description: &'static str,
+    choices: impl IntoIterator<Item = impl IntoElement>,
+    effect: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let dim = cx.theme().muted_foreground;
+    let about = v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+        .child(
+            div()
+                .text_size(theme::SMALL)
+                .text_color(dim)
+                .child(description),
+        );
+    v_flex()
+        .px_6()
+        .py_2()
+        .gap_2()
+        .text_sm()
+        .child(
+            h_flex()
+                .gap_3()
+                .child(about)
+                .child(h_flex().flex_none().gap_1().children(choices)),
+        )
+        .child(
+            div()
+                .text_size(theme::MEDIUM)
+                .text_color(dim)
+                .child(effect.into()),
+        )
 }

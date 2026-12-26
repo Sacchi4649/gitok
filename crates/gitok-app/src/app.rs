@@ -45,6 +45,7 @@ use gpui_kit::{
 
 use crate::{
     components::ListPlace,
+    motion,
     platform::{
         folders,
         shortcuts::{
@@ -144,6 +145,7 @@ impl Gitok {
             }),
             // Pengguna biasanya kembali dari editor atau terminal: perbarui.
             cx.observe_window_activation(window, |this, window, cx| {
+                motion::follow_system(cx);
                 // Hasil yang sudah terlihat; saat kembali, isinya bisa usang.
                 if !window.is_window_active() && this.done.take().is_some() {
                     cx.notify();
@@ -158,6 +160,7 @@ impl Gitok {
             }),
         ];
         let (settings, problem) = Settings::load(folders::settings());
+        motion::reduce(settings.reduces_motion(), cx);
         let mut this = Self {
             project: Project::default(),
             navigation: Navigation::default(),
@@ -198,6 +201,8 @@ impl Gitok {
 
 impl Render for Gitok {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(feature = "production"))]
+        flows::DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         div()
             .id("gitok")
             .key_context(shortcuts::CONTEXT)
