@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    git::{self, GitError, path_from_bytes},
+    git::{self, GitError},
     ongoing,
+    paths::path_from_bytes,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

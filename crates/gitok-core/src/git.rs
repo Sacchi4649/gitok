@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{cancel::Cancel, environment};
+use crate::{cancel::Cancel, environment, paths::path_from_bytes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitError {
@@ -289,7 +289,6 @@ fn wait(child: &mut Child, cancel: Option<&Cancel>) -> io::Result<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
             // Git berhenti lebih dulu daripada hook yang mengabaikan permintaan.
-            #[cfg(unix)]
             if let Some(time) = asked {
                 environment::stop_rest(child, time + PATIENCE);
             }
@@ -388,53 +387,9 @@ pub(crate) fn directory(repo: &Path) -> PathBuf {
     }
 }
 
-/// `path` persis seperti yang dikenal git, untuk dikirim kembali kepadanya.
-#[cfg(unix)]
-pub(crate) fn path_bytes(path: &Path) -> Result<Vec<u8>, GitError> {
-    use std::os::unix::ffi::OsStrExt as _;
-    Ok(path.as_os_str().as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn path_bytes(path: &Path) -> Result<Vec<u8>, GitError> {
-    exact_text(path)
-}
-
-/// Di luar Unix, nama yang bukan UTF-8 dibaca [`path_from_bytes`] dengan
-/// karakter pengganti. Itu cukup untuk ditampilkan, tetapi bila dikirim kembali
-/// bisa menunjuk ke file yang salah.
-#[cfg(any(not(unix), test))]
-fn exact_text(path: &Path) -> Result<Vec<u8>, GitError> {
-    match path.to_str() {
-        Some(text) if !text.contains(char::REPLACEMENT_CHARACTER) => Ok(text.into()),
-        _ => Err(GitError::Failed(format!(
-            "The name of {} cannot be represented on this system, so nothing was changed.",
-            path.display()
-        ))),
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt as _;
-    PathBuf::from(OsStr::from_bytes(bytes))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_that_lost_information_are_never_sent_back() {
-        assert_eq!(exact_text("é/a b".as_ref()), Ok("é/a b".into()));
-        let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
-        assert!(exact_text(lossy.as_ref()).is_err());
-    }
 
     #[test]
     fn only_failures_that_need_an_answer_get_advice() {

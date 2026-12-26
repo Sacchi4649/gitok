@@ -14,13 +14,17 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{OnceLock, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Shell yang macet tidak boleh menahan aplikasi.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// Pembatas, karena file konfigurasi shell boleh mencetak apa saja.
 const MARKER: &str = "__GITOK_PATH__";
+
+/// Git di Windows dihentikan paksa dan tidak sempat menghapus kuncinya, sehingga
+/// commit yang dibatalkan akan mengunci reponya.
+pub const CAN_CANCEL_COMMIT: bool = cfg!(unix);
 
 static PATH: OnceLock<Option<OsString>> = OnceLock::new();
 
@@ -96,18 +100,22 @@ pub(crate) fn stop(child: &mut Child, force: bool) {
 /// Yang dijalankan `child` bisa bertahan setelah `child` sendiri berhenti.
 /// Tunggu sampai semuanya selesai, dan paksa yang belum pada `deadline`.
 #[cfg(unix)]
-pub(crate) fn stop_rest(child: &Child, deadline: std::time::Instant) {
+pub(crate) fn stop_rest(child: &Child, deadline: Instant) {
     use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
     // Nomor ini tidak diberikan ke proses lain selama kelompoknya masih berisi.
     let group = Pid::from_child(child);
     while test_kill_process_group(group).is_ok() {
-        if std::time::Instant::now() > deadline {
+        if Instant::now() > deadline {
             let _ = kill_process_group(group, Signal::KILL);
             return;
         }
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Di luar Unix, [`stop`] sudah menghentikan semuanya sekaligus.
+#[cfg(not(unix))]
+pub(crate) fn stop_rest(_: &Child, _: Instant) {}
 
 /// Windows tidak punya permintaan berhenti yang halus untuk proses tanpa
 /// jendela. `git.exe` di PATH juga hanya perantara, jadi yang dihentikan harus
@@ -184,7 +192,7 @@ fn between_markers(mut output: impl Read) -> Option<OsString> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _, time::Instant};
+    use std::{fs, os::unix::fs::PermissionsExt as _};
 
     use super::*;
 

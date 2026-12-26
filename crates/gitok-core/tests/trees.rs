@@ -312,6 +312,11 @@ fn worktrees_are_added_next_to_the_project() {
     add_worktree(&app, &all.path_for("lama"), "lama").unwrap();
     assert_eq!(branch(&all.path_for("lama")), "lama");
 
+    // `fitur/baru` sudah memakai nama ini sebagai folder, tetapi bukan branch
+    // yang diminta.
+    let taken = message(add_worktree(&app, &all.path_for("fitur"), "fitur"));
+    assert!(taken.contains("'refs/heads/fitur/baru' exists"), "{taken}");
+
     let invalid = message(add_worktree(&app, &all.path_for("a b"), "a b"));
     assert_eq!(invalid, "fatal: 'a b' is not a valid branch name");
 }

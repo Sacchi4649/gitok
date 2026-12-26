@@ -4,8 +4,9 @@ use std::{fs, path::Path};
 
 use crate::{
     cancel::Cancel,
-    git::{self, GitError, path_bytes},
+    git::{self, GitError},
     ongoing::Ongoing,
+    paths::path_bytes,
     status::{Change, ChangeKind},
 };
 

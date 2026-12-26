@@ -7,9 +7,10 @@ use std::{
 
 use crate::{
     discard::{obstacle, some_of},
-    git::{self, GitError, path_from_bytes},
+    git::{self, GitError},
     history::{self, Commit, CommitDetails},
     ongoing,
+    paths::path_from_bytes,
     status::{ChangeKind, RepoStatus},
 };
 

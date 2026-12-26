@@ -5,8 +5,9 @@ use std::{
 };
 
 use crate::{
-    git::{self, GitError, path_bytes, path_from_bytes},
+    git::{self, GitError},
     ongoing::Ongoing,
+    paths::{path_bytes, path_from_bytes},
     remote::PushTarget,
 };
 

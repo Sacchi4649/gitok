@@ -5,7 +5,8 @@ use std::{
 };
 
 use crate::{
-    git::{self, GitError, path_from_bytes},
+    git::{self, GitError},
+    paths::path_from_bytes,
     remote::PushTarget,
     status::RepoStatus,
     submodule,

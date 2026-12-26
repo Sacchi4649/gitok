@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use crate::{
-    git::{self, GitError, path_from_bytes},
+    git::{self, GitError},
+    paths::path_from_bytes,
     status::{Change, ChangeKind, Snapshot},
 };
 

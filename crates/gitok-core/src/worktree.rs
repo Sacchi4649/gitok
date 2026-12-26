@@ -7,7 +7,8 @@ use std::{
 
 use crate::{
     branches::{commits, refuse_to_strand},
-    git::{self, GitError, path_from_bytes},
+    git::{self, GitError},
+    paths::{allowed_name, path_from_bytes},
     workspace::{RepoKind, RepoState, Workspace},
 };
 
@@ -27,7 +28,7 @@ pub struct Worktree {
     pub is_missing: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Worktrees {
     /// Yang utama lebih dulu.
     pub entries: Vec<Worktree>,
@@ -41,25 +42,11 @@ impl Worktrees {
         // Satu tingkat saja, supaya tidak ada folder kosong yang tertinggal
         // setelah worktree-nya dihapus. Karakter terlarang lainnya, seperti `?`
         // dan `*`, juga ditolak git sebagai nama branch.
-        let mut name = name
+        let name = name
             .trim()
             .replace(['/', '\\', ':', '"', '<', '>', '|'], "-");
-        if cfg!(windows) && is_device(&name) {
-            name.insert_str(0, "branch-");
-        }
-        self.folder.join(name)
+        self.folder.join(allowed_name(name))
     }
-}
-
-/// Nama yang disediakan Windows untuk perangkat, dengan akhiran apa pun.
-fn is_device(name: &str) -> bool {
-    let name = name.split('.').next().unwrap_or_default().trim_end();
-    let name = name.to_ascii_uppercase();
-    matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|port| {
-            name.strip_prefix(port)
-                .is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
-        })
 }
 
 /// Worktree milik `repo`, yaitu proyek `root` sendiri atau submodule-nya.
@@ -167,16 +154,21 @@ fn real(path: &Path) -> PathBuf {
 /// Buat worktree di `path`. Branch yang sudah ada dipakai, yang hanya ada di
 /// remote diikuti, dan selain itu dibuat dari commit saat ini.
 pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), GitError> {
-    let known = git::read(
+    let local = format!("refs/heads/{branch}");
+    let found = git::read(
         repo,
         [
             "for-each-ref",
-            "--count=1",
-            &format!("refs/heads/{branch}"),
+            "--format=%(refname)",
+            &local,
             &format!("refs/remotes/*/{branch}"),
         ],
     )
-    .is_ok_and(|output| !output.is_empty());
+    .unwrap_or_default();
+    // Pola tanpa `*` juga cocok dengan isinya: `fitur` menemukan `fitur/a`.
+    let known = String::from_utf8_lossy(&found)
+        .lines()
+        .any(|name| name == local || name.starts_with("refs/remotes/"));
     let mut arguments = vec![
         "-c".as_ref(),
         "advice.refSyntax=false".as_ref(),
@@ -303,19 +295,4 @@ pub fn outermost(repo: &Path) -> PathBuf {
         project = path_from_bytes(parent);
     }
     project
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_device_names_are_recognized() {
-        for name in ["con", "NUL", "aux.fix", "com1", "LPT9.txt"] {
-            assert!(is_device(name), "{name}");
-        }
-        for name in ["connect", "com", "com0", "com10", "fitur-nul", "main"] {
-            assert!(!is_device(name), "{name}");
-        }
-    }
 }

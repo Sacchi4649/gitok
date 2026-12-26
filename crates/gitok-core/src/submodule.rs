@@ -7,8 +7,10 @@ use std::{
 use crate::{
     branches::refuse_to_strand,
     cancel::Cancel,
-    git::{self, GitError, path_from_bytes},
-    ongoing, remote,
+    git::{self, GitError},
+    ongoing,
+    paths::path_from_bytes,
+    remote,
     status::Branch,
 };
 

@@ -9,6 +9,7 @@ use std::{
 use crate::{
     git::{self, GitError},
     index::with_paths,
+    paths::is_read_only,
     status::{Change, ChangeKind, RepoStatus},
 };
 
@@ -178,19 +179,6 @@ fn refuse_replacing(repo: &Path, created: &[Change], existing: &[Change]) -> Res
         }
     }
     Ok(())
-}
-
-/// Folder yang sudah tidak ada dianggap bisa ditulisi: git akan membuatnya.
-#[cfg(unix)]
-fn is_read_only(folder: &Path) -> bool {
-    use rustix::fs::{Access, access};
-    folder.is_dir() && access(folder, Access::WRITE_OK).is_err()
-}
-
-/// Di Windows, tanda "hanya baca" pada folder tidak mencegah isinya diubah.
-#[cfg(not(unix))]
-fn is_read_only(_: &Path) -> bool {
-    false
 }
 
 /// `problem`, diikuti daftar file untuk setiap nasib yang ada isinya.
