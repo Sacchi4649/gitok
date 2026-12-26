@@ -18,6 +18,8 @@ pub enum GitError {
     Unavailable(String),
     /// Folder yang dibuka bukan bagian dari repo git.
     NotARepository(PathBuf),
+    /// Folder yang dibuka tidak ada, atau tidak bisa dijangkau.
+    NoFolder(PathBuf),
     /// Git berjalan tetapi gagal; isinya pesan dari git.
     Failed(String),
     /// Dihentikan atas permintaan pengguna; isinya akibat yang perlu diketahui.
@@ -36,6 +38,12 @@ impl fmt::Display for GitError {
             Self::NotARepository(path) => {
                 write!(f, "{} is not a git repository.", path.display())
             }
+            Self::NoFolder(path) => write!(
+                f,
+                "{} was not found. It may have been moved, renamed, or deleted, or its disk is not \
+                 connected.",
+                path.display()
+            ),
             Self::Failed(message) => f.write_str(message),
             Self::Cancelled(effect) => f.write_str(effect),
             Self::Unexpected(detail) => write!(f, "Unexpected output from git: {detail}"),

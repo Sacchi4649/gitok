@@ -4,6 +4,7 @@
 mod auto_commit;
 mod branches;
 mod changes;
+mod chooser;
 mod closing;
 mod dialog;
 mod diff;
@@ -28,7 +29,7 @@ mod updates;
 mod watching;
 mod worktrees;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gitok_core::update::Version;
 use gpui_kit::{
@@ -54,10 +55,12 @@ use crate::{
             self, Back, Commit, OpenFolder, OpenSettings, Refresh, SelectNext, SelectPrevious,
         },
     },
+    projects::Projects,
     settings::Settings,
     theme,
 };
 
+use chooser::Chooser;
 use drafts::Drafts;
 use navigation::{Navigation, Page};
 use notice::{Done, Notice, PushFailure};
@@ -86,6 +89,8 @@ pub(crate) struct Gitok {
     settings: Settings,
     /// Halaman Settings; `None` bila tidak sedang terbuka.
     preferences: Option<Preferences>,
+    /// Proyek yang bisa dibuka.
+    chooser: Chooser,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
     update: Option<Version>,
@@ -154,6 +159,9 @@ impl Gitok {
                 if !window.is_window_active() && this.done.take().is_some() {
                     cx.notify();
                 }
+                if window.is_window_active() && this.shows_chooser() {
+                    this.look_for_projects(cx);
+                }
                 let project = &this.project;
                 if window.is_window_active()
                     && project.workspace().is_some()
@@ -165,6 +173,11 @@ impl Gitok {
         ];
         let (settings, problem) = Settings::load(folders::settings());
         motion::reduce(settings.reduces_motion(), cx);
+        let (projects, unread) = Projects::load(folders::settings());
+        let folder = folder.or_else(|| {
+            let last = projects.last().filter(|_| settings.reopens_last());
+            last.map(Path::to_owned)
+        });
         let mut this = Self {
             project: Project::default(),
             navigation: Navigation::default(),
@@ -180,6 +193,7 @@ impl Gitok {
             push_failure: None,
             settings,
             preferences: None,
+            chooser: Chooser::new(projects),
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),
@@ -191,8 +205,25 @@ impl Gitok {
         if let Some(folder) = folder {
             this.open(folder, None, window, cx);
         }
-        this.notice = problem.map(Notice::from);
+        let problems = [problem, unread].into_iter().flatten();
+        let problems = problems.collect::<Vec<_>>().join("\n");
+        this.notice = (!problems.is_empty()).then(|| problems.into());
+        this.look_for_projects(cx);
         this
+    }
+
+    /// Berpindah ke bawah atau ke atas di daftar yang sedang tampil.
+    fn step_row(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences.is_none() && self.shows_chooser() {
+            self.step_project(forward, window, cx);
+        } else {
+            self.step_file(forward, window, cx);
+        }
+    }
+
+    /// Isi repo tertutup oleh halaman lain.
+    fn is_covered(&self) -> bool {
+        self.preferences.is_some() || self.chooser.is_open
     }
 
     /// Nama yang diketik juga menyaring daftar, jadi jangan sampai terbawa ke
@@ -216,13 +247,13 @@ impl Render for Gitok {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .font_features(theme::steady_digits())
-            .on_action(
-                cx.listener(|this, _: &OpenFolder, window, cx| this.choose_folder(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                this.choose_folder(None, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.reload(window, cx)))
             // Di tab lain kotak pesannya tidak terlihat.
             .when(
-                self.navigation.page() == Page::Changes && self.preferences.is_none(),
+                self.navigation.page() == Page::Changes && !self.is_covered(),
                 |this| {
                     this.on_action(
                         cx.listener(|this, _: &Commit, window, cx| this.commit(window, cx)),
@@ -231,10 +262,10 @@ impl Render for Gitok {
             )
             .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .on_action(
-                cx.listener(|this, _: &SelectNext, window, cx| this.step_file(true, window, cx)),
+                cx.listener(|this, _: &SelectNext, window, cx| this.step_row(true, window, cx)),
             )
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
-                this.step_file(false, window, cx);
+                this.step_row(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .child(

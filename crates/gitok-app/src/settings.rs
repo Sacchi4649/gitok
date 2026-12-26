@@ -1,15 +1,12 @@
 //! Pilihan pengguna, disimpan di `settings.json` dan berlaku antar-sesi.
 
-use std::{
-    fs,
-    io::{self, ErrorKind, Write as _},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{io, path::PathBuf, time::Duration};
 
 use gitok_core::Agent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::storage;
 
 const FILE: &str = "settings.json";
 
@@ -25,6 +22,8 @@ struct Content {
     reduce_motion: bool,
     /// Dalam menit; `None` berarti dimatikan.
     auto_fetch: Option<u64>,
+    /// Jangan buka proyek terakhir saat Gitok dijalankan.
+    starts_empty: bool,
     /// Milik versi Gitok lain. Disimpan kembali apa adanya.
     #[serde(flatten)]
     others: Map<String, Value>,
@@ -40,7 +39,7 @@ impl Settings {
     /// Baca dari `folder`. Bila isinya tidak bisa dipakai, yang berlaku adalah
     /// bawaan, dan alasannya ikut dikembalikan.
     pub(crate) fn load(folder: Option<PathBuf>) -> (Self, Option<String>) {
-        let (content, problem) = match folder.as_deref().map(read) {
+        let (content, problem) = match folder.as_deref().map(|folder| storage::read(folder, FILE)) {
             Some(Ok(content)) => (content, None),
             Some(Err(error)) => (
                 Content::default(),
@@ -95,11 +94,23 @@ impl Settings {
         })
     }
 
+    /// Buka proyek terakhir saat Gitok dijalankan tanpa menyebut folder.
+    pub(crate) fn reopens_last(&self) -> bool {
+        !self.content.starts_empty
+    }
+
+    pub(crate) fn set_reopen_last(&mut self, reopens_last: bool) -> Result<(), String> {
+        self.save(Content {
+            starts_empty: !reopens_last,
+            ..self.content.clone()
+        })
+    }
+
     /// Yang gagal disimpan tidak berlaku, supaya tidak berubah lagi sendiri
     /// saat Gitok dibuka kembali.
     fn save(&mut self, content: Content) -> Result<(), String> {
         let saved = match &self.folder {
-            Some(folder) => write(folder, &content),
+            Some(folder) => storage::write(folder, FILE, &content),
             None => Err(io::Error::other("The settings folder is unknown.")),
         };
         saved.map_err(|error| format!("Your choice could not be saved. {error}"))?;
@@ -108,29 +119,10 @@ impl Settings {
     }
 }
 
-fn read(folder: &Path) -> io::Result<Content> {
-    match fs::read(folder.join(FILE)) {
-        Ok(text) => serde_json::from_slice(&text).map_err(io::Error::from),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Content::default()),
-        Err(error) => Err(error),
-    }
-}
-
-/// Ditulis ke file lain dulu lalu ditukar, supaya tidak pernah setengah jadi.
-fn write(folder: &Path, content: &Content) -> io::Result<()> {
-    fs::create_dir_all(folder)?;
-    let file = folder.join(FILE);
-    // Bisa berupa symlink ke kumpulan konfigurasi pengguna.
-    let file = fs::canonicalize(&file).unwrap_or(file);
-    let mut new = tempfile::NamedTempFile::new_in(file.parent().unwrap_or(folder))?;
-    serde_json::to_writer_pretty(&mut new, content)?;
-    new.write_all(b"\n")?;
-    new.persist(file)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::{fs, path::Path};
+
     use super::*;
 
     fn load(folder: &Path) -> (Settings, Option<String>) {
@@ -154,6 +146,11 @@ mod tests {
             let saved = load(&folder).0;
             assert_eq!(saved.reduces_motion(), reduce);
             assert_eq!(saved.agent(), Some(Agent::Claude), "tidak ikut berubah");
+        }
+        assert!(settings.reopens_last(), "bawaannya");
+        for reopens_last in [false, true] {
+            settings.set_reopen_last(reopens_last).unwrap();
+            assert_eq!(load(&folder).0.reopens_last(), reopens_last);
         }
         assert_eq!(settings.auto_fetch(), None, "tidak pernah menyala sendiri");
         for minutes in AUTO_FETCH.map(Some).into_iter().chain([None]) {

@@ -34,6 +34,7 @@ impl Gitok {
             let found = Agent::ALL.into_iter();
             found.filter(|agent| agent.find().is_some()).collect()
         });
+        self.close_chooser(cx);
         self.clear_news();
         self.preferences = Some(Preferences {
             installed: None,
@@ -73,6 +74,12 @@ impl Gitok {
         cx.notify();
     }
 
+    pub(super) fn reopen_last(&mut self, reopens_last: bool, cx: &mut Context<Self>) {
+        let saved = self.settings.set_reopen_last(reopens_last);
+        self.notice = saved.err().map(Notice::from);
+        cx.notify();
+    }
+
     pub(super) fn choose_auto_fetch(
         &mut self,
         minutes: Option<u64>,
@@ -106,6 +113,7 @@ impl Gitok {
             )
             .children(self.render_notices(cx))
             .child(section("General", cx))
+            .child(self.render_start(cx))
             .child(self.render_auto_fetch(cx))
             .child(self.render_motion(cx))
             .child(section("Auto Commit", cx))
@@ -162,6 +170,29 @@ impl Gitok {
         )
         .children(absent.map(|text| warning(text, cx)))
         .into_any_element()
+    }
+
+    fn render_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.settings.reopens_last();
+        let choices = [("Last project", true), ("Project list", false)];
+        let choices = choices.map(|(label, reopens_last)| {
+            choice(label, reopens_last == chosen, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reopen_last(reopens_last, cx);
+                },
+            ))
+        });
+        let effect = match chosen {
+            true => "Gitok opens the project you used last.",
+            false => "Gitok shows your favorites and recent projects, and opens none of them.",
+        };
+        setting(
+            "Start with",
+            "What you see when Gitok starts.",
+            choices,
+            effect,
+            cx,
+        )
     }
 
     fn render_auto_fetch(&self, cx: &mut Context<Self>) -> impl IntoElement {

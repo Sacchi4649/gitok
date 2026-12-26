@@ -94,6 +94,7 @@ impl Workspace {
                 GitError::Failed(message) if message.contains("not a git repository") => {
                     GitError::NotARepository(folder.to_owned())
                 }
+                GitError::Failed(_) if !folder.is_dir() => GitError::NoFolder(folder.to_owned()),
                 error => error,
             })?;
         let root = path_from_bytes(output.strip_suffix(b"\n").unwrap_or(&output));

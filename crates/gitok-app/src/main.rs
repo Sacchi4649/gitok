@@ -7,7 +7,9 @@ mod check;
 mod components;
 mod motion;
 mod platform;
+mod projects;
 mod settings;
+mod storage;
 mod theme;
 
 use std::path::PathBuf;

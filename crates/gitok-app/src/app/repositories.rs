@@ -220,10 +220,29 @@ impl Gitok {
             .text_size(theme::SMALL)
             .text_color(cx.theme().muted_foreground)
             .when_some(path, |this, path| {
-                this.child(hint(
-                    div().id("project").truncate().child(path.clone()),
-                    path,
-                ))
+                let glow = Glow::new(cx.theme().muted, cx.theme().secondary_active);
+                let project = ringed(h_flex().id("project"))
+                    .h(px(ROW))
+                    // Tulisannya, bukan latarnya, yang sejajar dengan yang lain.
+                    .mx(px(-8.))
+                    .px(px(6.))
+                    .gap_1()
+                    .rounded_md()
+                    .pressable(format!("Projects, {path} is open"), cx)
+                    .child(glow)
+                    .child(div().flex_1().min_w_0().truncate().child(path.clone()))
+                    .child(
+                        Icon::new(IconName::ChevronsUpDown)
+                            .size(px(12.))
+                            .flex_none(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // Menekannya lagi menutup daftarnya.
+                        if !this.close_chooser(cx) {
+                            this.open_chooser(window, cx);
+                        }
+                    }));
+                this.child(hint(project, format!("{path}. Choose another project")))
             })
             .child(
                 h_flex()

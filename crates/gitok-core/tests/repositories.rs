@@ -192,6 +192,16 @@ fn a_plain_folder_is_reported_as_such() {
 }
 
 #[test]
+fn a_folder_that_is_gone_is_reported_as_such() {
+    let temp = TempDir::new().unwrap();
+    let gone = temp.path().join("tidak ada");
+    assert_eq!(
+        Workspace::open(&gone),
+        Err(GitError::NoFolder(gone.clone()))
+    );
+}
+
+#[test]
 fn update_check_finds_the_highest_release_tag() {
     let temp = TempDir::new().unwrap();
     let repo = temp.path().join("rilis");

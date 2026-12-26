@@ -35,6 +35,9 @@ impl Gitok {
         if let Some(preferences) = &self.preferences {
             return self.render_settings(preferences, cx);
         }
+        if self.chooser.is_open {
+            return self.render_chooser(cx);
+        }
         let draft = self
             .navigation
             .repo()
@@ -52,12 +55,7 @@ impl Gitok {
                     })
                     .into_any_element();
             }
-            return page
-                .child(heading("Open a project"))
-                .children(self.render_closing(cx))
-                .children(self.render_notices(cx))
-                .child(self.render_welcome(cx))
-                .into_any_element();
+            return self.render_chooser(cx);
         };
         let content = match &repo.state {
             RepoState::Ready(status) => match self.navigation.page() {
@@ -122,21 +120,6 @@ impl Gitok {
                     .child(page.title())
                     .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
             }))
-    }
-
-    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .child(blank(
-                "Choose a git repository. Its submodules appear in the sidebar.",
-                cx,
-            ))
-            .child(
-                primary_button("open", "Open folder", true, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
-            )
     }
 
     fn render_heading(&self, repo: &RepoNode, cx: &mut Context<Self>) -> impl IntoElement {
@@ -304,7 +287,7 @@ impl Gitok {
                     button("open", "Open folder", true, cx),
                     shortcuts::with_key("Choose another project", shortcuts::OPEN_FOLDER),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.choose_folder(None, window, cx))),
             )
             .child(
                 hint(button("refresh", "Refresh", true, cx), self.refresh_hint())

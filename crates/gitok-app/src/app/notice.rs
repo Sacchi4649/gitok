@@ -103,7 +103,7 @@ impl Gitok {
 
     fn render_push_failure(&self, failure: &PushFailure, cx: &mut Context<Self>) -> AnyElement {
         let repo = &failure.repo;
-        let is_elsewhere = self.navigation.repo() != Some(repo) || self.preferences.is_some();
+        let is_elsewhere = self.navigation.repo() != Some(repo) || self.is_covered();
         let can_show = is_elsewhere && self.finds(repo);
         let show = can_show.then(|| {
             let repo = repo.clone();

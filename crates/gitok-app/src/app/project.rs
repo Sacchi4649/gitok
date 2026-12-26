@@ -18,6 +18,10 @@ pub(super) struct Project {
     reading: Option<Reading>,
     /// Saat pembacaan terakhir yang berhasil dimulai.
     read_at: Option<Instant>,
+    /// Sudah dicatat di daftar proyek.
+    is_remembered: bool,
+    /// Letak lamanya, bila dibuka sebagai pengganti proyek yang tidak ditemukan.
+    replaces: Option<PathBuf>,
     /// Pembacaan otomatis yang terakhir gagal, dan belum diterangkan.
     has_failed_quietly: bool,
     pub(super) watching: Option<Watching>,
@@ -81,6 +85,7 @@ impl Gitok {
         };
         self.navigation = Navigation::starting_at(repo);
         self.preferences = None;
+        self.chooser.is_open = false;
         self.push_failure = None;
         self.clear_names(window, cx);
         self.reload(window, cx);
@@ -128,6 +133,7 @@ impl Gitok {
                 match result {
                     Ok(workspace) => {
                         this.project.read_at = Some(started);
+                        this.remember(&workspace);
                         let was_outdated = this.operations.has_been_read(started);
                         let is_same = this.project.workspace() == Some(&workspace);
                         if is_quiet && is_same && !was_outdated {
@@ -150,6 +156,7 @@ impl Gitok {
                         this.project.fetching = Fetching::default();
                         this.navigation.reset();
                         this.notice = Some(error.to_string().into());
+                        this.look_for_projects(cx);
                     }
                 }
                 cx.notify();
@@ -164,6 +171,15 @@ impl Gitok {
                 false => redraw_after(QUIET.saturating_sub(since.elapsed()), cx),
             },
         });
+    }
+
+    /// Catat proyek yang baru dibuka, sekali saja.
+    fn remember(&mut self, workspace: &Workspace) {
+        if !std::mem::replace(&mut self.project.is_remembered, true) {
+            let replaces = self.project.replaces.take();
+            let root = &workspace.root().path;
+            self.chooser.projects.opened(root, replaces.as_deref());
+        }
     }
 
     fn install(&mut self, workspace: Workspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,11 +203,30 @@ impl Gitok {
         }
     }
 
+    /// Buka `folder`. Bila berhasil, ia menggantikan `replaces` di daftar proyek.
+    pub(super) fn open_instead_of(
+        &mut self,
+        replaces: Option<PathBuf>,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(folder, None, window, cx);
+        self.project.replaces = replaces;
+    }
+
     pub(super) fn selected_repo(&self) -> Option<&RepoNode> {
         self.project.workspace()?.find(self.navigation.repo()?)
     }
 
-    pub(super) fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Buka folder pilihan pengguna, mungkin sebagai letak baru proyek yang
+    /// dulu ada di `replaces`.
+    pub(super) fn choose_folder(
+        &mut self,
+        replaces: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -204,7 +239,7 @@ impl Gitok {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(Some(mut paths)) => {
                     if let Some(folder) = paths.pop() {
-                        this.open(folder, None, window, cx);
+                        this.open_instead_of(replaces, folder, window, cx);
                     }
                 }
                 Ok(None) => {}

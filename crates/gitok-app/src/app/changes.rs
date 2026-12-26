@@ -390,7 +390,7 @@ impl Gitok {
     /// baris yang terfokus bila belum ada yang terbuka.
     pub(super) fn step_file(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (files, place) = self.listed_files();
-        if self.preferences.is_some() || files.is_empty() {
+        if self.is_covered() || files.is_empty() {
             return;
         }
         let opened = self.navigation.tab().file.as_ref();

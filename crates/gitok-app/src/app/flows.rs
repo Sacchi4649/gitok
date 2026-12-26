@@ -22,6 +22,7 @@ use gpui_kit::{
 
 use super::{
     Gitok,
+    chooser::project_name,
     diff::Source,
     history::HistoryRow,
     listing::Listing,
@@ -33,6 +34,7 @@ use crate::{
     check,
     components::ROW,
     platform::{folders, shortcuts},
+    projects::Projects,
     settings::{AUTO_FETCH, Settings},
 };
 
@@ -92,6 +94,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         from_outside(&mut flow, &repos.root).await;
         auto_fetch(&mut flow, &repos).await;
         pages(&mut flow, &repos).await;
+        projects(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
         println!("Flows finished, {} failed.", flow.failures);
@@ -624,9 +627,17 @@ async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
         subject == "Dari worktree" && branch == "sampingan" && head(root) == before,
         format_args!("{subject:?} on {branch:?}"),
     );
-    let folder = root.clone();
-    flow.with(|this, window, cx| this.open(folder, None, window, cx));
+    flow.open_project(root).await;
+    let was_listed = flow.projects().contains(&project_name(&path));
+    let removal = Action::RemoveWorktree(path.clone());
+    flow.with(|this, window, cx| this.act_here(Some(removal), window, cx));
     flow.idle().await;
+    let (projects, error) = (flow.projects(), flow.error());
+    flow.check(
+        "a removed worktree also leaves the project list",
+        was_listed && !projects.contains(&project_name(&path)) && !path.exists(),
+        format_args!("listed {was_listed}, then {projects:?}, error {error:?}"),
+    );
 }
 
 /// Pull lalu push, sedangkan remote dan repo ini sama-sama punya commit baru.
@@ -1122,6 +1133,66 @@ async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Setiap pilihan digambar, sebelum dan sesudah agent dicari, dan bila tidak
 /// ada yang terpasang.
+/// Daftar proyek, termasuk yang foldernya dipindahkan dari luar.
+async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
+    let root = &repos.root;
+    let (old, new) = (repos.beside("lain"), repos.beside("lain yang pindah"));
+    fs::create_dir(&old).expect("folder uji");
+    git(&old, &["init", "--quiet"]);
+    flow.open_project(root).await;
+    flow.with(|this, window, cx| this.open_chooser(window, cx));
+    flow.draw();
+    flow.with(|this, window, cx| this.choose_project(old.clone(), window, cx));
+    flow.idle().await;
+    let is_closed = flow.with(|this, _, _| !this.chooser.is_open);
+    flow.with(|this, _, cx| this.set_favorite(&old, true, cx));
+    let (first, error) = (flow.projects(), flow.error());
+    flow.open_project(root).await;
+    let then = flow.projects();
+    flow.check(
+        "the project used last comes first, and favorites are saved",
+        is_closed
+            && error.is_empty()
+            && first[..2] == ["lain*", "proyek"]
+            && then[..2] == ["proyek", "lain*"],
+        format_args!("closed {is_closed}, {first:?}, then {then:?}, error {error:?}"),
+    );
+
+    fs::rename(&old, &new).expect("folder uji");
+    flow.with(|this, window, cx| this.open_chooser(window, cx));
+    flow.until("the missing project", |this| {
+        this.chooser.missing.contains(&old)
+    })
+    .await;
+    flow.draw();
+    flow.open_project(&old).await;
+    let error = flow.error();
+    let is_listed = flow.projects().contains(&"lain*".to_owned());
+    flow.check(
+        "a project that was moved is explained and stays in the list",
+        error.contains("was not found") && is_listed,
+        format_args!("listed {is_listed}, error {error:?}"),
+    );
+
+    let (replaces, folder) = (Some(old.clone()), new.clone());
+    flow.with(|this, window, cx| this.open_instead_of(replaces, folder, window, cx));
+    flow.idle().await;
+    let found = flow.projects();
+    flow.check(
+        "a project that was located again keeps its star",
+        found[0] == "lain yang pindah*" && !found.contains(&"lain*".to_owned()),
+        format_args!("{found:?}"),
+    );
+    flow.with(|this, _, cx| this.forget_project(&new, cx));
+    let left = flow.projects();
+    flow.check(
+        "removing a project from the list keeps its folder",
+        left.len() == found.len() - 1 && new.join(".git").exists(),
+        format_args!("{left:?}"),
+    );
+    flow.open_project(root).await;
+}
+
 async fn settings(flow: &mut Flow<'_>) {
     let choices = || [None].into_iter().chain(Agent::ALL.map(Some));
     flow.with(|this, _, cx| this.open_settings(cx));
@@ -1482,6 +1553,27 @@ impl Flow<'_> {
             let problem = this.project.fetching.problem(repo);
             problem.map(ToString::to_string)
         })
+    }
+
+    async fn open_project(&mut self, folder: &Path) {
+        let folder = folder.to_owned();
+        self.with(|this, window, cx| this.open(folder, None, window, cx));
+        self.idle().await;
+        self.draw();
+    }
+
+    /// Nama proyek yang tersimpan, yang terakhir dibuka lebih dulu. Favorit
+    /// diakhiri bintang.
+    fn projects(&self) -> Vec<String> {
+        let (projects, problem) = Projects::load(folders::settings());
+        if let Some(problem) = problem {
+            check::fail(problem);
+        }
+        let all = projects.all().iter().map(|entry| {
+            let star = if entry.is_favorite { "*" } else { "" };
+            format!("{}{star}", project_name(&entry.path))
+        });
+        all.collect()
     }
 
     fn agent_answers(&self, after: Duration, code: u8, answer: &str) {

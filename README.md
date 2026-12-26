@@ -36,7 +36,7 @@ cd gitok
 cargo run -p gitok-app -- /path/ke/proyek
 ```
 
-Tanpa path, Gitok terbuka kosong dan proyek bisa dipilih lewat **Open folder**.
+Tanpa path, Gitok membuka proyek terakhir. Bila belum ada, pilih lewat **Open folder**.
 Di macOS, `./build-app.sh` membuat `Gitok Dev.app` yang bisa dibuka dari Finder.
 
 Build lokal selalu bernama **Gitok Dev** dan terpisah dari Gitok yang terpasang.

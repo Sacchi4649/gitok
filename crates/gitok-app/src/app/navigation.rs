@@ -240,6 +240,7 @@ pub(super) fn step(current: Option<usize>, count: usize, forward: bool) -> Optio
 impl Gitok {
     pub(super) fn select(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.close_settings(cx);
+        self.close_chooser(cx);
         if self.navigation.go_to(repo) {
             self.clear_news();
             self.clear_names(window, cx);
@@ -261,7 +262,10 @@ impl Gitok {
 
     /// Tutup yang paling baru dibuka.
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
-        if !self.close_settings(cx) && self.navigation.close_last() {
+        if self.close_settings(cx) || self.close_chooser(cx) {
+            return;
+        }
+        if self.navigation.close_last() {
             cx.notify();
         }
     }

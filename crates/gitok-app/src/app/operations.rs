@@ -253,6 +253,10 @@ impl Gitok {
             Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
             Action::Stash(message) => clear(&self.stash_message, message, window, cx),
             Action::PopStash(stash) | Action::DropStash(stash) => self.forget_stash(stash),
+            // Tanpa ini, folder yang sengaja dihapus tampil sebagai hilang.
+            Action::RemoveWorktree(path) => {
+                let _ = self.chooser.projects.forget(path);
+            }
             Action::Stage(all) => self.navigation.has_moved(repo, Area::Staged, all),
             Action::Unstage(all) => self.navigation.has_moved(repo, Area::Unstaged, all),
             Action::StageHunk(change, _) => self.navigation.has_moved(repo, Area::Staged, [change]),
