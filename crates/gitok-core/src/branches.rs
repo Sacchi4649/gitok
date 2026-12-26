@@ -1,11 +1,13 @@
-//! Daftar branch, berpindah, dan membuat yang baru.
+//! Daftar branch, berpindah, membuat yang baru, menggabungkan, dan menghapus.
 
 use std::path::{Path, PathBuf};
 
 use crate::{
     git::{self, GitError},
-    ongoing,
+    ongoing::{self, Ongoing},
     paths::path_from_bytes,
+    remote::merge_message,
+    status::{Branch, Head},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +115,112 @@ pub fn create_branch(repo: &Path, name: &str) -> Result<(), GitError> {
         name,
     ];
     git::write(repo, arguments, Vec::new())
+}
+
+/// Akhir dari merge yang tidak gagal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merged {
+    /// Semua commit-nya sudah ada di branch aktif; tidak ada yang berubah.
+    Unchanged,
+    /// Branch aktif maju tanpa commit baru.
+    FastForward,
+    /// Commit gabungan dibuat.
+    Committed,
+    /// Merge berhenti di bentrok. Setelah bentroknya dibereskan, commit biasa
+    /// menyelesaikannya; `message` adalah pesan yang disiapkan git.
+    Conflicts { message: String },
+}
+
+/// Ganti nama branch lokal. Branch yang sedang aktif ikut berganti nama, dan
+/// pesan commitnya tidak berubah.
+pub fn rename_branch(repo: &Path, from: &BranchEntry, to: &str) -> Result<(), GitError> {
+    ongoing::refuse(repo)?;
+    refuse_worktree(from, "renamed")?;
+    git::write(
+        repo,
+        [
+            "-c",
+            "advice.refSyntax=false",
+            "branch",
+            "--move",
+            &from.name,
+            to,
+        ],
+        Vec::new(),
+    )
+}
+
+/// Hapus branch lokal. Git menolak bila commit-nya belum tergabung ke induknya.
+pub fn delete_branch(repo: &Path, branch: &BranchEntry) -> Result<(), GitError> {
+    ongoing::refuse(repo)?;
+    refuse_worktree(branch, "deleted")?;
+    git::write(repo, ["branch", "--delete", &branch.name], Vec::new())
+}
+
+/// Gabungkan `source` ke branch aktif, yang harus masih `into`. Tidak bisa
+/// dimulai bila ada operasi Git lain yang belum selesai.
+pub fn merge(repo: &Path, source: &BranchEntry, into: &str) -> Result<Merged, GitError> {
+    ongoing::refuse(repo)?;
+    let now = Branch::read(repo)?;
+    if now.head != Head::Branch(into.to_owned()) {
+        return Err(GitError::Failed(format!(
+            "This repository is on {} now, not {into}, so nothing was merged.",
+            now.label()
+        )));
+    }
+    let before = now.oid;
+    let Err(error) = git::write(
+        repo,
+        ["merge", "--quiet", "--no-edit", &source.name],
+        Vec::new(),
+    ) else {
+        return Ok(after(repo, before.as_deref()));
+    };
+    // Konflik bukan kegagalan: merge menunggu dibereskan, lalu di-commit.
+    if git::has_conflicts(repo) && Ongoing::read(repo) == Some(Ongoing::Merge) {
+        return Ok(Merged::Conflicts {
+            message: merge_message(&git::directory(repo)),
+        });
+    }
+    Err(error)
+}
+
+/// Bentuk akhirnya, menurut HEAD setelah digabungkan.
+fn after(repo: &Path, before: Option<&str>) -> Merged {
+    let text = |arguments: &[&str]| {
+        git::read(repo, arguments).map(|output| String::from_utf8_lossy(&output).trim().to_owned())
+    };
+    let head = text(&["rev-parse", "HEAD"]).ok();
+    if head.as_deref() == before {
+        return Merged::Unchanged;
+    }
+    // Satu induk berarti hanya maju; dua berarti commit gabungan.
+    match text(&["rev-list", "--parents", "--max-count=1", "HEAD"]) {
+        Ok(line) if line.split(' ').count() >= 3 => Merged::Committed,
+        _ => Merged::FastForward,
+    }
+}
+
+/// Branch yang dipakai worktree lain tidak boleh dipindah atau dihapus: git
+/// menolaknya juga, tetapi pesannya di sini sudah menyebut foldernya.
+fn refuse_worktree(branch: &BranchEntry, done: &str) -> Result<(), GitError> {
+    let Some(path) = &branch.worktree else {
+        return Ok(());
+    };
+    // Pilihan ini bisa sudah lama; hanya menolak bila masih dipakai di sana.
+    let head = git::read(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let checked = head
+        .as_deref()
+        .map(|output| String::from_utf8_lossy(output).trim() == branch.name)
+        .unwrap_or(false);
+    if checked {
+        return Err(GitError::Failed(format!(
+            "{} is checked out at {}, so it cannot be {done}.",
+            branch.name,
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Tolak meninggalkan commit yang tidak dimiliki branch mana pun: setelah

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use gitok_core::{Area, GitError, PushTarget};
+use gitok_core::{Area, GitError, Merged, PushTarget};
 use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::input::InputState};
 
 use super::{
@@ -20,6 +20,8 @@ use super::{
 
 const PULL_CONFLICTS: &str = "Some files changed both here and on the remote. Fix them in your \
                               editor, mark them as resolved, then commit to finish the pull.";
+const MERGE_CONFLICTS: &str = "Some files changed on both branches. Fix them in your editor, \
+                               mark them as resolved, then commit to finish the merge.";
 const STASH_CONFLICTS: &str = "Some files in this stash also changed on this branch. Fix them in \
                                your editor, then mark them as resolved in Changes. The stash is \
                                still here; delete it when you no longer need it.";
@@ -150,7 +152,7 @@ impl Gitok {
         }
         if matches!(
             &result,
-            Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_))
+            Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_) | Outcome::Merge(_))
         ) {
             self.settle(repo, &job.action, window, cx);
         }
@@ -174,6 +176,12 @@ impl Gitok {
                 self.drafts.suggest(repo, &message, window, cx);
                 Some(PULL_CONFLICTS.to_owned())
             }
+            Ok(Outcome::Merge(Merged::Conflicts { message })) => {
+                self.draft(repo, window, cx);
+                self.drafts.suggest(repo, &message, window, cx);
+                Some(MERGE_CONFLICTS.to_owned())
+            }
+            Ok(Outcome::Merge(_)) => None,
             Err(error) => Some(error.to_string()),
         };
         let left = [

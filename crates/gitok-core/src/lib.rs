@@ -31,7 +31,9 @@ mod workspace;
 mod worktree;
 
 pub use agent::{Agent, AgentError};
-pub use branches::{BranchEntry, branches, create_branch, switch};
+pub use branches::{
+    BranchEntry, Merged, branches, create_branch, delete_branch, merge, rename_branch, switch,
+};
 pub use cancel::Cancel;
 pub use diff::{Diff, commit_diff, diff};
 pub use discard::{Trash, discard};

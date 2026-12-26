@@ -170,6 +170,99 @@ fn a_new_branch_needs_a_name_of_its_own() {
 }
 
 #[test]
+fn renaming_needs_a_fresh_local_name() {
+    let branch = |name: &str| BranchEntry {
+        name: name.into(),
+        is_remote: false,
+        is_current: false,
+        worktree: None,
+        updated: String::new(),
+        subject: String::new(),
+    };
+    let mut fitur = branch("fitur");
+    let remote = |name: &str| BranchEntry {
+        name: name.into(),
+        is_remote: true,
+        is_current: false,
+        worktree: None,
+        updated: String::new(),
+        subject: String::new(),
+    };
+    let all = vec![branch("main"), fitur.clone(), remote("origin/remote")];
+    let all = Listing::Branches(Arc::new(all));
+    let refusal = |branch: &BranchEntry, to: &str| {
+        let action = Action::RenameBranch {
+            branch: branch.clone(),
+            to: to.into(),
+        };
+        incomplete(&clean(), Some(&all), &action)
+    };
+    assert_eq!(refusal(&fitur, ""), Some(NO_NEW_NAME));
+    assert_eq!(refusal(&fitur, "fitur"), Some(SAME_BRANCH_NAME));
+    assert_eq!(refusal(&fitur, "main"), Some(BRANCH_EXISTS));
+    // Remote bukan milik repo ini.
+    assert_eq!(
+        refusal(&remote("origin/remote"), "remote"),
+        Some(REMOTE_BRANCH)
+    );
+
+    // Branch lain yang memakainya tetap bisa berganti nama sendiri.
+    assert_eq!(refusal(&branch("main"), "utama"), None);
+
+    // Dipakai worktree lain: dilindungi, tanpa memandang namanya.
+    fitur.worktree = Some(PathBuf::from("/kapan pun"));
+    assert_eq!(refusal(&fitur, "baru"), Some(WORKTREE_HAS_IT));
+}
+
+#[test]
+fn deleting_keeps_the_branches_that_are_still_needed() {
+    let branch = |name: &str| BranchEntry {
+        name: name.into(),
+        is_remote: false,
+        is_current: false,
+        worktree: None,
+        updated: String::new(),
+        subject: String::new(),
+    };
+    let current = BranchEntry {
+        is_current: true,
+        ..branch("main")
+    };
+    let remote = BranchEntry {
+        is_remote: true,
+        ..branch("origin/remote")
+    };
+    let action = |branch: &BranchEntry| Action::DeleteBranch(branch.clone());
+    assert_eq!(alone(&clean(), &action(&current)), Some(CURRENT_BRANCH));
+    assert_eq!(alone(&clean(), &action(&remote)), Some(REMOTE_BRANCH));
+    let mut elsewhere = branch("fitur");
+    elsewhere.worktree = Some(PathBuf::from("/kapan pun"));
+    assert_eq!(alone(&clean(), &action(&elsewhere)), Some(WORKTREE_HAS_IT));
+    assert_eq!(alone(&clean(), &action(&branch("fitur"))), None);
+}
+
+#[test]
+fn merging_needs_a_branch_other_than_this_one() {
+    let current = BranchEntry {
+        name: "main".into(),
+        is_remote: false,
+        is_current: true,
+        worktree: None,
+        updated: String::new(),
+        subject: String::new(),
+    };
+    let action = Action::Merge {
+        source: current,
+        into: "main".into(),
+    };
+    assert_eq!(alone(&clean(), &action), Some(CURRENT_BRANCH));
+    let mut status = clean();
+    status.conflicts = vec![change("a")];
+    // Konflik dan operasi yang belum selesai dicek lewat golongannya.
+    assert_eq!(blocked(&status, action.kind()), Some(HAS_CONFLICTS));
+}
+
+#[test]
 fn a_new_worktree_needs_a_commit_and_a_branch() {
     let add = |branch: &str| Action::AddWorktree {
         path: PathBuf::from("lain"),

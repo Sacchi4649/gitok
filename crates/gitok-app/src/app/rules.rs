@@ -17,6 +17,11 @@ const NO_MESSAGE: &str = "Write a commit message first";
 const NOTHING_TO_PUSH: &str = "Every commit is already on the remote";
 const NO_BRANCH_NAME: &str = "Type a name for the new branch first";
 const BRANCH_EXISTS: &str = "This branch already exists. Switch to it instead";
+const NO_NEW_NAME: &str = "Type a new name for the branch first";
+const SAME_BRANCH_NAME: &str = "This is already its name";
+const REMOTE_BRANCH: &str = "This branch only exists on the remote";
+const CURRENT_BRANCH: &str = "This is the branch you are on";
+const WORKTREE_HAS_IT: &str = "Another worktree has this branch checked out";
 const NO_WORKTREE_BRANCH: &str = "Type a branch name first";
 const WORKTREE_NEEDS_COMMIT: &str = "Make a first commit before adding worktrees";
 const STASH_NEEDS_COMMIT: &str = "Make a first commit before stashing";
@@ -89,6 +94,25 @@ pub(super) fn incomplete(
             };
             first([(name.is_empty(), NO_BRANCH_NAME), (exists, BRANCH_EXISTS)])
         }
+        Action::RenameBranch { branch, to } => {
+            let taken = match listing {
+                Some(Listing::Branches(all)) => all.iter().any(|other| other.local_name() == to),
+                _ => false,
+            };
+            first([
+                (branch.is_remote, REMOTE_BRANCH),
+                (to.is_empty(), NO_NEW_NAME),
+                (to == &branch.name, SAME_BRANCH_NAME),
+                (taken, BRANCH_EXISTS),
+                (branch.worktree.is_some(), WORKTREE_HAS_IT),
+            ])
+        }
+        Action::DeleteBranch(branch) => first([
+            (branch.is_remote, REMOTE_BRANCH),
+            (branch.is_current, CURRENT_BRANCH),
+            (branch.worktree.is_some(), WORKTREE_HAS_IT),
+        ]),
+        Action::Merge { source, .. } => first([(source.is_current, CURRENT_BRANCH)]),
         Action::AddWorktree { branch, .. } => first([
             (!has_commits, WORKTREE_NEEDS_COMMIT),
             (branch.is_empty(), NO_WORKTREE_BRANCH),

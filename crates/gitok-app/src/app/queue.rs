@@ -11,8 +11,8 @@ use std::{
 };
 
 use gitok_core::{
-    Agent, BranchEntry, Cancel, Change, GitError, Hunk, Ongoing, Pulled, PushTarget, RepoNode,
-    Restored, Revision, Scope, Stash,
+    Agent, BranchEntry, Cancel, Change, GitError, Hunk, Merged, Ongoing, Pulled, PushTarget,
+    RepoNode, Restored, Revision, Scope, Stash,
 };
 
 use super::auto_commit::compose;
@@ -51,6 +51,19 @@ pub(super) enum Action {
     Push(PushTarget),
     Switch(BranchEntry),
     CreateBranch(String),
+    /// Ganti nama branch lokal.
+    RenameBranch {
+        branch: BranchEntry,
+        to: String,
+    },
+    /// Hapus branch lokal yang sudah tergabung.
+    DeleteBranch(BranchEntry),
+    /// Gabungkan branch ke branch aktif.
+    Merge {
+        source: BranchEntry,
+        /// Branch saat ini ketika diminta; dicek ulang sebelum menggabungkan.
+        into: String,
+    },
     /// Ambil isi submodule untuk pertama kali.
     Initialize(RepoNode),
     /// Dikerjakan atas nama submodule-nya, yang berada di `path` dalam `parent`.
@@ -76,8 +89,10 @@ pub(super) enum Outcome {
     /// Beserta hash singkatnya, bila git bisa menyebutnya.
     Committed(Option<String>),
     Pulled(PushTarget),
-    /// Pull berhenti di tengah merge; ini pesan commit untuk menyelesaikannya.
+    /// Pull atau merge berhenti di tengah; ini pesan commit untuk menyelesaikannya.
     PullConflicts(String),
+    /// Hasil penggabungan branch yang diminta sendiri.
+    Merge(Merged),
     StashConflicts,
     /// Pesan yang disusun Auto Commit.
     Composed(String),
@@ -91,6 +106,12 @@ impl From<Pulled> for Outcome {
             Pulled::Done(target) => Self::Pulled(target),
             Pulled::Conflicts { message } => Self::PullConflicts(message),
         }
+    }
+}
+
+impl From<Merged> for Outcome {
+    fn from(merged: Merged) -> Self {
+        Self::Merge(merged)
     }
 }
 
@@ -228,6 +249,9 @@ impl Action {
             Self::Switch(_) | Self::CreateBranch(_) | Self::UpdateSubmodule { .. } => {
                 Kind::Checkout
             }
+            Self::RenameBranch { .. } | Self::DeleteBranch(_) | Self::Merge { .. } => {
+                Kind::Checkout
+            }
             Self::Initialize(_) => Kind::Initialize,
             Self::Stash(_) | Self::ApplyStash(_) | Self::PopStash(_) => Kind::Stash,
             Self::DropStash(_) => Kind::DropStash,
@@ -281,6 +305,11 @@ impl Action {
             Self::Push(target) => gitok_core::push(repo, target, cancel),
             Self::Switch(branch) => gitok_core::switch(repo, branch),
             Self::CreateBranch(name) => gitok_core::create_branch(repo, name),
+            Self::RenameBranch { branch, to } => gitok_core::rename_branch(repo, branch, to),
+            Self::DeleteBranch(branch) => gitok_core::delete_branch(repo, branch),
+            Self::Merge { source, into } => {
+                return gitok_core::merge(repo, source, into).map(Outcome::from);
+            }
             Self::Initialize(submodule) => submodule.initialize(),
             Self::UpdateSubmodule { parent, path } => gitok_core::update_submodule(parent, path),
             Self::AddWorktree { path, branch } => gitok_core::add_worktree(repo, path, branch),
@@ -315,6 +344,9 @@ impl Action {
             Self::Push(_) => "Pushing",
             Self::Switch(_) => "Switching branch",
             Self::CreateBranch(_) => "Creating branch",
+            Self::RenameBranch { .. } => "Renaming branch",
+            Self::DeleteBranch(_) => "Deleting branch",
+            Self::Merge { .. } => "Merging",
             Self::Initialize(_) => "Initializing",
             Self::UpdateSubmodule { .. } => "Updating submodule",
             Self::AddWorktree { .. } => "Creating worktree",
@@ -340,6 +372,9 @@ impl Action {
             Self::Push(_) => "push",
             Self::Switch(_) => "switch branch",
             Self::CreateBranch(_) => "create branch",
+            Self::RenameBranch { .. } => "rename branch",
+            Self::DeleteBranch(_) => "delete branch",
+            Self::Merge { .. } => "merge",
             Self::Initialize(_) => "initialize submodule",
             Self::UpdateSubmodule { .. } => "update submodule",
             Self::AddWorktree { .. } => "create worktree",
@@ -418,6 +453,21 @@ impl Job {
             (Action::Switch(branch), Outcome::Done) => {
                 format!("Switched to {}", branch.local_name())
             }
+            (Action::RenameBranch { branch, to }, Outcome::Done) => {
+                format!("Renamed {} to {to}", branch.name)
+            }
+            (Action::DeleteBranch(branch), Outcome::Done) => {
+                format!("Deleted branch {}", branch.name)
+            }
+            (Action::Merge { source, into }, Outcome::Merge(Merged::Committed)) => {
+                format!("Merged {} into {into}", source.name)
+            }
+            (Action::Merge { source, into }, Outcome::Merge(Merged::FastForward)) => {
+                format!("Fast-forwarded {into} to {}", source.name)
+            }
+            (Action::Merge { source, .. }, Outcome::Merge(Merged::Unchanged)) => {
+                format!("{} is already part of this branch", source.name)
+            }
             (Action::Stash(_), Outcome::Done) => "Stashed changes".into(),
             (Action::ApplyStash(_) | Action::PopStash(_), Outcome::Done) => "Applied stash".into(),
             (Action::DropStash(_), Outcome::Done) => "Deleted stash".into(),
@@ -478,6 +528,8 @@ impl From<&Result<Outcome, GitError>> for Ending {
     fn from(result: &Result<Outcome, GitError>) -> Self {
         match result {
             Ok(Outcome::Done | Outcome::Committed(_) | Outcome::Composed(_)) => Self::Done,
+            Ok(Outcome::Merge(Merged::Conflicts { .. })) => Self::Stopped,
+            Ok(Outcome::Merge(_)) => Self::Done,
             Ok(Outcome::Pulled(target)) => Self::Pulled(target.clone()),
             Ok(Outcome::PullConflicts(_) | Outcome::StashConflicts | Outcome::NoMessage(_))
             | Err(_) => Self::Stopped,

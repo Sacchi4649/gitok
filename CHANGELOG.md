@@ -65,6 +65,10 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Pintasan untuk commit, membuka folder, dan memuat ulang. Bila belum bisa
   commit, alasannya ditampilkan.
 - Riwayat commit, ganti dan buat branch, worktree, serta stash.
+- Ubah nama, gabungkan, dan hapus branch dari daftar branch. Ubah nama membuka
+  dialog kecil. Menggabungkan menyeret branch ke branch yang sedang dibuka; bila
+  bentrok, bereskan file di editor lalu commit seperti biasa. Menghapus selalu
+  menanyakan dulu, dan hanya menghapus branch yang sudah tergabung.
 - Penanda di sidebar saat ada versi baru.
 - Tampilan terang dan gelap yang mengikuti sistem. Yang ditunjuk, dipilih, dan
   difokus dengan keyboard terlihat berbeda.

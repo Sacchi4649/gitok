@@ -25,6 +25,7 @@ use gpui_kit::{
 use super::{
     Gitok,
     chooser::project_name,
+    dialog::Question,
     diff::Source,
     history::HistoryRow,
     listing::Listing,
@@ -106,6 +107,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         dropping(&mut flow, &repos).await;
         switching_projects(&mut flow, &repos).await;
         rewrite(&mut flow, &repos).await;
+        branching(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
         // Terakhir, karena jendela lain bisa menutupi yang ini.
@@ -1714,6 +1716,206 @@ async fn programs_open(flow: &mut Flow<'_>, repo: &Path) {
             format_args!("{received:?}, error {error:?}"),
         );
     }
+}
+
+/// Apakah daftar Branches yang tampil sudah memuat `name`.
+fn has_branch(this: &Gitok, name: &str) -> bool {
+    matches!(
+        &this.navigation.tab().listing,
+        Some(Ok(Listing::Branches(all))) if all.iter().any(|branch| branch.name == name)
+    )
+}
+
+/// Mengganti nama, menggabungkan, dan menghapus branch, dari halaman Branches.
+async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
+    let root = &repos.root;
+    flow.select(root);
+    flow.with(|this, _, cx| this.show_page(Page::Branches, cx));
+    flow.listed().await;
+
+    // Branch dengan satu commit sendiri, dibuat dari luar Gitok.
+    let before = head(root);
+    git(root, &["switch", "--quiet", "--create", "topik"]);
+    fs::write(root.join("topik.txt"), "dari topik\n").expect("file topik");
+    git(root, &["add", "--", "topik.txt"]);
+    git(root, &["commit", "--quiet", "--message", "Topik"]);
+    git(root, &["switch", "--quiet", "main"]);
+    flow.reload().await;
+    flow.until("the branch list to include topik", |this| {
+        has_branch(this, "topik")
+    })
+    .await;
+
+    let find = |flow: &mut Flow<'_>, name: &str| {
+        flow.with(|this, _, _| match &this.navigation.tab().listing {
+            Some(Ok(Listing::Branches(all))) => {
+                all.iter().find(|branch| branch.name == name).cloned()
+            }
+            _ => None,
+        })
+    };
+    let Some(topik) = find(flow, "topik") else {
+        check::fail("the new branch was not listed");
+    };
+
+    // Dialognya terbuka dengan nama lamanya, dan digambar.
+    flow.with(|this, window, cx| this.open_rename(&topik, window, cx));
+    flow.until("the rename dialog to open", |this| {
+        this.rename.as_ref().and_then(WeakEntity::upgrade).is_some()
+    })
+    .await;
+    let view = flow
+        .with(|this, _, _| this.rename.as_ref().and_then(WeakEntity::upgrade))
+        .expect("the rename dialog did not open");
+    flow.draw();
+    let prefill = flow.with(|_, _, cx| view.read(cx).name.read(cx).value() == "topik");
+    view.update_in(flow.cx, |view, window, cx| {
+        view.name
+            .update(cx, |input, cx| input.set_value("topik-baru", window, cx));
+        view.submit(window, cx);
+    })
+    .unwrap();
+    flow.idle().await;
+    flow.until("the renamed branch to be listed", |this| {
+        has_branch(this, "topik-baru")
+    })
+    .await;
+    let renamed = find(flow, "topik-baru").is_some() && find(flow, "topik").is_none();
+    flow.check(
+        "a rename keeps the commit and the branch you are on",
+        prefill
+            && renamed
+            && git(root, &["log", "-1", "--format=%s", "topik-baru"]) == "Topik"
+            && head(root) == before,
+        format_args!("prefill {prefill}, renamed {renamed}"),
+    );
+
+    // Menggabungkannya ke main lewat tombol barisnya.
+    let tip = git(root, &["rev-parse", "topik-baru"]);
+    let Some(tergabung) = find(flow, "topik-baru") else {
+        check::fail("the renamed branch was not listed");
+    };
+    flow.with(|this, window, cx| {
+        this.act_here(
+            Some(Action::Merge {
+                source: tergabung,
+                into: "main".into(),
+            }),
+            window,
+            cx,
+        );
+    });
+    flow.idle().await;
+    flow.draw();
+    let done = flow.done();
+    flow.check(
+        "a fast-forward merge brings the branch in",
+        head(root) == tip
+            && fs::read_to_string(root.join("topik.txt")).unwrap() == "dari topik\n"
+            && done
+                .as_ref()
+                .is_some_and(|(_, text)| text.contains("Fast-forwarded")),
+        format_args!("done {done:?}"),
+    );
+
+    // Penghapusan menunggu persetujuan; keluar dari dialog membatalkannya.
+    flow.reload().await;
+    let Some(tergabung) = find(flow, "topik-baru") else {
+        check::fail("the merged branch was not listed");
+    };
+    flow.with(|this, window, cx| {
+        let question = Question {
+            title: "Delete branch topik-baru".into(),
+            description: format!(
+                "The local branch {} will be deleted. Git refuses while its commits \
+                 are not merged anywhere yet.",
+                "topik-baru"
+            ),
+            button: "Delete branch",
+        };
+        this.confirm(
+            question,
+            root.clone(),
+            Action::DeleteBranch(tergabung.clone()),
+            window,
+            cx,
+        );
+    });
+    flow.draw();
+    flow.press("escape");
+    flow.draw();
+    let kept = find(flow, "topik-baru").is_some();
+    // Menyetujuinya menghapus branch yang sudah tergabung.
+    flow.with(|this, window, cx| {
+        this.act(root.clone(), Action::DeleteBranch(tergabung), window, cx);
+    });
+    flow.idle().await;
+    flow.until("the deleted branch to leave the list", |this| {
+        !has_branch(this, "topik-baru")
+    })
+    .await;
+    let gone = find(flow, "topik-baru").is_none();
+    flow.check(
+        "a merged branch is deleted only after it is approved",
+        kept && gone && git(root, &["branch", "--list", "topik-baru"]).is_empty(),
+        format_args!("kept {kept}"),
+    );
+
+    // Merge yang bentrok menunggu dibereskan, lalu commit biasa menyelesaikannya.
+    git(root, &["switch", "--quiet", "--create", "bermasalah"]);
+    fs::write(root.join("topik.txt"), "versi topik\n").expect("file topik");
+    git(
+        root,
+        &["commit", "--quiet", "--all", "--message", "Bermasalah"],
+    );
+    git(root, &["switch", "--quiet", "main"]);
+    fs::write(root.join("topik.txt"), "versi main\n").expect("file topik");
+    git(
+        root,
+        &["commit", "--quiet", "--all", "--message", "Di main"],
+    );
+    flow.reload().await;
+    flow.until("the conflicting branch to be listed", |this| {
+        has_branch(this, "bermasalah")
+    })
+    .await;
+    let Some(bermasalah) = find(flow, "bermasalah") else {
+        check::fail("the conflicting branch was not listed");
+    };
+    flow.with(|this, window, cx| {
+        this.act_here(
+            Some(Action::Merge {
+                source: bermasalah,
+                into: "main".into(),
+            }),
+            window,
+            cx,
+        );
+    });
+    flow.idle().await;
+    let error = flow.error();
+    let draft = flow.message(root);
+    flow.check(
+        "a conflicted merge waits to be resolved",
+        error.contains("both branches") && draft.contains("bermasalah"),
+        format_args!("error {error:?}, draft {draft:?}"),
+    );
+    fs::write(root.join("topik.txt"), "gabungan\n").expect("file topik");
+    git(root, &["add", "--", "topik.txt"]);
+    // Konfliknya dibereskan di luar Gitok, jadi statusnya dibaca ulang dulu.
+    flow.reload().await;
+    flow.commit().await;
+    flow.draw();
+    let parents = git(root, &["rev-list", "--parents", "--max-count=1", "HEAD"])
+        .split(' ')
+        .count();
+    flow.check(
+        "committing resolves the merge with both parents",
+        parents == 3
+            && git(root, &["status", "--porcelain"]).is_empty()
+            && fs::read_to_string(root.join("topik.txt")).unwrap() == "gabungan\n",
+        format_args!("parents {parents}"),
+    );
 }
 
 /// Setiap pilihan digambar, sebelum dan sesudah agent dicari, dan bila tidak

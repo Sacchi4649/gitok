@@ -223,7 +223,7 @@ fn is_set(repo: &Path, key: &str) -> bool {
 }
 
 /// Pesan merge dari git tanpa baris komentarnya.
-fn merge_message(directory: &Path) -> String {
+pub(crate) fn merge_message(directory: &Path) -> String {
     let text = fs::read_to_string(directory.join("MERGE_MSG")).unwrap_or_default();
     let lines = text.lines().filter(|line| !line.starts_with('#'));
     lines.collect::<Vec<_>>().join("\n").trim().to_owned()

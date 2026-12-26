@@ -217,7 +217,7 @@ Aturan awal berikut menjaga pilihan staging pengguna, termasuk ketika hanya seba
 
 ### FEAT-07 — Pengelolaan branch
 
-- [ ] `FEAT-07.01` Tambahkan rename, delete, dan merge branch. Gunakan kembali alur Publish yang ada dan lindungi branch yang dipakai worktree lain.
+- [x] `FEAT-07.01` Tambahkan rename, delete, dan merge branch. Gunakan kembali alur Publish yang ada dan lindungi branch yang dipakai worktree lain. **Selesai 26 Desember 2026** — Tombol di tiap baris halaman Branches untuk [rename dan delete](crates/gitok-app/src/app/branches.rs), plus merge ke branch aktif; semuanya lewat antrean operasi yang sama dengan Publish. [Core](crates/gitok-core/src/branches.rs) menolak branch remote, branch aktif, dan branch yang dipakai worktree lain; delete memakai `git branch -d` sehingga git menolak branch yang belum tergabung. Merge yang bentrok berhenti di staging dengan pesan yang sudah disiapkan, dan commit biasa menyelesaikannya. [Tes Git](crates/gitok-core/tests/branches.rs) mencakup 8 skenario. [Tes GUI macOS](crates/gitok-app/src/app/flows.rs) mengganti nama, menggabungkan, membatalkan delete lalu menyetujuinya, dan menyelesaikan merge yang bentrok sampai commitnya punya dua induk. Gates lulus: fmt, clippy `-D warnings`, test workspace, dan channel production.
 - [ ] `FEAT-07.02` Sediakan aksi menyalin nama branch dan hash commit serta checkout commit dengan penjelasan tentang detached HEAD.
 
 ### FEAT-08 — Clone, init, dan remote

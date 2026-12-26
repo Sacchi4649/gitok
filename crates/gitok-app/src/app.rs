@@ -98,6 +98,7 @@ pub(crate) struct Gitok {
     chooser: Chooser,
     outside: Outside,
     review: Option<gpui_kit::WeakEntity<revision::Review>>,
+    rename: Option<gpui_kit::WeakEntity<branches::Rename>>,
     palette: Option<gpui_kit::WeakEntity<palette::Palette>>,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
@@ -231,6 +232,7 @@ impl Gitok {
             outside: Outside::new(),
             palette: None,
             review: None,
+            rename: None,
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),
