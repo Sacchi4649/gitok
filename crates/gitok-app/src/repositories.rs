@@ -1,0 +1,345 @@
+//! Sidebar: merek, repo utama dan semua submodule-nya, dan penanda update.
+
+use std::path::Path;
+
+use gitok_core::{Branch, Drift, RepoKind, RepoNode, RepoState};
+use gpui_kit::{
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _,
+    assets::IconName,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, h_flex, scroll::Scrollbar, spinner::Spinner, v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, rgb, uniform_list,
+};
+
+use crate::{
+    app::Gitok,
+    channel,
+    components::{Pressable as _, ROW, button, hint},
+    updates,
+};
+
+impl Gitok {
+    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let marker = self
+            .update
+            .map(|version| updates::marker(version, cx).into_any_element());
+        v_flex()
+            .size_full()
+            // Ruang untuk tombol jendela macOS.
+            .pt(px(38.))
+            .pb_4()
+            .px_2()
+            .gap(px(2.))
+            .bg(cx.theme().sidebar)
+            .child(brand(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_repositories(cx))
+                    .child(Scrollbar::vertical(&self.repositories_scroll)),
+            )
+            .children(self.render_push_all(cx))
+            .children(marker)
+            .child(self.render_project(cx))
+    }
+
+    /// Kirim semua repo sekaligus. Hanya muncul bila ada yang bisa dikirim dan
+    /// proyeknya punya submodule.
+    fn render_push_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let workspace = self.workspace.as_ref()?;
+        let repos = self.pushable();
+        if workspace.repos.len() < 2 || (repos.is_empty() && self.push_all.is_empty()) {
+            return None;
+        }
+        let name = |path: &Path| workspace.find(path).map(RepoNode::name).unwrap_or_default();
+        let enabled =
+            self.push_all.is_empty() && !repos.iter().any(|repo| self.is_remote_busy(repo));
+        let (label, tip) = match self.push_all.front() {
+            Some(repo) => (
+                format!("Pushing {}...", name(repo)),
+                format!("{} left to push", self.push_all.len()),
+            ),
+            None => (
+                format!("Push all ({})", repos.len()),
+                format!(
+                    "Submodules first: {}",
+                    repos
+                        .iter()
+                        .map(|repo| name(repo))
+                        .collect::<Vec<_>>()
+                        .join(", then ")
+                ),
+            ),
+        };
+        let button = button("push-all", label, enabled, cx)
+            .truncate()
+            .text_center()
+            // Di mode terang, warna tombol sama dengan warna sidebar.
+            .border_color(cx.theme().border)
+            .when(enabled, |this| {
+                this.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
+            });
+        Some(
+            div()
+                .flex_none()
+                .px_2()
+                .py_2()
+                .child(hint(button, tip))
+                .into_any_element(),
+        )
+    }
+
+    fn render_repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let repos = self
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.repos.clone())
+            .unwrap_or_default();
+        let selected = self.selected.clone();
+        let owner = cx.entity().downgrade();
+        let busy = repos
+            .iter()
+            .map(|repo| self.progress(&repo.path))
+            .collect::<Vec<_>>();
+        uniform_list("repositories", repos.len(), move |range, _, cx| {
+            range
+                .map(|ix| {
+                    let repo = &repos[ix];
+                    let path = repo.path.clone();
+                    let owner = owner.clone();
+                    let item = repo_item(ix, repo, busy[ix], selected.as_ref() == Some(&path), cx)
+                        .on_click(move |_, window, cx| {
+                            let _ =
+                                owner.update(cx, |this, cx| this.select(path.clone(), window, cx));
+                        });
+                    // Celah antarbaris ikut tinggi baris, karena semua baris
+                    // di uniform_list harus setinggi yang pertama.
+                    div().pb(px(2.)).child(item)
+                })
+                .collect()
+        })
+        .size_full()
+        .track_scroll(&self.repositories_scroll)
+    }
+
+    /// Letak proyek dan versi aplikasi. Tingginya tetap selama memuat ulang.
+    fn render_project(&self, cx: &App) -> impl IntoElement {
+        let path = self
+            .workspace
+            .as_ref()
+            .map(|workspace| short_path(&workspace.root().path));
+        v_flex()
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .text_size(px(11.))
+            .text_color(cx.theme().muted_foreground)
+            .when_some(path, |this, path| {
+                this.child(hint(
+                    div().id("project").truncate().child(path.clone()),
+                    path,
+                ))
+            })
+            .child(if self.loading {
+                "Refreshing..."
+            } else {
+                concat!("Version ", env!("CARGO_PKG_VERSION"))
+            })
+    }
+}
+
+/// Path dengan folder home disingkat menjadi `~`.
+pub(crate) fn short_path(path: &Path) -> String {
+    match std::env::home_dir().and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned())) {
+        Some(inside) => format!("~/{}", inside.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn brand(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .px_2()
+        .pb_3()
+        .child(
+            div()
+                .flex_none()
+                .size(px(24.))
+                .rounded(px(6.))
+                // Ungu seperti ikon Gitok Dev, supaya kedua jendela tidak tertukar.
+                .bg(if channel::PRODUCTION {
+                    theme.primary
+                } else {
+                    rgb(0x7653cc).into()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .size(px(14.))
+                        .text_color(theme.primary_foreground),
+                ),
+        )
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(channel::NAME),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .line_height(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(if channel::PRODUCTION {
+                            "Git with submodules"
+                        } else {
+                            "Local build"
+                        }),
+                ),
+        )
+}
+
+fn repo_item(
+    ix: usize,
+    repo: &RepoNode,
+    progress: Option<&'static str>,
+    active: bool,
+    cx: &App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let theme = cx.theme();
+    let name = repo.name();
+    let (highlight, dim) = (theme.muted, theme.muted_foreground);
+    let (state, description): (AnyElement, String) = match &repo.state {
+        _ if let Some(progress) = progress => (
+            Spinner::new().xsmall().into_any_element(),
+            progress.to_owned(),
+        ),
+        RepoState::Ready(status) => {
+            let count = status.change_count();
+            let element = h_flex()
+                .gap(px(6.))
+                .when(status.branch.is_detached(), |this| {
+                    this.child(
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .text_color(theme.warning),
+                    )
+                })
+                .children(sync_label(&status.branch))
+                .when(count > 0, |this| this.child(count.to_string()));
+            (
+                element.into_any_element(),
+                format!("{}, {count} changes", branch_label(&status.branch)),
+            )
+        }
+        RepoState::Uninitialized => (
+            "not initialized".into_any_element(),
+            "not initialized".into(),
+        ),
+        RepoState::Failed(_) => (
+            Icon::new(IconName::CircleAlert)
+                .xsmall()
+                .text_color(theme.danger)
+                .into_any_element(),
+            "could not be read".into(),
+        ),
+    };
+    let item = h_flex()
+        .id(ix)
+        .h(px(ROW))
+        .pr_2()
+        .pl(px(8. + 12. * repo.depth as f32))
+        .gap_2()
+        .rounded_md()
+        .text_size(px(12.5))
+        .text_color(if active { theme.foreground } else { dim })
+        .cursor_pointer()
+        .hover(move |style| style.bg(highlight))
+        .when(active, |this| {
+            this.bg(highlight).font_weight(FontWeight::MEDIUM)
+        })
+        .pressable(format!("{name}, {description}"), cx)
+        .child(
+            Icon::new(match repo.kind {
+                RepoKind::Root => IconName::FolderGit2,
+                RepoKind::Submodule { .. } => IconName::Package,
+            })
+            .size(px(14.))
+            .text_color(if active { theme.primary } else { dim }),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(dim)
+                .child(state),
+        );
+    hint(item, format!("{} · {description}", repo.path.display()))
+}
+
+/// Nama branch, atau commit-nya bila HEAD terlepas.
+pub(crate) fn branch_label(branch: &Branch) -> String {
+    if branch.is_detached() {
+        format!("detached at {}", branch.label())
+    } else {
+        branch.label()
+    }
+}
+
+/// Commit yang belum di-pull (↓) dan belum di-push (↑), bila ada.
+pub(crate) fn sync_label(branch: &Branch) -> Option<String> {
+    let parts = [('↓', branch.behind), ('↑', branch.ahead)]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(arrow, count)| format!("{arrow}{count}"))
+        .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// Selisih pointer submodule dalam kata-kata, bukan hash.
+pub(crate) fn drift_label(drift: Option<Drift>) -> String {
+    let commits = |count: u32, kind: &str| match count {
+        1 => format!("1 {kind} commit"),
+        _ => format!("{count} {kind} commits"),
+    };
+    match drift {
+        Some(Drift { ahead, behind: 0 }) if ahead > 0 => commits(ahead, "new"),
+        Some(Drift { ahead: 0, behind }) if behind > 0 => commits(behind, "missing"),
+        Some(Drift { ahead, behind }) if ahead > 0 => {
+            format!("{}, {behind} missing", commits(ahead, "new"))
+        }
+        _ => "different commit".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drift_is_described_in_commits() {
+        let label = |ahead, behind| drift_label(Some(Drift { ahead, behind }));
+        assert_eq!(label(1, 0), "1 new commit");
+        assert_eq!(label(2, 0), "2 new commits");
+        assert_eq!(label(0, 3), "3 missing commits");
+        assert_eq!(label(1, 4), "1 new commit, 4 missing");
+        assert_eq!(drift_label(None), "different commit");
+    }
+}

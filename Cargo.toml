@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/gitok-core", "crates/gitok-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Batas bawah dari gpui-macros 0.3.0.
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/srctool/gitok"
+
+[workspace.dependencies]
+gitok-core = { path = "crates/gitok-core" }
+# GPUI belum 1.0 dan gpui-kit sering rilis: kunci versi persis, naikkan secara sadar.
+gpui-kit = "=1.1.0"
+# Sudah dipakai GPUI; di sini hanya untuk Trash.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependensi UI terlalu lambat tanpa optimasi, dan jarang dikompilasi ulang.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false

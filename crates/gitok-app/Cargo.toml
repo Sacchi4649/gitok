@@ -1,0 +1,26 @@
+[package]
+name = "gitok-app"
+description = "Git client desktop dengan dukungan submodule, dibangun dengan GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "gitok"
+path = "src/main.rs"
+
+[features]
+# Identitas aplikasi yang dirilis. Tanpa fitur ini hasilnya selalu Gitok Dev.
+production = []
+
+[dependencies]
+gitok-core.workspace = true
+gpui-kit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { workspace = true, features = ["NSError", "NSFileManager", "NSString", "NSURL"] }
+
+[dev-dependencies]
+tempfile.workspace = true

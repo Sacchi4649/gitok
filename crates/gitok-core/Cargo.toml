@@ -1,0 +1,11 @@
+[package]
+name = "gitok-core"
+description = "Logika git untuk Gitok, tanpa ketergantungan pada UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

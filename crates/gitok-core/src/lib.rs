@@ -1,0 +1,38 @@
+//! Logika git untuk Gitok, tanpa ketergantungan pada UI.
+//!
+//! Semua operasi memanggil `git` milik pengguna, sehingga SSH, credential
+//! helper, hook, dan GPG berlaku sama seperti di terminal. Fungsi di sini
+//! memblokir; panggil dari thread latar belakang.
+
+mod branches;
+mod diff;
+mod discard;
+mod environment;
+mod git;
+mod history;
+mod hunk;
+mod index;
+mod remote;
+mod stash;
+mod status;
+mod submodule;
+pub mod update;
+mod workspace;
+mod worktree;
+
+pub use branches::{BranchEntry, branches, create_branch, switch};
+pub use diff::{Diff, commit_diff, diff};
+pub use discard::discard;
+pub use environment::prepare as prepare_environment;
+pub use git::GitError;
+pub use history::{Commit, CommitDetails, Log, Ref, RefKind, details, log};
+pub use hunk::{Hunk, Span, discard_hunk, hunks, stage_hunk, unstage_hunk};
+pub use index::{commit, stage, unstage};
+pub use remote::{Pulled, fetch, pull, push};
+pub use stash::{
+    Restored, Stash, apply_stash, drop_stash, pop_stash, stash, stash_details, stashes,
+};
+pub use status::{Area, Branch, Change, ChangeKind, Head, RepoStatus, Snapshot};
+pub use submodule::update as update_submodule;
+pub use workspace::{Drift, RepoKind, RepoNode, RepoState, Workspace};
+pub use worktree::{Worktree, Worktrees, add_worktree, outermost, remove_worktree, worktrees};
