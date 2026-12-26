@@ -13,6 +13,7 @@ use gpui_kit::{
 use super::{
     Gitok,
     navigation::Page,
+    notice::Place,
     queue::{Action, Kind},
     repositories::{branch_label, drift_label},
 };
@@ -46,13 +47,15 @@ impl Gitok {
                 let name = folder.file_name().unwrap_or(folder.as_os_str());
                 return page
                     .child(heading(name.display().to_string()))
-                    .child(blank("Opening...", cx))
+                    .when(self.project.is_slow(), |this| {
+                        this.child(blank("Opening...", cx))
+                    })
                     .into_any_element();
             }
             return page
                 .child(heading("Open a project"))
                 .children(self.render_closing(cx))
-                .children(self.render_notice(cx))
+                .children(self.render_notices(cx))
                 .child(self.render_welcome(cx))
                 .into_any_element();
         };
@@ -85,7 +88,7 @@ impl Gitok {
                 this.child(self.render_tabs(cx))
             })
             .children(self.render_closing(cx))
-            .children(self.render_notice(cx))
+            .children(self.render_notices(cx))
             .child(div().flex_1().min_h_0().child(content))
             .child(self.render_footer(repo, cx))
             .into_any_element()
@@ -244,19 +247,27 @@ impl Gitok {
 
     /// Ringkasan di kiri, tindakan di kanan. Tingginya sama di semua halaman.
     fn render_footer(&self, repo: &RepoNode, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.operations.current(&repo.path);
-        let progress = current.and_then(|(job, waiting)| {
-            let progress = job.progress()?;
-            Some(match waiting {
+        let current = self.operations.shown(&repo.path);
+        let progress = current.map(|(job, waiting)| {
+            let progress = job.progress();
+            let text = match waiting {
                 0 => progress,
                 _ => format!("{progress}  ·  {waiting} waiting"),
-            })
+            };
+            h_flex()
+                .gap_2()
+                .child(Spinner::new().xsmall())
+                .child(div().min_w_0().truncate().child(text))
+                .into_any_element()
         });
-        let is_busy = progress.is_some();
-        let text = progress.unwrap_or_else(|| match &repo.state {
-            RepoState::Ready(status) => self.summary(status),
-            RepoState::Uninitialized => "Not initialized".into(),
-            RepoState::Failed(_) => "Could not be read".into(),
+        let text = progress.or_else(|| self.render_done(Place::Footer, cx));
+        let text = text.unwrap_or_else(|| {
+            let summary = match &repo.state {
+                RepoState::Ready(status) => self.summary(status),
+                RepoState::Uninitialized => "Not initialized".into(),
+                RepoState::Failed(_) => "Could not be read".into(),
+            };
+            div().truncate().child(summary).into_any_element()
         });
         // Yang sudah berjalan dan yang masih mengantre dibatalkan terpisah.
         let cancel = current.and_then(|(job, waiting)| match waiting {
@@ -271,12 +282,10 @@ impl Gitok {
             .gap_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .when(is_busy, |this| this.child(Spinner::new().xsmall()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(text),

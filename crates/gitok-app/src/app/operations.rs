@@ -10,8 +10,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::i
 
 use super::{
     Gitok,
-    notice::{self, Notice},
-    queue::{Action, Ending, Job, Kind, LaneKey, Outcome},
+    notice::{self, Done, Notice, Place, PushFailure},
+    queue::{Action, Ending, Finished, Job, Kind, LaneKey, Outcome},
     rules,
 };
 
@@ -57,6 +57,7 @@ impl Gitok {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
             let kind = action.kind();
             let is_repeated = self.operations.is_doing(&repo, kind)
+                || self.operations.is_outdated(&repo, kind)
                 || kind == Kind::Compose && self.operations.is_doing(&repo, Kind::Commit);
             if !is_repeated {
                 self.report(&repo, format!("{reason}."));
@@ -64,8 +65,9 @@ impl Gitok {
             }
             return;
         }
-        self.notice = None;
-        self.start(repo, action, window, cx);
+        self.clear_news();
+        let lane = self.operations.add(repo, action);
+        self.work(lane, window, cx);
     }
 
     /// Seperti [`Self::act`], di repo yang sedang ditampilkan. `None` berarti
@@ -81,18 +83,11 @@ impl Gitok {
         }
     }
 
-    /// Kerjakan `action` yang sudah diizinkan, sekarang atau setelah gilirannya.
-    fn start(
-        &mut self,
-        repo: PathBuf,
-        action: Action,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Kerjakan semua yang mengantre di `lane`. `None` berarti sudah ada yang
+    /// mengerjakannya.
+    fn work(&mut self, lane: Option<LaneKey>, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let Some(lane) = self.operations.add(repo, action) else {
-            return;
-        };
+        let Some(lane) = lane else { return };
         if self.clock.is_none() {
             self.clock = Some(watch_time(cx));
         }
@@ -100,6 +95,8 @@ impl Gitok {
             loop {
                 let job = this.read_with(cx, |this, _| this.operations.next(&lane));
                 let Ok(Some(job)) = job else { return };
+                // Saat itulah keterangan prosesnya muncul, bila masih berjalan.
+                let _redraw = this.update(cx, |_, cx| redraw_after(job.quiet_left(), cx));
                 let running = job.clone();
                 let result = cx.background_spawn(async move { running.run() }).await;
                 let finished = this.update_in(cx, |this, window, cx| {
@@ -123,8 +120,14 @@ impl Gitok {
     ) {
         let repo = &job.repo;
         let finished = self.operations.finish(lane, Ending::from(&result));
-        if finished.is_idle {
+        if finished.is_stale {
             self.refresh(window, cx);
+        }
+        self.celebrate(job, &result, &finished, cx);
+        if self.keep_push_failure(repo, &result, &finished) {
+            self.quit_when_done(true, window, cx);
+            cx.notify();
+            return;
         }
         let mut kind = notice::Kind::Problem;
         let problem = match result {
@@ -132,7 +135,9 @@ impl Gitok {
                 kind = notice::Kind::NoMessage(repo.clone());
                 Some(reason)
             }
-            Ok(Outcome::Done | Outcome::Pulled(_) | Outcome::Composed(..)) => {
+            Ok(
+                Outcome::Done | Outcome::Committed(_) | Outcome::Pulled(_) | Outcome::Continue(_),
+            ) => {
                 self.settle(repo, &job.action, window, cx);
                 None
             }
@@ -149,15 +154,7 @@ impl Gitok {
                 "Not done, because it was waiting for this",
                 finished.dropped.join(", "),
             ),
-            (
-                "Not pushed yet",
-                finished
-                    .not_pushed
-                    .iter()
-                    .map(|repo| self.repo_name(repo))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
+            ("Not pushed yet", self.repo_names(&finished.not_pushed)),
         ];
         let left = left.iter().filter(|(_, names)| !names.is_empty());
         let left = left.map(|(label, names)| format!("{label}: {names}"));
@@ -166,11 +163,75 @@ impl Gitok {
         if !lines.is_empty() {
             self.tell(repo, kind, lines.join("\n"));
         }
-        if let Some((repo, action)) = finished.then {
-            self.start(repo, action, window, cx);
+        if let Some(next) = finished.then {
+            // Jalur yang sama masih dipegang pemanggil, yang akan mengambil
+            // langkah ini sendiri. Pekerja kedua akan menjalankannya dua kali.
+            let next = self.operations.enqueue(next);
+            self.work(next.filter(|next| next != lane), window, cx);
         }
         self.quit_when_done(has_failed, window, cx);
         cx.notify();
+    }
+
+    /// Ganti keterangan proses `job` dengan hasilnya, bila berhasil. Push All
+    /// baru disebut berhasil setelah yang terakhir.
+    fn celebrate(
+        &mut self,
+        job: &Job,
+        result: &Result<Outcome, GitError>,
+        finished: &Finished,
+        cx: &App,
+    ) {
+        let Some(text) = result.as_ref().ok().and_then(|ok| job.success(ok)) else {
+            return;
+        };
+        let failure = self.push_failure.as_ref();
+        if job.action.kind() == Kind::Push && failure.is_some_and(|one| one.repo == job.repo) {
+            self.push_failure = None;
+        }
+        self.done = Some(match finished.turn {
+            None => {
+                let text = self.addressed(&job.repo, text);
+                Done::new(Place::Footer, text, cx)
+            }
+            Some(turn) if turn.is_last() => {
+                let text = match turn.total {
+                    1 => "Pushed 1 repo".to_owned(),
+                    total => format!("Pushed {total} repos"),
+                };
+                Done::new(Place::PushAll, text, cx)
+            }
+            Some(_) => return,
+        });
+    }
+
+    /// Simpan kegagalan Push All sampai pengguna menanganinya. `false` bila
+    /// bukan itu yang terjadi.
+    fn keep_push_failure(
+        &mut self,
+        repo: &Path,
+        result: &Result<Outcome, GitError>,
+        finished: &Finished,
+    ) -> bool {
+        let (Some(turn), Err(error)) = (finished.turn, result) else {
+            return false;
+        };
+        // Pengguna sendiri yang menghentikannya.
+        if matches!(error, GitError::Cancelled(_)) {
+            return false;
+        }
+        let name = self.repo_name(repo);
+        let mut text = format!("{name} could not be pushed ({turn}).");
+        // Sebelum pesan git, yang bisa panjang.
+        if !finished.not_pushed.is_empty() {
+            let left = self.repo_names(&finished.not_pushed);
+            text.push_str(&format!(" Not pushed yet: {left}"));
+        }
+        self.push_failure = Some(PushFailure {
+            repo: repo.to_owned(),
+            text: format!("{text}\n{error}").into(),
+        });
+        true
     }
 
     /// Bereskan masukan yang sudah dipakai oleh `action`.
@@ -183,14 +244,6 @@ impl Gitok {
     ) {
         match action {
             Action::Commit { message, .. } => self.drafts.committed(repo, message, window, cx),
-            Action::CommitProposal { message, .. } => {
-                // Pesannya belum pernah dilihat pengguna.
-                let subject = message.lines().next().unwrap_or_default();
-                let shown = self.notice.as_ref();
-                if shown.is_none_or(|notice| notice.kind == notice::Kind::Done) {
-                    self.tell(repo, notice::Kind::Done, format!("Committed: {subject}"));
-                }
-            }
             Action::CreateBranch(name) => clear(&self.branch_name, name, window, cx),
             Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
             Action::Stash(message) => clear(&self.stash_message, message, window, cx),
@@ -211,13 +264,22 @@ impl Gitok {
     }
 
     fn tell(&mut self, repo: &Path, kind: notice::Kind, text: String) {
-        let is_shown = self.navigation.repo().is_some_and(|shown| shown == repo);
-        let text = if is_shown {
-            text.into()
-        } else {
-            format!("{}: {text}", self.repo_name(repo)).into()
-        };
+        let text = self.addressed(repo, text).into();
         self.notice = Some(Notice { kind, text });
+    }
+
+    /// Kabar tentang `repo`, dengan namanya bila bukan yang sedang ditampilkan.
+    fn addressed(&self, repo: &Path, text: String) -> String {
+        if self.navigation.repo().is_some_and(|shown| shown == repo) {
+            text
+        } else {
+            format!("{}: {text}", self.repo_name(repo))
+        }
+    }
+
+    fn repo_names(&self, repos: &[PathBuf]) -> String {
+        let names = repos.iter().map(|repo| self.repo_name(repo));
+        names.collect::<Vec<_>>().join(", ")
     }
 
     pub(super) fn repo_name(&self, repo: &Path) -> String {
@@ -257,15 +319,19 @@ impl Gitok {
         let targets = self.push_all_targets();
         if let Some((repo, reason)) = self.push_all_refusal(&targets) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
-            if self.operations.pushing_all().is_none() {
+            let is_repeated = self.operations.pushing_all().is_some()
+                || self.operations.is_outdated(repo, Kind::Push);
+            if !is_repeated {
                 self.report(repo, format!("{reason}."));
                 cx.notify();
             }
             return;
         }
-        self.notice = None;
+        self.clear_news();
+        self.push_failure = None;
         if let Some((repo, action)) = self.operations.push_all(targets) {
-            self.start(repo, action, window, cx);
+            let lane = self.operations.add(repo, action);
+            self.work(lane, window, cx);
         }
     }
 
@@ -286,6 +352,14 @@ impl Gitok {
 /// Nama yang sedang ditulis di `input`.
 pub(super) fn typed(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().trim().to_owned()
+}
+
+/// Gambar ulang sekali setelah `delay`, kecuali task-nya dibuang lebih dulu.
+pub(super) fn redraw_after(delay: Duration, cx: &mut Context<Gitok>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(delay).await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
 }
 
 /// Perbarui lamanya setiap detik, selama ada yang cukup lama untuk disebut.

@@ -37,6 +37,13 @@ fn begin(all: &mut Operations, repo: &str, action: Action) -> LaneKey {
     lane
 }
 
+/// Seolah-olah pengguna memintanya lebih lama lagi.
+fn age(all: &mut Operations, lane: &LaneKey, by: Duration) {
+    let job = all.lanes.get_mut(lane).and_then(VecDeque::front_mut);
+    let job = job.and_then(Arc::get_mut).expect("tidak sedang dipakai");
+    job.asked -= by;
+}
+
 fn names(all: &Operations, lane: &LaneKey) -> Vec<&'static str> {
     let queue = all.lanes.get(lane).into_iter().flatten();
     queue.map(|job| job.action.name()).collect()
@@ -53,8 +60,9 @@ fn one_repository_works_in_the_order_of_the_clicks() {
 
     for left in [&["unstage", "commit"][..], &["commit"], &[]] {
         let finished = all.finish(&lane, Ending::Done);
+        all.has_been_read();
         assert_eq!(names(&all, &lane), left);
-        assert_eq!(finished.is_idle, left.is_empty());
+        assert_eq!(finished.is_stale, left.is_empty());
         assert!(finished.dropped.is_empty() && finished.then.is_none());
     }
     assert!(all.is_idle() && all.next(&lane).is_none());
@@ -71,7 +79,7 @@ fn a_failure_only_drops_what_was_waiting_for_it() {
 
     let finished = all.finish(&lane, Ending::Stopped);
     assert_eq!(finished.dropped, ["commit"]);
-    assert!(finished.is_idle);
+    assert!(finished.is_stale);
     assert_eq!(names(&all, &push), ["fetch"]);
     assert_eq!(names(&all, &other), ["stage", "commit"]);
 }
@@ -133,10 +141,74 @@ fn a_refusal_only_concerns_its_own_repository() {
     assert_eq!(ask("b", Kind::Push), None);
 }
 
-/// Usulan untuk isi folder kerja `dir`, seperti saat pesannya selesai disusun.
-fn composed(dir: &Path) -> Ending {
-    let proposal = gitok_core::Proposal::new(dir).unwrap();
-    Ending::Composed(Arc::new(proposal), "pesan agent".into())
+/// Data di layar masih yang lama sampai repo dibaca ulang. Tombol yang memakainya
+/// tidak boleh aktif sebentar di antaranya.
+#[test]
+fn nothing_uses_what_was_shown_before_the_last_commit() {
+    let mut all = Operations::default();
+    let ask = |all: &Operations, repo: &str| {
+        let kinds = [Kind::Compose, Kind::Commit, Kind::Push, Kind::Edit];
+        kinds.map(|kind| all.refusal(repo.as_ref(), kind))
+    };
+    let lane = begin(&mut all, "a", commit());
+    assert!(all.finish(&lane, Ending::Done).is_stale);
+    let waiting = Some(OUTDATED);
+    assert_eq!(ask(&all, "a"), [waiting, waiting, waiting, None]);
+    assert_eq!(ask(&all, "b"), [None; 4]);
+    all.has_been_read();
+    assert_eq!(ask(&all, "a"), [None; 4]);
+
+    // Yang gagal tidak mengubah apa pun, jadi bisa langsung diulangi.
+    let lane = begin(&mut all, "a", commit());
+    all.finish(&lane, Ending::Stopped);
+    assert_eq!(ask(&all, "a"), [None; 4]);
+}
+
+#[test]
+fn quick_actions_never_mention_their_progress() {
+    let mut all = Operations::default();
+    let shown = |all: &Operations| all.shown("a".as_ref()).map(|(job, _)| job.progress());
+    let push = begin(&mut all, "a", Action::Push(target("main")));
+    assert_eq!(shown(&all), None);
+    age(&mut all, &push, QUIET);
+    assert_eq!(shown(&all).unwrap(), "Pushing...");
+    // Yang baru dimulai belum menggantikan yang sudah terlihat.
+    let staging = begin(&mut all, "a", stage());
+    assert_eq!(shown(&all).unwrap(), "Pushing...");
+    age(&mut all, &staging, QUIET);
+    assert_eq!(shown(&all).unwrap(), "Staging...");
+}
+
+#[test]
+fn success_is_told_in_the_words_of_the_request() {
+    let told = |action, outcome| Job::new("a".into(), action).success(&outcome);
+    let sent = || Action::Push(target("main"));
+    let committed = Outcome::Committed(Some("1a2b3c4".into()));
+    assert_eq!(told(commit(), committed).unwrap(), "Committed 1a2b3c4");
+    let unknown = Outcome::Committed(None);
+    assert_eq!(told(commit(), unknown).unwrap(), "Committed");
+    assert_eq!(
+        told(sent(), Outcome::Done).unwrap(),
+        "Pushed main to the remote"
+    );
+    // Yang langsung terlihat di halamannya tidak perlu disebut.
+    assert_eq!(told(stage(), Outcome::Done), None);
+
+    // Sync baru berhasil setelah push-nya.
+    let mut all = Operations::default();
+    let lane = begin(&mut all, "a", pull(true));
+    let job = all.next(&lane).unwrap();
+    assert_eq!(job.success(&Outcome::Pulled(target("main"))), None);
+    let then = all.finish(&lane, Ending::Pulled(target("main"))).then;
+    let text = then.unwrap().success(&Outcome::Done).unwrap();
+    assert_eq!(text, "Synced main with the remote");
+}
+
+/// Langkah sesudah `ending`, yang diambil dari hasil menjalankan `job`.
+fn continued(job: &Job) -> Ending {
+    let result = job.run();
+    assert!(matches!(result, Ok(Outcome::Continue(_))));
+    Ending::from(&result)
 }
 
 #[test]
@@ -144,31 +216,78 @@ fn auto_commit_writes_first_and_lets_staging_continue() {
     let temp = repository();
     let dir = temp.path().to_str().unwrap();
     fs::write(temp.path().join("a.txt"), "ubah\n").unwrap();
-    let compose = Action::Compose {
+    let auto_commit = |agent| Action::Prepare {
         scope: Scope::Tracked,
-        agent: Some(Agent::Claude),
+        agent,
     };
     let mut all = Operations::default();
-    let writing = begin(&mut all, dir, compose.clone());
+    let lane = begin(&mut all, dir, auto_commit(Some(Agent::Claude)));
+    age(&mut all, &lane, QUIET);
+    let job = all.next(&lane).unwrap();
+    assert_eq!(job.progress(), "Preparing changes...");
+
+    // Tahap berikutnya langsung menggantikan keterangannya.
+    let finished = all.finish(&lane, continued(&job));
+    assert!(!finished.is_stale, "belum ada yang berubah");
+    assert_eq!(all.enqueue(finished.then.unwrap()), Some(lane.clone()));
+    let (job, _) = all.shown(temp.path()).unwrap();
+    assert_eq!(job.progress(), "Claude is writing the message...");
+    assert!(job.can_cancel());
+    let Action::Write { proposal, .. } = job.action.clone() else {
+        panic!("seharusnya menunggu agent");
+    };
+
+    // Commit-nya menunggu di belakang yang sedang mengubah area stage.
     // `begin` gagal bila harus menunggu.
     let editing = begin(&mut all, dir, stage());
     assert!(!all.is_using_draft(temp.path()));
-    let (job, _) = all.current(temp.path()).unwrap();
-    assert_eq!(job.progress().unwrap(), "Claude is writing...");
-    assert!(job.can_cancel());
-
-    // Commit-nya menunggu di belakang yang sedang mengubah area stage.
-    let (repo, then) = all.finish(&writing, composed(temp.path())).then.unwrap();
-    assert_eq!((&repo, then.kind()), (&temp.path().into(), Kind::Commit));
-    assert_eq!(all.add(repo, then), None);
+    let written = Ending::Continue(Box::new(Action::CommitProposal {
+        proposal,
+        message: "pesan agent".into(),
+    }));
+    let then = all.finish(&lane, written).then.unwrap();
+    assert_eq!(
+        (then.repo.as_path(), then.action.kind()),
+        (temp.path(), Kind::Commit)
+    );
+    assert_eq!(then.progress(), "Committing...");
+    assert_eq!(all.enqueue(then), None);
     assert_eq!(names(&all, &editing), ["stage", "auto commit"]);
     assert!(!all.is_using_draft(temp.path()));
 
-    // Tanpa pesan, tidak ada yang di-commit.
+    // Tanpa AI, tidak ada tahap menulis.
     let mut all = Operations::default();
-    let writing = begin(&mut all, dir, compose);
-    let finished = all.finish(&writing, Ending::Stopped);
-    assert!(finished.then.is_none() && finished.is_idle);
+    let lane = begin(&mut all, dir, auto_commit(None));
+    let job = all.next(&lane).unwrap();
+    let then = all.finish(&lane, continued(&job)).then.unwrap();
+    assert_eq!(then.action.kind(), Kind::Commit);
+
+    // Tanpa pesan, tidak ada yang di-commit.
+    let lane = begin(&mut all, dir, auto_commit(Some(Agent::Claude)));
+    let finished = all.finish(&lane, Ending::Stopped);
+    assert!(finished.then.is_none() && finished.is_stale);
+}
+
+/// Cancel bisa ditekan setelah sebuah tahap selesai, sebelum hasilnya diterima.
+#[test]
+fn a_late_cancel_still_stops_auto_commit() {
+    let temp = repository();
+    let dir = temp.path();
+    fs::write(dir.join("a.txt"), "ubah\n").unwrap();
+    let before = git(dir, &["rev-parse", "HEAD"]);
+    let mut all = Operations::default();
+    let prepare = Action::Prepare {
+        scope: Scope::Tracked,
+        agent: None,
+    };
+    let lane = begin(&mut all, dir.to_str().unwrap(), prepare);
+    let job = all.next(&lane).unwrap();
+    let ending = continued(&job);
+    all.cancel(dir);
+    let then = all.finish(&lane, ending).then.unwrap();
+    assert_eq!(then.progress(), "Cancelling...");
+    assert!(matches!(then.run(), Err(GitError::Cancelled(_))));
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), before);
 }
 
 #[test]
@@ -179,10 +298,14 @@ fn sync_only_pushes_what_was_pulled() {
         let lane = begin(&mut all, "a", pull(then_push));
         all.finish(&lane, ending).then
     };
-    let Some((repo, Action::Push(sent))) = end(true, pulled()) else {
+    let then = end(true, pulled()).unwrap();
+    let Action::Push(sent) = &then.action else {
         panic!("Sync harus dilanjutkan dengan push");
     };
-    assert_eq!((repo, sent), ("a".into(), target("main")));
+    assert_eq!(
+        (then.repo.as_path(), sent),
+        (Path::new("a"), &target("main"))
+    );
     assert!(end(true, Ending::Stopped).is_none());
     assert!(end(false, pulled()).is_none());
 }
@@ -194,16 +317,24 @@ fn push_all_goes_one_by_one_and_stops_at_a_failure() {
     let (repo, action) = all.push_all(targets.to_vec()).unwrap();
     assert_eq!(repo, Path::new("inti"));
     let first = all.add(repo, action).unwrap();
-    assert_eq!(all.pushing_all(), Some((Path::new("inti"), 3)));
+    let turn = |all: &Operations| {
+        let (repo, turn) = all.pushing_all()?;
+        Some(format!("{} {turn}", repo.display()))
+    };
+    assert_eq!(turn(&all).unwrap(), "inti 1 of 3");
     assert_eq!(all.waiting(), 2);
     // Yang menunggu giliran tidak boleh didahului.
     assert_eq!(all.refusal("app".as_ref(), Kind::Pull), Some(IN_PUSH_ALL));
     assert_eq!(all.refusal("app".as_ref(), Kind::Edit), None);
 
-    let (repo, action) = all.finish(&first, Ending::Done).then.unwrap();
-    assert_eq!(repo, Path::new("libs"));
-    let second = all.add(repo, action).unwrap();
+    let finished = all.finish(&first, Ending::Done);
+    assert!(!finished.turn.unwrap().is_last());
+    let then = finished.then.unwrap();
+    assert_eq!(then.repo, Path::new("libs"));
+    let second = all.enqueue(then).unwrap();
+    assert_eq!(turn(&all).unwrap(), "libs 2 of 3");
     let finished = all.finish(&second, Ending::Stopped);
+    assert_eq!(finished.turn.unwrap().to_string(), "2 of 3");
     assert!(finished.then.is_none());
     assert_eq!(finished.not_pushed, [Path::new("app")]);
     assert!(all.is_idle() && all.pushing_all().is_none());
@@ -251,7 +382,7 @@ fn running_and_waiting_actions_are_cancelled_separately() {
     all.cancel("b".as_ref());
     let (job, _) = all.current("b".as_ref()).unwrap();
     assert!(!job.can_cancel(), "sudah diminta");
-    assert_eq!(job.progress().unwrap(), "Cancelling...");
+    assert_eq!(job.progress(), "Cancelling...");
     // Yang menunggu ikut batal bila yang ini memang berhenti.
     assert_eq!(names(&all, &lane), ["pull", "stage"]);
     assert_eq!(all.finish(&lane, Ending::Stopped).dropped, ["stage"]);
@@ -268,8 +399,7 @@ fn nothing_new_is_accepted_while_closing() {
     }
     // Yang sudah diterima tetap diselesaikan, sekali saja.
     let finished = all.finish(&lane, Ending::Pulled(target("main")));
-    let (repo, action) = finished.then.unwrap();
-    let push = all.add(repo, action).unwrap();
+    let push = all.enqueue(finished.then.unwrap()).unwrap();
     assert_eq!(names(&all, &lane), ["stage"]);
     assert_eq!(names(&all, &push), ["push"]);
     for lane in [&lane, &push] {
@@ -279,6 +409,7 @@ fn nothing_new_is_accepted_while_closing() {
     assert!(all.is_idle() && all.is_closing());
 
     all.keep_open();
+    all.has_been_read();
     assert_eq!(all.refusal("a".as_ref(), Kind::Edit), None);
 }
 
@@ -369,9 +500,7 @@ fn work(all: &mut Operations, lane: LaneKey, mut between: impl FnMut(&Job)) -> V
                 let rest = rest.collect::<Vec<_>>().join(", ");
                 problems.push(format!("{error} [{rest}]"));
             }
-            if let Some((repo, action)) = finished.then {
-                lanes.extend(all.add(repo, action));
-            }
+            lanes.extend(finished.then.and_then(|then| all.enqueue(then)));
         }
     }
     assert!(all.is_idle());

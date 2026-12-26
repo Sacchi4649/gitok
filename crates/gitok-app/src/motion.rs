@@ -26,6 +26,8 @@ const HOVER: Duration = Duration::from_millis(90);
 const SELECT: Duration = Duration::from_millis(130);
 /// Isi yang baru selesai dibaca.
 const APPEAR: Duration = Duration::from_millis(120);
+/// Hasil yang menggantikan keterangan prosesnya.
+const RESULT: Duration = Duration::from_millis(140);
 /// Sorotan pada yang baru saja berpindah.
 const FLASH: Duration = Duration::from_millis(180);
 
@@ -68,6 +70,7 @@ fn eased(elapsed: Duration, length: Duration) -> f32 {
 #[derive(IntoElement)]
 pub(crate) struct Appear {
     since: Since,
+    length: Duration,
     content: AnyElement,
 }
 
@@ -75,7 +78,16 @@ impl Appear {
     pub(crate) fn new(since: Since, content: impl IntoElement) -> Self {
         Self {
             since,
+            length: APPEAR,
             content: content.into_any_element(),
+        }
+    }
+
+    /// Untuk hasil sebuah tindakan, sejak tindakannya selesai.
+    pub(crate) fn result(since: Since, content: impl IntoElement) -> Self {
+        Self {
+            length: RESULT,
+            ..Self::new(since, content)
         }
     }
 }
@@ -84,7 +96,7 @@ impl RenderOnce for Appear {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .size_full()
-            .opacity(self.since.progress(APPEAR, window, cx))
+            .opacity(self.since.progress(self.length, window, cx))
             .child(self.content)
     }
 }

@@ -241,7 +241,7 @@ impl Gitok {
     pub(super) fn select(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.close_settings(cx);
         if self.navigation.go_to(repo) {
-            self.notice = None;
+            self.clear_news();
             self.clear_names(window, cx);
             self.load_listing(cx);
             cx.notify();
@@ -250,7 +250,7 @@ impl Gitok {
 
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.navigation.show(page) {
-            self.notice = None;
+            self.clear_news();
             self.load_listing(cx);
             cx.notify();
         } else {

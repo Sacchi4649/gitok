@@ -63,7 +63,7 @@ pub(super) fn incomplete(
             ),
             (message.trim().is_empty(), NO_MESSAGE),
         ]),
-        Action::Compose { .. } => Scope::of(status).err(),
+        Action::Prepare { .. } => Scope::of(status).err(),
         Action::Push(_) => first([(
             status.branch.upstream.is_some() && status.branch.ahead == 0,
             NOTHING_TO_PUSH,

@@ -43,7 +43,8 @@ pub fn status(dir: &Path) -> RepoStatus {
 }
 
 /// Commit seperti yang dilakukan pengguna yang melihat keadaan terbaru.
-pub fn commit(dir: &Path, message: &str) -> Result<(), GitError> {
+/// Mengembalikan hash singkatnya.
+pub fn commit(dir: &Path, message: &str) -> Result<Option<String>, GitError> {
     gitok_core::commit(dir, message, status(dir).ongoing, &Cancel::default())
 }
 

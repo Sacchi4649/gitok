@@ -35,12 +35,14 @@ pub fn unstage(repo: &Path, changes: &[Change]) -> Result<(), GitError> {
 /// `during` adalah operasi yang belum selesai menurut tampilan terakhir. Bila
 /// sudah berubah, commit ini bisa berarti lain dari yang dimaksud: misalnya
 /// menyelesaikan merge yang baru saja dimulai dari terminal.
+///
+/// Mengembalikan hash singkatnya, atau `None` bila git tidak bisa menyebutnya.
 pub fn commit(
     repo: &Path,
     message: &str,
     during: Option<Ongoing>,
     cancel: &Cancel,
-) -> Result<(), GitError> {
+) -> Result<Option<String>, GitError> {
     let ongoing = Ongoing::read(repo);
     if let Some(ongoing) = ongoing.filter(|ongoing| !ongoing.allows_commit()) {
         return Err(GitError::Failed(
@@ -66,22 +68,26 @@ pub fn commit(
     )
 }
 
-/// Jalankan `git commit` dengan `options`, dan `input` sebagai stdin.
+/// Jalankan `git commit` dengan `options`, dan `input` sebagai stdin. Hasilnya
+/// hash singkat commit itu, atau `None` bila git tidak bisa menyebutnya.
 pub(crate) fn run_commit(
     repo: &Path,
     options: &[&OsStr],
     input: Vec<u8>,
     cancel: &Cancel,
     cancelled: &'static str,
-) -> Result<(), GitError> {
+) -> Result<Option<String>, GitError> {
     let before = head(repo);
     let arguments = ["--literal-pathspecs", "commit", "--quiet"].map(OsStr::new);
     let arguments = arguments.iter().chain(options);
     match git::write_until(repo, arguments, input, cancel, cancelled) {
         // Commit-nya sudah jadi; yang dihentikan hanya hook sesudahnya.
-        Err(GitError::Cancelled(_)) if head(repo) != before => Ok(()),
-        result => result,
+        Err(GitError::Cancelled(_)) if head(repo) != before => {}
+        result => result?,
     }
+    // Commit-nya sudah jadi, jadi kegagalan di sini bukan kegagalan commit.
+    let hash = git::read(repo, ["rev-parse", "--short", "HEAD"]).ok();
+    Ok(hash.map(|hash| String::from_utf8_lossy(&hash).trim().to_owned()))
 }
 
 /// Commit pada HEAD; `None` bila belum ada.

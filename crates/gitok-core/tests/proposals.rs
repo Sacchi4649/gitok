@@ -16,7 +16,9 @@ use tempfile::TempDir;
 fn auto_commit(dir: &Path) -> Result<String, GitError> {
     let proposal = Proposal::new(dir)?;
     let message = proposal.plain_message();
-    proposal.commit(dir, &message, &Cancel::default())?;
+    let hash = proposal.commit(dir, &message, &Cancel::default())?;
+    let latest = git(dir, &["log", "-1", "--format=%h"]);
+    assert_eq!(hash.as_deref(), Some(latest.trim()));
     Ok(message)
 }
 

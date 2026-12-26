@@ -173,16 +173,18 @@ fn the_first_commit_can_be_prepared_undone_and_made() {
     stage(dir, &status(dir).unstaged).unwrap();
     // Baris berawalan `#` adalah bagian pesan, bukan komentar editor.
     let message = "Judul é\n\n# bukan komentar\nBaris \"kedua\"";
-    commit(dir, message).unwrap();
+    let hash = commit(dir, message).unwrap();
     assert!(status(dir).is_clean());
     assert_eq!(git(dir, &["log", "-1", "--format=%B"]).trim(), message);
+    let latest = git(dir, &["log", "-1", "--format=%h"]);
+    assert_eq!(hash.as_deref(), Some(latest.trim()));
 }
 
 #[test]
 fn a_refused_commit_explains_why_and_keeps_the_staged_files() {
     let temp = repository(&[("a.txt", "a\n")]);
     let dir = temp.path();
-    let reason = |result: Result<(), GitError>| match result {
+    let reason = |result: Result<_, GitError>| match result {
         Err(GitError::Failed(message)) => message,
         other => panic!("{other:?}"),
     };

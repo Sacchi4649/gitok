@@ -18,7 +18,12 @@ use gpui_kit::{
 };
 
 use super::{
-    Gitok, diff::Source, history::HistoryRow, listing::Listing, navigation::Page, notice,
+    Gitok,
+    diff::Source,
+    history::HistoryRow,
+    listing::Listing,
+    navigation::Page,
+    notice::{self, Place},
     queue::Action,
 };
 use crate::{check, platform::folders, settings::Settings};
@@ -443,8 +448,19 @@ async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
     flow.agent_answers(WRITING, 0, "Pesan dari agent");
     flow.start_auto_commit(inti).await;
     flow.select(&repos.auth);
+    let writing = flow.progress(inti).await;
     flow.idle().await;
     let message = subject(inti);
+    let (done, hash) = (flow.done(), git(inti, &["log", "-1", "--format=%h"]));
+    let runs = flow.agent_runs();
+    let expected = format!("libs/inti: Committed {hash}: Pesan dari agent");
+    flow.check(
+        "Auto Commit names its stage, then the commit that git made",
+        writing.ends_with("is writing the message...")
+            && done == Some((Place::Footer, expected.clone()))
+            && runs == 1,
+        format_args!("{writing:?}, then {done:?} instead of {expected:?}, {runs} runs"),
+    );
     let input = fs::read_to_string(flow.agent.with_extension("input")).unwrap_or_default();
     let error = flow.error();
     flow.check(
@@ -620,10 +636,23 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
     let refuse = remotes[0].join("hooks/pre-receive");
     write_hook(&refuse, "sleep 1; echo ditolak remote >&2; exit 1");
     flow.with(|this, window, cx| this.push_all(window, cx));
-    // Kegagalannya harus tetap menyebut repo yang gagal.
     flow.select(&repos.root);
+    let progress = flow.progress(&repos.auth).await;
+    let turn = flow.with(|this, _, _| {
+        let (_, turn) = this.operations.pushing_all()?;
+        Some(turn.to_string())
+    });
     flow.idle().await;
-    let error = flow.error();
+    // Kegagalannya harus tetap terlihat, dan menyebut repo yang gagal.
+    flow.select(&repos.inti);
+    flow.with(|this, _, cx| this.show_page(Page::History, cx));
+    flow.with(|this, _, cx| this.open_settings(cx));
+    flow.draw();
+    flow.with(|this, _, cx| {
+        this.close_settings(cx);
+        this.show_page(Page::Changes, cx);
+    });
+    let (error, done) = (flow.error(), flow.done());
     let sent = remotes.each_ref().map(|remote| head(remote));
     flow.check(
         "a refused push stops the repositories after it",
@@ -633,18 +662,29 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
             && before[2] == sent[2],
         format_args!("error {error:?}"),
     );
+    flow.check(
+        "Push all counts its repositories, and keeps the failure in sight",
+        progress == "Pushing..."
+            && turn.as_deref() == Some("1 of 3")
+            && error.contains("(1 of 3)")
+            && done.is_none(),
+        format_args!("{progress:?}, turn {turn:?}, error {error:?}, done {done:?}"),
+    );
 
     fs::remove_file(refuse).expect("hook uji");
     flow.with(|this, window, cx| this.push_all(window, cx));
     flow.idle().await;
-    let error = flow.error();
+    let (error, done) = (flow.error(), flow.done());
     let sent = remotes.each_ref().map(|remote| head(remote));
     let local = [&repos.auth, &repos.inti, &repos.root].map(|repo| head(repo));
     let order = fs::read_to_string(order).unwrap_or_default();
     flow.check(
         "Push all sends every submodule before its parent",
-        sent == local && order.trim_end().ends_with("app.git") && error.is_empty(),
-        format_args!("order {order:?}, error {error:?}"),
+        sent == local
+            && order.trim_end().ends_with("app.git")
+            && error.is_empty()
+            && done == Some((Place::PushAll, "Pushed 3 repos".into())),
+        format_args!("order {order:?}, error {error:?}, done {done:?}"),
     );
 }
 
@@ -871,11 +911,30 @@ impl Flow<'_> {
 
     fn error(&mut self) -> String {
         self.with(|this, _, _| {
-            let notice = this.notice.as_ref();
-            let problem = notice.filter(|notice| notice.kind != notice::Kind::Done);
-            problem
-                .map(|notice| notice.text.to_string())
-                .unwrap_or_default()
+            let failure = this.push_failure.as_ref().map(|failure| &failure.text);
+            let notice = this.notice.as_ref().map(|notice| &notice.text);
+            let all = failure.into_iter().chain(notice);
+            all.map(ToString::to_string).collect::<Vec<_>>().join("\n")
+        })
+    }
+
+    /// Hasil yang menggantikan keterangan prosesnya, dan tempatnya.
+    fn done(&mut self) -> Option<(Place, String)> {
+        self.with(|this, _, _| {
+            let done = this.done.as_ref()?;
+            Some((done.place, done.text.to_string()))
+        })
+    }
+
+    /// Keterangan proses di `repo`, setelah cukup lama untuk muncul.
+    async fn progress(&mut self, repo: &Path) -> String {
+        self.until("the progress to appear", |this| {
+            this.operations.shown(repo).is_some()
+        })
+        .await;
+        self.with(|this, _, _| {
+            let shown = this.operations.shown(repo);
+            shown.map(|(job, _)| job.progress()).unwrap_or_default()
         })
     }
 
@@ -921,13 +980,21 @@ impl Flow<'_> {
         fs::write(&self.agent, rule).expect("jawaban agent");
     }
 
+    /// Berapa kali agent dijalankan sejak Auto Commit terakhir dimulai.
+    fn agent_runs(&self) -> usize {
+        let log = fs::read_to_string(self.agent.with_extension("log"));
+        log.unwrap_or_default().lines().count()
+    }
+
     fn agent_has_started(&self) -> bool {
         self.agent.with_extension("input").exists()
     }
 
     /// Mulai Auto Commit, dan tunggu sampai agent menerima perubahannya.
     async fn start_auto_commit(&mut self, repo: &Path) {
-        let _ = fs::remove_file(self.agent.with_extension("input"));
+        for extension in ["input", "log"] {
+            let _ = fs::remove_file(self.agent.with_extension(extension));
+        }
         self.with(|this, window, cx| {
             this.auto_commit(repo.to_owned(), this.settings.agent(), window, cx);
         });

@@ -1,8 +1,9 @@
 //! Auto Commit: satu klik untuk menyusun pesan lalu commit.
 //!
-//! Terdiri dari dua tindakan. Yang pertama membekukan perubahannya dan menyusun
-//! pesan, tanpa menahan stage dan tindakan lain di repo yang sama. Yang kedua
-//! menjalankan commit, dan berhenti bila sementara itu ada yang berubah.
+//! Terdiri dari beberapa tindakan yang bergantian. Yang pertama membekukan
+//! perubahannya. Bila memakai agent, yang kedua menunggu pesannya, tanpa menahan
+//! stage dan tindakan lain di repo yang sama. Yang terakhir menjalankan commit,
+//! dan berhenti bila sementara itu ada yang berubah.
 
 use std::{
     path::{Path, PathBuf},
@@ -29,29 +30,45 @@ use crate::{
 const CHANGED: &str = "Nothing was committed, because this repository has changed since it was \
                        shown. Check the changes, then try again.";
 
-/// Bekukan perubahan di `repo` dan susun pesannya. `scope` adalah cakupan yang
-/// dilihat pengguna saat menekan tombolnya.
-pub(super) fn compose(
+/// Bekukan perubahan di `repo`. `scope` adalah cakupan yang dilihat pengguna saat
+/// menekan tombolnya.
+pub(super) fn prepare(
     repo: &Path,
     scope: Scope,
     agent: Option<Agent>,
-    cancel: &Cancel,
 ) -> Result<Outcome, GitError> {
     let proposal = Proposal::new(repo)?;
     if proposal.scope() != scope {
         return Err(GitError::Failed(CHANGED.into()));
     }
-    let answer = match agent {
-        None => Ok(proposal.plain_message()),
-        Some(agent) => {
-            let changes = proposal.details(repo)?;
-            let program = agent.find().ok_or(AgentError::NotInstalled(agent));
-            program
-                .and_then(|program| agent.write_message(&program, &changes, cancel, Agent::TIMEOUT))
-        }
-    };
+    Ok(Outcome::Continue(Box::new(match agent {
+        None => Action::CommitProposal {
+            message: proposal.plain_message(),
+            proposal: Arc::new(proposal),
+        },
+        Some(agent) => Action::Write {
+            agent,
+            changes: proposal.details(repo)?.into(),
+            proposal: Arc::new(proposal),
+        },
+    })))
+}
+
+/// Minta `agent` menulis pesan untuk `proposal`.
+pub(super) fn write(
+    agent: Agent,
+    proposal: &Arc<Proposal>,
+    changes: &str,
+    cancel: &Cancel,
+) -> Result<Outcome, GitError> {
+    let program = agent.find().ok_or(AgentError::NotInstalled(agent));
+    let answer =
+        program.and_then(|program| agent.write_message(&program, changes, cancel, Agent::TIMEOUT));
     match answer {
-        Ok(message) => Ok(Outcome::Composed(Arc::new(proposal), message)),
+        Ok(message) => Ok(Outcome::Continue(Box::new(Action::CommitProposal {
+            proposal: proposal.clone(),
+            message,
+        }))),
         Err(AgentError::Cancelled) => Err(GitError::Cancelled(
             "Auto Commit was cancelled. Nothing was committed.",
         )),
@@ -77,7 +94,7 @@ impl Gitok {
         let status = self.project.workspace()?.find(repo)?.status()?;
         // Bila tidak ada cakupannya, `rules` yang menolak dan menjelaskannya.
         let scope = Scope::of(status).unwrap_or(Scope::Staged);
-        Some(Action::Compose { scope, agent })
+        Some(Action::Prepare { scope, agent })
     }
 
     pub(super) fn auto_commit(

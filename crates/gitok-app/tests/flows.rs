@@ -146,6 +146,7 @@ fn pretend_to_be_git() -> ExitCode {
 /// Catat yang diterima, lalu jawab sesuai aturannya.
 fn pretend_to_be_agent() -> ExitCode {
     let rule = PathBuf::from(env::var_os(FAKE_AGENT).unwrap());
+    log(&rule, "started");
     let answer = fs::read_to_string(&rule).unwrap();
     let input = io::read_to_string(io::stdin()).unwrap();
     // Ditukar sekaligus, karena keberadaannya berarti sudah lengkap.
@@ -159,11 +160,11 @@ fn pretend_to_be_agent() -> ExitCode {
     ExitCode::from(code)
 }
 
-fn log(slow: &Path, word: &str) {
+fn log(rule: &Path, word: &str) {
     let file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(slow.with_extension("log"));
+        .open(rule.with_extension("log"));
     writeln!(file.unwrap(), "{word}").unwrap();
 }
 

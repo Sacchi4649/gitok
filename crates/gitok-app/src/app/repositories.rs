@@ -5,7 +5,7 @@ use std::path::Path;
 use gitok_core::{Branch, Drift, RepoKind, RepoNode, RepoState};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    Role, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     component::{ActiveTheme as _, Icon, Sizable as _, h_flex, spinner::Spinner, v_flex},
     div,
@@ -13,7 +13,7 @@ use gpui_kit::{
     px, rgb, uniform_list,
 };
 
-use super::{Gitok, navigation::step, updates};
+use super::{Gitok, navigation::step, notice::Place, updates};
 use crate::{
     channel,
     components::{Pressable as _, ROW, button, hint, icon_button, outlined, ringed, scrollbar},
@@ -66,23 +66,33 @@ impl Gitok {
     fn render_push_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Di mode terang, warna tombol sama dengan warna sidebar.
         let outlined = |id, label: String, enabled| outlined(button(id, label, enabled, cx), cx);
-        let content = if let Some((repo, left)) = self.operations.pushing_all() {
+        let content = if let Some((repo, turn)) = self.operations.pushing_all() {
             let is_stopping = self.operations.is_stopping();
-            let label = if is_stopping {
-                "Stopping...".into()
+            let name = self.repo_name(repo);
+            let next = self.operations.waiting_to_push();
+            let next = next.map(|repo| self.repo_name(repo)).collect::<Vec<_>>();
+            let rest = if next.is_empty() {
+                "This is the last one".to_owned()
             } else {
-                format!("Pushing {}...", self.repo_name(repo))
+                format!("Next: {}", next.join(", then "))
             };
-            let progress = outlined("push-all", label, false).flex_1().min_w_0();
+            let progress = div()
+                .id("pushing")
+                .role(Role::Status)
+                .aria_label(format!("Pushing {name}, {turn}"))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(theme::COMPACT)
+                .text_color(cx.theme().muted_foreground)
+                .child(if is_stopping {
+                    "Stopping...".to_owned()
+                } else {
+                    format!("{turn}: {name}")
+                });
             h_flex()
                 .gap(px(6.))
-                .child(hint(
-                    progress,
-                    match left {
-                        1 => "This is the last one".to_owned(),
-                        _ => format!("{} more after this one", left - 1),
-                    },
-                ))
+                .child(hint(progress, format!("Pushing {name}. {rest}")))
                 .child(hint(
                     outlined("stop-push-all", "Stop".into(), !is_stopping).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -92,6 +102,12 @@ impl Gitok {
                     )),
                     "Stop pushing. What has already been sent stays on the remote",
                 ))
+                .into_any_element()
+        } else if let Some(done) = self.render_done(Place::PushAll, cx) {
+            div()
+                .text_size(theme::COMPACT)
+                .text_color(cx.theme().muted_foreground)
+                .child(done)
                 .into_any_element()
         } else {
             let workspace = self.project.workspace()?;
@@ -118,8 +134,13 @@ impl Gitok {
         Some(
             div()
                 .flex_none()
+                // Sama tinggi selama proses, setelah berhasil, dan saat berupa
+                // tombol, supaya daftar di atasnya tidak bergeser.
+                .h(px(41.))
+                .flex()
+                .flex_col()
+                .justify_center()
                 .px_2()
-                .py_2()
                 .child(content)
                 .into_any_element(),
         )
@@ -136,7 +157,7 @@ impl Gitok {
         let place = self.repositories_place.clone();
         let busy = repos
             .iter()
-            .map(|repo| self.operations.current(&repo.path)?.0.progress())
+            .map(|repo| Some(self.operations.shown(&repo.path)?.0.progress()))
             .collect::<Vec<_>>();
         uniform_list("repositories", repos.len(), move |range, _, cx| {
             range
@@ -206,13 +227,17 @@ impl Gitok {
             })
             .child(
                 h_flex()
-                    .child(div().flex_1().min_w_0().truncate().child(
-                        if self.project.is_reading() {
-                            "Refreshing..."
-                        } else {
-                            concat!("Version ", env!("CARGO_PKG_VERSION"))
-                        },
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if self.project.is_slow() {
+                                "Refreshing..."
+                            } else {
+                                concat!("Version ", env!("CARGO_PKG_VERSION"))
+                            }),
+                    )
                     .child(
                         icon_button(
                             "settings",

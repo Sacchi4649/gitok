@@ -38,7 +38,7 @@ fn probe() {
         let result = match step {
             "stage" => Workspace::open(&repo)
                 .and_then(|workspace| stage(&repo, &workspace.root().status().unwrap().unstaged)),
-            "commit" => commit(&repo, "dari Gitok"),
+            "commit" => commit(&repo, "dari Gitok").map(drop),
             "fetch" => fetch(&repo),
             "push" => push(&repo),
             "open" => Workspace::open(&repo).map(drop),

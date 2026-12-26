@@ -38,10 +38,10 @@ fn slow_hook(path: &Path, mark: &Path) {
 }
 
 /// Jalankan `act`, lalu batalkan begitu `mark` muncul.
-fn cancel_after(
+fn cancel_after<T: Send>(
     mark: &Path,
-    act: impl FnOnce(&Cancel) -> Result<(), GitError> + Send,
-) -> Result<(), GitError> {
+    act: impl FnOnce(&Cancel) -> Result<T, GitError> + Send,
+) -> Result<T, GitError> {
     let cancel = Cancel::default();
     let start = Instant::now();
     let result = thread::scope(|scope| {
@@ -200,7 +200,8 @@ mod unix {
         let result = cancel_after(&mark, |cancel| {
             gitok_core::commit(dir, "sudah jadi", None, cancel)
         });
-        assert_eq!(result, Ok(()));
+        let latest = git(dir, &["log", "-1", "--format=%h"]);
+        assert_eq!(result, Ok(Some(latest.trim().to_owned())));
         assert_eq!(count(dir), "2");
         assert!(status(dir).is_clean());
     }

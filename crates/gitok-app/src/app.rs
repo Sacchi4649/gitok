@@ -57,7 +57,7 @@ use crate::{
 
 use drafts::Drafts;
 use navigation::{Navigation, Page};
-use notice::Notice;
+use notice::{Done, Notice, PushFailure};
 use preferences::Preferences;
 use project::Project;
 use queue::Operations;
@@ -78,6 +78,8 @@ pub(crate) struct Gitok {
     /// Dialog tentang tindakan yang masih berjalan, saat pengguna mau keluar.
     closing_dialog: Option<DialogId>,
     notice: Option<Notice>,
+    done: Option<Done>,
+    push_failure: Option<PushFailure>,
     settings: Settings,
     /// Halaman Settings; `None` bila tidak sedang terbuka.
     preferences: Option<Preferences>,
@@ -142,6 +144,10 @@ impl Gitok {
             }),
             // Pengguna biasanya kembali dari editor atau terminal: perbarui.
             cx.observe_window_activation(window, |this, window, cx| {
+                // Hasil yang sudah terlihat; saat kembali, isinya bisa usang.
+                if !window.is_window_active() && this.done.take().is_some() {
+                    cx.notify();
+                }
                 let project = &this.project;
                 if window.is_window_active()
                     && project.workspace().is_some()
@@ -163,6 +169,8 @@ impl Gitok {
             clock: None,
             closing_dialog: None,
             notice: None,
+            done: None,
+            push_failure: None,
             settings,
             preferences: None,
             update: None,

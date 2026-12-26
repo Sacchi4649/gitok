@@ -58,6 +58,13 @@ pub(crate) fn ringed(element: Stateful<Div>) -> Stateful<Div> {
         .border_color(transparent_black())
 }
 
+/// Tombol yang dimatikan adalah elemen lain. Tooltip yang telanjur menunggu saat
+/// tombolnya ditekan tidak boleh muncul sesudahnya, karena isinya sudah usang.
+fn button_id(id: impl Into<ElementId>, enabled: bool) -> ElementId {
+    let id = id.into();
+    if enabled { id } else { (id, "off").into() }
+}
+
 /// Bentuk [`button`] dan [`choice`], tanpa warna. `glow` ada di belakang
 /// tulisannya.
 fn small_button(
@@ -87,6 +94,7 @@ pub(crate) fn button(
     let label = label.into();
     let theme = cx.theme();
     let glow = Glow::new(theme.border, theme.secondary_active);
+    let id = button_id(id, enabled);
     let button = small_button(id, label.clone(), enabled.then_some(glow)).bg(theme.secondary);
     if enabled {
         button.pressable(label, cx)
@@ -179,7 +187,7 @@ fn primary(
     let theme = cx.theme();
     // Menggelap, supaya tulisan putihnya tetap terbaca.
     let glow = Glow::new(black().opacity(0.12), black().opacity(0.25));
-    let button = ringed(div().id(id))
+    let button = ringed(div().id(button_id(id, enabled)))
         .flex_none()
         .px(px(11.))
         .py(px(2.))

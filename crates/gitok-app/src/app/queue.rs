@@ -3,7 +3,8 @@
 //! Sengaja tidak mengenal GPUI, supaya bisa diuji tanpa jendela.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    fmt,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -14,7 +15,7 @@ use gitok_core::{
     RepoNode, Restored, Scope, Stash,
 };
 
-use super::auto_commit::compose;
+use super::auto_commit::{prepare, write};
 use crate::platform::trash::SystemTrash;
 
 #[derive(Clone)]
@@ -31,11 +32,19 @@ pub(super) enum Action {
         /// Operasi yang belum selesai saat pengguna menekan tombolnya.
         during: Option<Ongoing>,
     },
-    /// Susun pesan untuk Auto Commit, lalu lanjutkan dengan `CommitProposal`.
-    Compose {
+    /// Bekukan perubahan untuk Auto Commit, lalu lanjutkan dengan `Write`, atau
+    /// langsung `CommitProposal` bila tanpa AI.
+    Prepare {
         scope: Scope,
         /// `None` berarti tanpa AI.
         agent: Option<Agent>,
+    },
+    /// Minta agent menulis pesan untuk Auto Commit.
+    Write {
+        agent: Agent,
+        proposal: Arc<Proposal>,
+        /// Yang dibaca agent.
+        changes: Arc<str>,
     },
     CommitProposal {
         proposal: Arc<Proposal>,
@@ -72,12 +81,14 @@ pub(super) enum Action {
 /// Akhir dari tindakan yang tidak gagal.
 pub(super) enum Outcome {
     Done,
+    /// Beserta hash singkatnya, bila git bisa menyebutnya.
+    Committed(Option<String>),
     Pulled(PushTarget),
     /// Pull berhenti di tengah merge; ini pesan commit untuk menyelesaikannya.
     PullConflicts(String),
     StashConflicts,
-    /// Pesan untuk Auto Commit sudah siap.
-    Composed(Arc<Proposal>, String),
+    /// Satu tahap Auto Commit selesai; ini tahap berikutnya.
+    Continue(Box<Action>),
     /// Agent tidak memberi pesan; isinya alasannya.
     NoMessage(String),
 }
@@ -199,6 +210,7 @@ impl Kind {
 
 const IS_CLOSING: &str = "Gitok is about to quit";
 const IN_PUSH_ALL: &str = "Wait for Push all to finish";
+const OUTDATED: &str = "Reading what has changed";
 
 impl Action {
     pub(super) fn kind(&self) -> Kind {
@@ -209,7 +221,7 @@ impl Action {
             | Self::StageHunk(..)
             | Self::UnstageHunk(..)
             | Self::DiscardHunk(..) => Kind::Edit,
-            Self::Compose { .. } => Kind::Compose,
+            Self::Prepare { .. } | Self::Write { .. } => Kind::Compose,
             Self::Commit { .. } | Self::CommitProposal { .. } => Kind::Commit,
             Self::Switch(_) | Self::CreateBranch(_) | Self::UpdateSubmodule { .. } => {
                 Kind::Checkout
@@ -240,9 +252,20 @@ impl Action {
             Self::StageHunk(change, hunk) => gitok_core::stage_hunk(repo, change, hunk),
             Self::UnstageHunk(change, hunk) => gitok_core::unstage_hunk(repo, change, hunk),
             Self::DiscardHunk(change, hunk) => gitok_core::discard_hunk(repo, change, hunk),
-            Self::Commit { message, during } => gitok_core::commit(repo, message, *during, cancel),
-            Self::Compose { scope, agent } => return compose(repo, *scope, *agent, cancel),
-            Self::CommitProposal { proposal, message } => proposal.commit(repo, message, cancel),
+            Self::Commit { message, during } => {
+                let committed = gitok_core::commit(repo, message, *during, cancel);
+                return committed.map(Outcome::Committed);
+            }
+            Self::Prepare { scope, agent } => return prepare(repo, *scope, *agent),
+            Self::Write {
+                agent,
+                proposal,
+                changes,
+            } => return write(*agent, proposal, changes, cancel),
+            Self::CommitProposal { proposal, message } => {
+                let committed = proposal.commit(repo, message, cancel);
+                return committed.map(Outcome::Committed);
+            }
             Self::Fetch => gitok_core::fetch(repo, cancel),
             Self::Pull { branch, .. } => {
                 return gitok_core::pull(repo, branch, cancel).map(Outcome::from);
@@ -264,35 +287,31 @@ impl Action {
         .map(|()| Outcome::Done)
     }
 
-    /// Keterangan selama berjalan, misalnya "Committing". Yang selesai dalam
-    /// sekejap tidak punya, karena tulisannya hanya akan berkedip.
-    fn progress(&self) -> Option<&'static str> {
+    /// Keterangan selama berjalan, misalnya "Committing".
+    fn progress(&self) -> &'static str {
         match self {
-            Self::Stage(_)
-            | Self::Unstage(_)
-            | Self::StageHunk(..)
-            | Self::UnstageHunk(..)
-            | Self::DiscardHunk(..)
-            | Self::CreateBranch(_)
-            | Self::DropStash(_)
-            | Self::Compose { agent: None, .. } => None,
-            Self::Discard(_) => Some("Discarding changes"),
-            Self::Compose { agent, .. } => Some(match (*agent)? {
-                Agent::Claude => "Claude is writing",
-                Agent::OpenCode => "OpenCode is writing",
-                Agent::Hermes => "Hermes is writing",
-            }),
-            Self::Commit { .. } | Self::CommitProposal { .. } => Some("Committing"),
-            Self::Fetch => Some("Fetching"),
-            Self::Pull { .. } => Some("Pulling"),
-            Self::Push(_) => Some("Pushing"),
-            Self::Switch(_) => Some("Switching branch"),
-            Self::Initialize(_) => Some("Initializing"),
-            Self::UpdateSubmodule { .. } => Some("Updating submodule"),
-            Self::AddWorktree { .. } => Some("Creating worktree"),
-            Self::RemoveWorktree(_) => Some("Removing worktree"),
-            Self::Stash(_) => Some("Stashing changes"),
-            Self::ApplyStash(_) | Self::PopStash(_) => Some("Bringing changes back"),
+            Self::Stage(_) | Self::StageHunk(..) => "Staging",
+            Self::Unstage(_) | Self::UnstageHunk(..) => "Unstaging",
+            Self::Discard(_) | Self::DiscardHunk(..) => "Discarding changes",
+            Self::Prepare { .. } => "Preparing changes",
+            Self::Write { agent, .. } => match agent {
+                Agent::Claude => "Claude is writing the message",
+                Agent::OpenCode => "OpenCode is writing the message",
+                Agent::Hermes => "Hermes is writing the message",
+            },
+            Self::Commit { .. } | Self::CommitProposal { .. } => "Committing",
+            Self::Fetch => "Fetching",
+            Self::Pull { .. } => "Pulling",
+            Self::Push(_) => "Pushing",
+            Self::Switch(_) => "Switching branch",
+            Self::CreateBranch(_) => "Creating branch",
+            Self::Initialize(_) => "Initializing",
+            Self::UpdateSubmodule { .. } => "Updating submodule",
+            Self::AddWorktree { .. } => "Creating worktree",
+            Self::RemoveWorktree(_) => "Removing worktree",
+            Self::Stash(_) => "Stashing changes",
+            Self::ApplyStash(_) | Self::PopStash(_) => "Bringing changes back",
+            Self::DropStash(_) => "Deleting stash",
         }
     }
 
@@ -303,7 +322,9 @@ impl Action {
             Self::Unstage(_) | Self::UnstageHunk(..) => "unstage",
             Self::Discard(_) | Self::DiscardHunk(..) => "discard",
             Self::Commit { .. } => "commit",
-            Self::Compose { .. } | Self::CommitProposal { .. } => "auto commit",
+            Self::Prepare { .. } | Self::Write { .. } | Self::CommitProposal { .. } => {
+                "auto commit"
+            }
             Self::Fetch => "fetch",
             Self::Pull { .. } => "pull",
             Self::Push(_) => "push",
@@ -325,14 +346,71 @@ impl Action {
 pub(super) struct Job {
     pub(super) repo: PathBuf,
     pub(super) action: Action,
+    /// Saat pengguna memintanya, termasuk langkah-langkah sebelumnya.
+    asked: Instant,
+    /// Lanjutan dari pull yang diminta lewat Sync.
+    is_sync: bool,
     cancel: Cancel,
     started: OnceLock<Instant>,
 }
 
+/// Yang selesai sebelum ini tidak menampilkan keterangan proses, karena hanya
+/// akan berkedip.
+pub(super) const QUIET: Duration = Duration::from_millis(150);
 /// Sebelum ini, lamanya belum perlu disebut.
 const SLOW: Duration = Duration::from_secs(10);
 
 impl Job {
+    fn new(repo: PathBuf, action: Action) -> Self {
+        Self {
+            repo,
+            action,
+            asked: Instant::now(),
+            is_sync: false,
+            cancel: Cancel::default(),
+            started: OnceLock::new(),
+        }
+    }
+
+    /// Langkah berikutnya dari permintaan yang sama. Keterangan prosesnya
+    /// berganti tanpa hilang dulu.
+    fn followed_by(&self, repo: PathBuf, action: Action) -> Self {
+        Self {
+            asked: self.asked,
+            ..Self::new(repo, action)
+        }
+    }
+
+    /// Sisa waktu sebelum keterangan prosesnya boleh muncul.
+    pub(super) fn quiet_left(&self) -> Duration {
+        QUIET.saturating_sub(self.asked.elapsed())
+    }
+
+    /// Kabar setelah berhasil, bila hasilnya tidak langsung terlihat di halaman.
+    pub(super) fn success(&self, outcome: &Outcome) -> Option<String> {
+        let text = match (&self.action, outcome) {
+            (action, Outcome::Committed(hash)) => {
+                let hash = hash.as_deref().map(|hash| format!(" {hash}"));
+                let hash = hash.unwrap_or_default();
+                match action {
+                    // Pesannya belum pernah dilihat pengguna.
+                    Action::CommitProposal { message, .. } => format!("Committed{hash}: {message}"),
+                    _ => format!("Committed{hash}"),
+                }
+            }
+            (Action::Fetch, _) => "Fetched from the remote".into(),
+            (Action::Pull { branch, then_push }, Outcome::Pulled(_)) if !then_push => {
+                format!("Pulled {branch} from the remote")
+            }
+            (Action::Push(target), _) if self.is_sync => {
+                format!("Synced {} with the remote", target.branch)
+            }
+            (Action::Push(target), _) => format!("Pushed {} to the remote", target.branch),
+            _ => return None,
+        };
+        Some(text)
+    }
+
     pub(super) fn run(&self) -> Result<Outcome, GitError> {
         self.action.run(&self.repo, &self.cancel)
     }
@@ -346,16 +424,16 @@ impl Job {
     }
 
     /// Misalnya "Pushing... 1:05".
-    pub(super) fn progress(&self) -> Option<String> {
-        let progress = self.action.progress()?;
-        Some(if self.cancel.is_requested() {
+    pub(super) fn progress(&self) -> String {
+        let progress = self.action.progress();
+        if self.cancel.is_requested() {
             "Cancelling...".into()
         } else if self.elapsed() < SLOW {
             format!("{progress}...")
         } else {
             let seconds = self.elapsed().as_secs();
             format!("{progress}... {}:{:02}", seconds / 60, seconds % 60)
-        })
+        }
     }
 }
 
@@ -364,8 +442,8 @@ pub(super) enum Ending {
     Done,
     /// Yang sekarang bisa dikirim, bila pull ini bagian dari Sync.
     Pulled(PushTarget),
-    /// Pesan Auto Commit sudah ada; yang tersisa adalah commit-nya.
-    Composed(Arc<Proposal>, String),
+    /// Masih ada tahap berikutnya.
+    Continue(Box<Action>),
     /// Gagal, dibatalkan, atau berhenti karena bentrok.
     Stopped,
 }
@@ -373,26 +451,46 @@ pub(super) enum Ending {
 impl From<&Result<Outcome, GitError>> for Ending {
     fn from(result: &Result<Outcome, GitError>) -> Self {
         match result {
-            Ok(Outcome::Done) => Self::Done,
+            Ok(Outcome::Done | Outcome::Committed(_)) => Self::Done,
             Ok(Outcome::Pulled(target)) => Self::Pulled(target.clone()),
-            Ok(Outcome::Composed(proposal, message)) => {
-                Self::Composed(proposal.clone(), message.clone())
-            }
+            Ok(Outcome::Continue(action)) => Self::Continue(action.clone()),
             Ok(Outcome::PullConflicts(_) | Outcome::StashConflicts | Outcome::NoMessage(_))
             | Err(_) => Self::Stopped,
         }
     }
 }
 
+/// Urutan sebuah repo di dalam Push All, mulai dari 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Turn {
+    pub(super) number: usize,
+    pub(super) total: usize,
+}
+
+impl Turn {
+    pub(super) fn is_last(self) -> bool {
+        self.number == self.total
+    }
+}
+
+impl fmt::Display for Turn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} of {}", self.number, self.total)
+    }
+}
+
 /// Yang berubah setelah sebuah tindakan selesai.
 #[derive(Default)]
 pub(super) struct Finished {
-    /// Tidak ada lagi yang mengantre di jalurnya.
-    pub(super) is_idle: bool,
+    /// Isi repo bisa sudah berubah, dan tidak ada lagi yang mengantre di
+    /// jalurnya.
+    pub(super) is_stale: bool,
     /// Langkah berikutnya, yang sudah termasuk dalam permintaan pengguna.
-    pub(super) then: Option<(PathBuf, Action)>,
+    pub(super) then: Option<Job>,
     /// Tidak jadi dikerjakan, karena mengandalkan yang baru saja gagal.
     pub(super) dropped: Vec<&'static str>,
+    /// Urutannya, bila push ini bagian dari Push All.
+    pub(super) turn: Option<Turn>,
     /// Sisa Push All yang tidak jadi dikirim.
     pub(super) not_pushed: Vec<PathBuf>,
 }
@@ -404,8 +502,13 @@ pub(super) struct Operations {
     lanes: HashMap<LaneKey, VecDeque<Arc<Job>>>,
     /// Sisa Push All; yang terdepan sedang dikirim.
     push_all: VecDeque<(PathBuf, PushTarget)>,
+    /// Jumlahnya saat Push All dimulai.
+    push_all_total: usize,
     /// Jangan lanjutkan Push All setelah yang sedang dikirim ini.
     stops_push_all: bool,
+    /// Repo yang commit-nya baru berubah, sedangkan isinya belum dibaca ulang.
+    /// Yang terlihat pengguna masih keadaan sebelumnya.
+    outdated: HashSet<PathBuf>,
     is_closing: bool,
 }
 
@@ -426,6 +529,17 @@ impl Operations {
         self.kinds(Some(repo))
             .find(|active| active.excludes(new))
             .map(Kind::wait)
+            .or_else(|| self.is_outdated(repo, new).then_some(OUTDATED))
+    }
+
+    /// `new` akan memakai keadaan `repo` yang sudah tidak berlaku.
+    pub(super) fn is_outdated(&self, repo: &Path, new: Kind) -> bool {
+        (new.moves_head() || new == Kind::Push) && self.outdated.contains(repo)
+    }
+
+    /// Semua repo sudah dibaca ulang.
+    pub(super) fn has_been_read(&mut self) {
+        self.outdated.clear();
     }
 
     fn kinds(&self, repo: Option<&Path>) -> impl Iterator<Item = Kind> {
@@ -449,14 +563,14 @@ impl Operations {
     /// Masukkan ke antrean tanpa memeriksa aturannya; itu tugas pemanggil.
     /// Mengembalikan jalurnya bila belum ada yang mengerjakannya.
     pub(super) fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
-        let lane = (repo.clone(), action.kind().lane());
+        self.enqueue(Job::new(repo, action))
+    }
+
+    /// Seperti [`Self::add`], untuk langkah berikutnya dari sebuah permintaan.
+    pub(super) fn enqueue(&mut self, job: Job) -> Option<LaneKey> {
+        let lane = (job.repo.clone(), job.action.kind().lane());
         let queue = self.lanes.entry(lane.clone()).or_default();
-        queue.push_back(Arc::new(Job {
-            repo,
-            action,
-            cancel: Cancel::default(),
-            started: OnceLock::new(),
-        }));
+        queue.push_back(Arc::new(job));
         (queue.len() == 1).then_some(lane)
     }
 
@@ -482,9 +596,15 @@ impl Operations {
             // file yang gagal di-stage lebih buruk daripada tidak commit.
             finished.dropped = queue.drain(..).map(|job| job.action.name()).collect();
         }
+        let kind = job.action.kind();
         if queue.is_empty() {
             self.lanes.remove(lane);
-            finished.is_idle = true;
+            // Menyusun pesan tidak mengubah apa pun. Bila gagal, bisa jadi
+            // karena yang terlihat sudah tidak berlaku.
+            finished.is_stale = kind != Kind::Compose || has_stopped;
+        }
+        if !has_stopped && kind != Kind::Compose && (kind.moves_head() || kind == Kind::Push) {
+            self.outdated.insert(job.repo.clone());
         }
         match (&job.action, ending) {
             (
@@ -492,10 +612,19 @@ impl Operations {
                     then_push: true, ..
                 },
                 Ending::Pulled(target),
-            ) => finished.then = Some((job.repo.clone(), Action::Push(target))),
-            (_, Ending::Composed(proposal, message)) => {
-                let action = Action::CommitProposal { proposal, message };
-                finished.then = Some((job.repo.clone(), action));
+            ) => {
+                finished.then = Some(Job {
+                    is_sync: true,
+                    ..job.followed_by(job.repo.clone(), Action::Push(target))
+                });
+            }
+            (_, Ending::Continue(action)) => {
+                finished.then = Some(Job {
+                    // Permintaan batal yang datang di antara dua tahap tidak
+                    // boleh hilang.
+                    cancel: job.cancel.clone(),
+                    ..job.followed_by(job.repo.clone(), *action)
+                });
             }
             (Action::Push(target), _)
                 if self
@@ -503,13 +632,15 @@ impl Operations {
                     .front()
                     .is_some_and(|front| front == &(job.repo.clone(), target.clone())) =>
             {
+                finished.turn = self.pushing_all().map(|(_, turn)| turn);
                 self.push_all.pop_front();
                 if has_stopped || self.stops_push_all {
                     // Sisanya bisa bergantung pada yang gagal ini.
                     let rest = self.push_all.drain(..).map(|(repo, _)| repo);
                     finished.not_pushed = rest.collect();
                 }
-                finished.then = self.next_push();
+                let next = self.next_push();
+                finished.then = next.map(|(repo, action)| job.followed_by(repo, action));
             }
             _ => {}
         }
@@ -529,22 +660,30 @@ impl Operations {
         &mut self,
         targets: Vec<(PathBuf, PushTarget)>,
     ) -> Option<(PathBuf, Action)> {
+        self.push_all_total = targets.len();
         self.push_all = targets.into();
         self.next_push()
     }
 
-    /// Repo yang sedang dikirim oleh Push All, dan jumlah yang tersisa.
-    pub(super) fn pushing_all(&self) -> Option<(&Path, usize)> {
+    /// Repo yang sedang dikirim oleh Push All, dan urutannya.
+    pub(super) fn pushing_all(&self) -> Option<(&Path, Turn)> {
         let (repo, _) = self.push_all.front()?;
-        Some((repo, self.push_all.len()))
+        let total = self.push_all_total;
+        let number = total + 1 - self.push_all.len();
+        Some((repo, Turn { number, total }))
     }
 
-    /// Hentikan Push All, termasuk yang sedang dikirim bila masih bisa.
+    /// Yang menunggu giliran di belakangnya.
+    pub(super) fn waiting_to_push(&self) -> impl Iterator<Item = &Path> {
+        self.push_all.iter().skip(1).map(|(repo, _)| repo.as_path())
+    }
+
     /// Push All sudah diminta berhenti, tetapi yang berjalan belum selesai.
     pub(super) fn is_stopping(&self) -> bool {
         self.stops_push_all
     }
 
+    /// Hentikan Push All, termasuk yang sedang dikirim bila masih bisa.
     pub(super) fn stop_push_all(&mut self) {
         if let Some((repo, _)) = self.push_all.front() {
             let lane = (repo.clone(), Lane::Remote);
@@ -555,17 +694,23 @@ impl Operations {
         }
     }
 
-    /// Yang sedang berjalan di repo ini bila perlu waktu, dan jumlah yang
-    /// menunggunya.
-    pub(super) fn current(&self, repo: &Path) -> Option<(&Job, usize)> {
-        [Lane::Files, Lane::Message, Lane::Remote, Lane::Worktrees]
-            .into_iter()
-            .find_map(|lane| {
-                let queue = self.lanes.get(&(repo.to_owned(), lane))?;
-                let job = queue.front()?;
-                job.action.progress()?;
-                Some((&**job, queue.len() - 1))
-            })
+    /// Yang sedang berjalan di repo ini, dan jumlah yang menunggunya.
+    fn current(&self, repo: &Path) -> Option<(&Job, usize)> {
+        let lanes = [Lane::Files, Lane::Message, Lane::Remote, Lane::Worktrees];
+        let jobs = lanes.map(|lane| {
+            let queue = self.lanes.get(&(repo.to_owned(), lane))?;
+            Some((&**queue.front()?, queue.len() - 1))
+        });
+        let mut jobs = jobs.into_iter().flatten().collect::<Vec<_>>();
+        // Yang belum perlu diterangkan tidak menggantikan yang sudah.
+        jobs.sort_by_key(|(job, _)| !job.quiet_left().is_zero());
+        jobs.into_iter().next()
+    }
+
+    /// Seperti [`Self::current`], bila sudah cukup lama untuk diterangkan.
+    pub(super) fn shown(&self, repo: &Path) -> Option<(&Job, usize)> {
+        self.current(repo)
+            .filter(|(job, _)| job.quiet_left().is_zero())
     }
 
     /// Batalkan yang sedang berjalan di repo ini bila masih bisa. Bila tidak,

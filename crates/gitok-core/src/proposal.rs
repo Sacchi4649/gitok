@@ -157,8 +157,14 @@ impl Proposal {
     }
 
     /// Buat commit-nya, bila repo masih sama seperti saat usulan ini disusun.
-    /// Hook dan tanda tangan berlaku seperti di terminal.
-    pub fn commit(&self, repo: &Path, message: &str, cancel: &Cancel) -> Result<(), GitError> {
+    /// Hook dan tanda tangan berlaku seperti di terminal. Mengembalikan hash
+    /// singkatnya, atau `None` bila git tidak bisa menyebutnya.
+    pub fn commit(
+        &self,
+        repo: &Path,
+        message: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<String>, GitError> {
         self.verify(repo)?;
         // Mulai di sini, menghentikannya berarti menghentikan `git commit`.
         if cancel.is_requested() || !environment::CAN_CANCEL_COMMIT && !cancel.close() {

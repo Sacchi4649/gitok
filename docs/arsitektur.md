@@ -46,8 +46,11 @@ Jangan memakai `detach` untuk pembacaan yang hasilnya ditampilkan di tab.
    saat digambar, jadi tombol yang redup dan tindakan yang ditolak selalu sepakat.
 3. Antrean menaruhnya di satu jalur. Bila jalurnya kosong, ia langsung berjalan.
 4. Core memeriksa ulang keadaan repo, lalu menjalankan Git.
-5. `finish` memperbarui antrean, lalu membereskan masukan, menampilkan masalah,
-   dan membaca ulang proyek.
+5. `finish` memperbarui antrean, lalu membereskan masukan, menampilkan hasil atau
+   masalahnya, dan membaca ulang proyek.
+
+Keterangan proses baru muncul setelah `QUIET`, supaya yang selesai dalam sekejap
+tidak berkedip. Hasilnya menggantikan keterangan itu di tempat yang sama.
 
 Alasan penolakan datang dari dua tempat:
 [queue.rs](../crates/gitok-app/src/app/queue.rs) untuk tindakan lain yang belum
@@ -67,7 +70,10 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 | `Message` | Menulis pesan untuk Auto Commit |
 
 - Yang bergantung pada HEAD menunggu sampai HEAD berhenti berpindah. Misalnya,
-  push ditolak selama commit berjalan.
+  push ditolak selama commit berjalan, dan sesudahnya sampai repo itu selesai
+  dibaca ulang.
+- Sebuah tindakan bisa menghasilkan langkah berikutnya (`Finished::then`), seperti
+  push setelah pull pada Sync. Langkah itu mewarisi waktu mulai permintaannya.
 - Bila satu tindakan gagal, yang menunggunya di jalur `Files` dibatalkan dan
   disebutkan. Commit tidak boleh berjalan setelah stage yang gagal.
 - Push All mencatat branch dan commit setiap repo saat ditekan, mengirim
@@ -82,10 +88,13 @@ Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
 1. `Proposal::new` di [proposal.rs](../crates/gitok-core/src/proposal.rs) menghitung
    isi commit-nya tanpa mengubah area stage.
 2. Pesannya disusun dari isi itu, oleh Gitok sendiri atau oleh
-   [agent](../crates/gitok-core/src/agent.rs). Ini berjalan di jalur `Message`, jadi
-   stage dan diff tetap bisa dipakai.
+   [agent](../crates/gitok-core/src/agent.rs). Kedua tahap ini berjalan di jalur
+   `Message`, jadi stage dan diff tetap bisa dipakai.
 3. `Proposal::commit` masuk ke jalur `Files`, menghitung ulang isinya, dan berhenti
    bila berbeda.
+
+Setiap tahap adalah `Action` sendiri, jadi keterangannya selalu tahap yang memang
+sedang berjalan. Permintaan batalnya dipakai bersama oleh semua tahap.
 
 Agent yang gagal menghasilkan pemberitahuan dengan dua pilihan: mencoba lagi atau
 memakai pesan tanpa AI. Alasannya ada di [keputusan 8 dan 9](keputusan.md).
@@ -105,7 +114,8 @@ memakai pesan tanpa AI. Alasannya ada di [keputusan 8 dan 9](keputusan.md).
 5. **Tampilan.** Buat tombolnya dengan `refusal_of`, dan jalankan lewat `act`.
    Yang tidak bisa dibatalkan harus lewat `confirm`.
 6. **Setelah berhasil.** Bila ada masukan yang perlu dikosongkan, tambahkan ke
-   `settle` di [operations.rs](../crates/gitok-app/src/app/operations.rs).
+   `settle` di [operations.rs](../crates/gitok-app/src/app/operations.rs). Bila
+   hasilnya tidak langsung terlihat di halaman, sebutkan di `Job::success`.
 7. **Alur.** Bila hasilnya bergantung pada urutan klik atau pada repo yang sedang
    dilihat, tambahkan skenario di [flows.rs](../crates/gitok-app/src/app/flows.rs).
    Panggil `draw` untuk setiap tampilan baru. Sebagian galat GPUI, seperti dua gaya

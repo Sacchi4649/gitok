@@ -20,6 +20,9 @@ Ini akan menjadi rilis pertama, v0.1.0.
   dipakai apa adanya; bila kosong, semua perubahan ikut kecuali file baru. Pesannya
   disusun Gitok sendiri, atau oleh Claude, OpenCode, atau Hermes. Bila gagal, area
   stage dan file Anda tidak berubah.
+- Keterangan tahap yang sedang berjalan, lalu hasilnya di tempat yang sama:
+  misalnya hash commit yang baru dibuat. Push all menyebut urutannya, dan
+  kegagalannya tetap terlihat sampai Anda menanganinya.
 - Settings untuk memilih agent, lewat tombol gerigi atau ⌘, (Ctrl+, di Windows dan
   Linux).
 - Discard dengan konfirmasi. File baru dipindah ke Trash atau Recycle Bin, bukan

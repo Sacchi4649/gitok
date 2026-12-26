@@ -30,7 +30,7 @@ impl Gitok {
             let found = Agent::ALL.into_iter();
             found.filter(|agent| agent.find().is_some()).collect()
         });
-        self.notice = None;
+        self.clear_news();
         self.preferences = Some(Preferences {
             installed: None,
             _search: cx.spawn(async move |this, cx| {
@@ -50,7 +50,7 @@ impl Gitok {
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = self.preferences.take().is_some();
         if was_open {
-            self.notice = None;
+            self.clear_news();
             cx.notify();
         }
         was_open
@@ -80,7 +80,7 @@ impl Gitok {
                     })),
                 ),
             )
-            .children(self.render_notice(cx))
+            .children(self.render_notices(cx))
             .child(self.render_agents(preferences, cx))
             .into_any_element()
     }

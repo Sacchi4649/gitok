@@ -1,20 +1,27 @@
 //! Proyek yang sedang dibuka: folder pilihan pengguna dan isi terakhirnya.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 use gitok_core::{RepoNode, Workspace};
 use gpui_kit::{AppContext as _, Context, PathPromptOptions, Task, Window};
 
-use super::{Gitok, navigation::Navigation};
+use super::{Gitok, navigation::Navigation, operations::redraw_after, queue::QUIET};
 
 #[derive(Default)]
 pub(super) struct Project {
     /// Bisa berupa subfolder dari repo.
     folder: Option<PathBuf>,
     workspace: Option<Workspace>,
-    /// Mengganti task membatalkan yang lama, jadi hasil pembacaan yang sudah
-    /// usang tidak pernah menimpa yang lebih baru.
-    reading: Option<Task<()>>,
+    reading: Option<Reading>,
+}
+
+/// Pembacaan yang sedang berjalan. Menggantinya membatalkan yang lama, jadi
+/// hasil yang sudah usang tidak pernah menimpa yang lebih baru.
+struct Reading {
+    /// Sejak kapan, termasuk pembacaan sebelumnya yang dibatalkan.
+    since: Instant,
+    _task: Task<()>,
+    _redraw: Task<()>,
 }
 
 impl Project {
@@ -29,6 +36,12 @@ impl Project {
 
     pub(super) fn is_reading(&self) -> bool {
         self.reading.is_some()
+    }
+
+    /// Sudah cukup lama untuk diterangkan.
+    pub(super) fn is_slow(&self) -> bool {
+        let reading = self.reading.as_ref();
+        reading.is_some_and(|reading| reading.since.elapsed() >= QUIET)
     }
 }
 
@@ -48,6 +61,7 @@ impl Gitok {
         };
         self.navigation = Navigation::starting_at(repo);
         self.preferences = None;
+        self.push_failure = None;
         self.clear_names(window, cx);
         self.reload(window, cx);
     }
@@ -55,7 +69,7 @@ impl Gitok {
     /// Muat ulang atas permintaan pengguna; pesan galat lama ikut dibersihkan.
     /// [`Self::refresh`] otomatis membiarkannya supaya sempat dibaca.
     pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.notice = None;
+        self.clear_news();
         self.refresh(window, cx);
     }
 
@@ -65,12 +79,15 @@ impl Gitok {
         let Some(folder) = self.project.folder.clone() else {
             return;
         };
-        self.project.reading = Some(cx.spawn_in(window, async move |this, cx| {
+        let since = self.project.reading.as_ref();
+        let since = since.map_or_else(Instant::now, |reading| reading.since);
+        let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move { Workspace::open(&folder) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.project.reading = None;
+                this.operations.has_been_read();
                 match result {
                     Ok(workspace) => this.install(workspace, window, cx),
                     Err(error) => {
@@ -81,7 +98,12 @@ impl Gitok {
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.project.reading = Some(Reading {
+            since,
+            _task: task,
+            _redraw: redraw_after(QUIET.saturating_sub(since.elapsed()), cx),
+        });
         cx.notify();
     }
 
