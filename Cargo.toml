@@ -20,6 +20,7 @@ libc = "0.2"
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 # Sudah dipakai GPUI; di sini hanya untuk Trash dan permintaan keluar.
 objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
 # Sudah dipakai GPUI; di sini untuk terminal, izin folder, dan Trash di Linux.
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }

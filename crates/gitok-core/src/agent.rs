@@ -6,7 +6,7 @@
 //! menjalankan perintah, termasuk bila diminta oleh isi diff-nya.
 
 use std::{
-    env, fmt, fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -113,14 +113,7 @@ impl Agent {
     /// Lokasi programnya; `None` bila belum terpasang. Bisa perlu beberapa
     /// detik saat pertama kali, karena PATH ditanyakan ke shell pengguna.
     pub fn find(self) -> Option<PathBuf> {
-        let folders = match environment::path() {
-            Some(path) => path.to_owned(),
-            None => env::var_os("PATH")?,
-        };
-        env::split_paths(&folders)
-            // Folder relatif menunjuk ke tempat yang berbeda-beda.
-            .filter(|folder| folder.is_absolute())
-            .find_map(|folder| environment::program_in(&folder, self.id()))
+        environment::find_program(self.id())
     }
 
     /// Minta pesan commit untuk `changes`, dari program di `program`.

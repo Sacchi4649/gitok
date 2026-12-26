@@ -32,7 +32,7 @@ pub use branches::{BranchEntry, branches, create_branch, switch};
 pub use cancel::Cancel;
 pub use diff::{Diff, commit_diff, diff};
 pub use discard::{Trash, discard};
-pub use environment::{CAN_CANCEL_COMMIT, prepare as prepare_environment};
+pub use environment::{CAN_CANCEL_COMMIT, find_program, launch, prepare as prepare_environment};
 pub use git::GitError;
 pub use history::{Commit, CommitDetails, Log, Ref, RefKind, details, log};
 pub use hunk::{Hunk, Span, discard_hunk, hunks, stage_hunk, unstage_hunk};

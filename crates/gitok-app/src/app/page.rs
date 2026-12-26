@@ -148,6 +148,7 @@ impl Gitok {
                     .text_color(cx.theme().muted_foreground)
                     .child(notes.join("  ·  ")),
             )
+            .child(self.render_outside(&repo.path, cx))
             .children(
                 repo.status()
                     .map(|status| self.render_remote_buttons(repo, status, cx)),

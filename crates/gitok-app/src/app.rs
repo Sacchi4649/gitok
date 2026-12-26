@@ -18,6 +18,7 @@ mod listing;
 mod navigation;
 mod notice;
 mod operations;
+mod outside;
 mod page;
 mod preferences;
 mod project;
@@ -64,6 +65,7 @@ use chooser::Chooser;
 use drafts::Drafts;
 use navigation::{Navigation, Page};
 use notice::{Done, Notice, PushFailure};
+use outside::Outside;
 use preferences::Preferences;
 use project::Project;
 use queue::Operations;
@@ -91,6 +93,7 @@ pub(crate) struct Gitok {
     preferences: Option<Preferences>,
     /// Proyek yang bisa dibuka.
     chooser: Chooser,
+    outside: Outside,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
     update: Option<Version>,
@@ -194,6 +197,7 @@ impl Gitok {
             settings,
             preferences: None,
             chooser: Chooser::new(projects),
+            outside: Outside::new(),
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),
@@ -209,6 +213,7 @@ impl Gitok {
         let problems = problems.collect::<Vec<_>>().join("\n");
         this.notice = (!problems.is_empty()).then(|| problems.into());
         this.look_for_projects(cx);
+        this.look_for_programs(cx);
         this
     }
 
@@ -278,5 +283,10 @@ impl Render for Gitok {
                     )
                     .child(resizable_panel().child(self.render_page(window, cx))),
             )
+            .on_drag_move(outside::notice_drag)
+            .on_drop(cx.listener(|this, dropped, window, cx| {
+                this.open_dropped(dropped, window, cx);
+            }))
+            .child(self.render_drop_target(cx))
     }
 }

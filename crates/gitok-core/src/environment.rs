@@ -9,8 +9,9 @@
 //! selamanya, padahal pengguna sedang melihat jendela Gitok.
 
 use std::{
+    env,
     ffi::{OsStr, OsString},
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{OnceLock, mpsc},
@@ -65,7 +66,7 @@ pub(crate) fn refuse_questions(command: &mut Command) {
     #[cfg(windows)]
     {
         // Milik pengguna biasanya membuka jendela, jadi tetap bisa dijawab.
-        if std::env::var_os("SSH_ASKPASS").is_none() {
+        if env::var_os("SSH_ASKPASS").is_none() {
             // Ada di Git for Windows, dan artinya selalu tidak menjawab.
             command.env("SSH_ASKPASS", "false");
         }
@@ -177,7 +178,50 @@ pub(crate) fn stop(child: &mut Child, _: bool) {
 
 /// Aplikasi yang dibuka dari Finder atau Dock tidak mendapat `TERM`.
 fn in_terminal() -> bool {
-    std::env::var_os("TERM").is_some()
+    env::var_os("TERM").is_some()
+}
+
+/// Mulai `command` sebagai program yang berdiri sendiri dan tetap hidup setelah
+/// Gitok ditutup. Menunggu sebentar, supaya yang langsung gagal bisa dilaporkan.
+pub fn launch(mut command: Command) -> io::Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    own_group(&mut command);
+    if let Some(path) = path() {
+        command.env("PATH", path);
+    }
+    let mut child = hearing_signals(|| command.spawn())?;
+    let (sender, receiver) = mpsc::channel();
+    // Harus ada yang menunggu selama program itu hidup. Bila tidak, yang sudah
+    // selesai tertinggal di daftar proses.
+    thread::spawn(move || {
+        let _ = sender.send(child.wait());
+    });
+    match receiver.recv_timeout(PATIENCE) {
+        Ok(status) => match status? {
+            status if status.success() => Ok(()),
+            status => Err(io::Error::other(format!("It stopped at once ({status})."))),
+        },
+        Err(_) => Ok(()),
+    }
+}
+
+/// Lokasi program bernama `name` di PATH pengguna. Bisa perlu beberapa detik saat
+/// pertama kali, karena PATH ditanyakan ke shell-nya.
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let folders = match path() {
+        Some(path) => path.to_owned(),
+        None => env::var_os("PATH")?,
+    };
+    env::split_paths(&folders)
+        // Folder relatif menunjuk ke tempat yang berbeda-beda.
+        .filter(|folder| folder.is_absolute())
+        .find_map(|folder| program_in(&folder, name))
 }
 
 /// Program bernama `name` di `folder`, bila bisa dijalankan.
@@ -204,7 +248,7 @@ pub(crate) fn path() -> Option<&'static OsStr> {
         if cfg!(not(unix)) || in_terminal() {
             return None;
         }
-        login_path(&std::env::var_os("SHELL")?, TIMEOUT)
+        login_path(&env::var_os("SHELL")?, TIMEOUT)
     })
     .as_deref()
 }
@@ -288,6 +332,30 @@ mod tests {
         assert_eq!(login_path(&shell, Duration::from_millis(200)), None);
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(login_path("/tidak/ada".as_ref(), TIMEOUT), None);
+    }
+
+    #[test]
+    fn a_program_that_stops_at_once_is_reported() {
+        let (_temp, program) = shell("exit 3");
+        let error = launch(Command::new(program)).unwrap_err();
+        assert!(error.to_string().contains("exit status: 3"), "{error}");
+        assert!(launch(Command::new("/tidak/ada")).is_err());
+    }
+
+    #[test]
+    fn a_program_that_keeps_running_is_left_alone() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (_temp, program) = shell("sleep 3; pwd > selesai");
+        let mut command = Command::new(program);
+        command.current_dir(temp.path());
+        let start = Instant::now();
+        launch(command).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(2900));
+        let done = temp.path().join("selesai");
+        while !done.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

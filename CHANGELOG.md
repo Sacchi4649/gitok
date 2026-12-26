@@ -17,6 +17,10 @@ Ini akan menjadi rilis pertama, v0.1.0.
   di kiri bawah. Saat dijalankan, Gitok membuka proyek terakhir, kecuali Anda memilih
   **Project list** di Settings. Folder yang dipindahkan ditandai dan bisa ditunjuk
   ulang tanpa kehilangan favoritnya.
+- Seret folder ke jendela untuk membukanya, atau file di dalamnya.
+- Tombol di sebelah nama repo untuk membukanya di Finder, File Explorer, atau
+  pengelola file Linux, serta di terminal dan editor. Yang dipakai bisa dipilih di
+  Settings dari yang terpasang di komputer Anda.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
 - Tombol panah untuk berpindah file atau repo. Saat file di-stage per bagian,
   posisi baca dan fokus keyboard pindah ke bagian berikutnya.
@@ -31,10 +35,9 @@ Ini akan menjadi rilis pertama, v0.1.0.
   dibuka, posisi baca, atau pesan yang sedang ditulis.
 - Auto Fetch, bila dinyalakan di Settings, memeriksa commit baru setiap 5, 15, atau
   60 menit. Tidak pernah meminta kata sandi, dan mengalah pada yang Anda kerjakan.
-- Settings untuk yang tampil saat Gitok dijalankan, Auto Fetch, memilih agent, dan
-  mengurangi gerak, lewat tombol gerigi
-  atau ⌘, (Ctrl+, di Windows dan Linux). Bila sistem Anda sudah meminta gerak
-  dikurangi, Gitok mengikutinya.
+- Settings untuk yang tampil saat Gitok dijalankan, Auto Fetch, gerak, terminal,
+  editor, dan agent, lewat tombol gerigi atau ⌘, (Ctrl+, di Windows dan Linux). Bila
+  sistem Anda sudah meminta gerak dikurangi, Gitok mengikutinya.
 - Discard dengan konfirmasi. File baru dipindah ke Trash atau Recycle Bin, bukan
   dihapus. Bila gagal di tengah jalan, Gitok menyebut nasib setiap file.
 - Fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu. Bila

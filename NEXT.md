@@ -196,7 +196,7 @@ Aturan awal berikut menjaga pilihan staging pengguna, termasuk ketika hanya seba
 
 ### FEAT-03 — Recent Repositories dan akses proyek
 
-- [ ] `FEAT-03.01` Tampilkan repo terakhir dan favorit. Sediakan opsi membuka kembali workspace terakhir saat Gitok dijalankan. Tangani folder yang berpindah atau hilang.
+- [x] `FEAT-03.01` Tampilkan repo terakhir dan favorit. Sediakan opsi membuka kembali workspace terakhir saat Gitok dijalankan. Tangani folder yang berpindah atau hilang. **Selesai 26 Desember 2026** — Halaman **Projects** memuat favorit dan 15 proyek terakhir ([projects.rs](crates/gitok-app/src/projects.rs)). Proyek terakhir dibuka kembali saat Gitok dijalankan, kecuali **Settings → Start with** diubah ke **Project list**. Folder yang hilang tetap di daftar dengan tombol **Locate**. [Skenario alur](crates/gitok-app/src/app/flows.rs) memastikan urutan, favorit, dan folder yang dipindahkan. Lulus di ketiga OS ([CI](https://github.com/srctool/gitok/actions/runs/51929712680)). Tampilannya dilihat langsung di macOS pada kedua tema.
 - [ ] `FEAT-03.02` Dukung drag and drop folder serta aksi membuka repo di pengelola file bawaan (Finder, File Explorer, atau pengelola file Linux), terminal, dan editor. Simpan pilihan terminal dan editor di Settings.
 - [ ] `FEAT-03.03` Sediakan pemilih proyek di [sidebar](crates/gitok-app/src/app/repositories.rs) untuk berpindah antarproyek dalam satu jendela. Tetapkan apakah membuka folder baru mengganti proyek aktif, menambahkannya ke daftar, atau membuka jendela baru (`FEAT-34`). Pertahankan draft dan pilihan repo tiap proyek, dan pastikan operasi yang masih berjalan tetap terlihat serta tidak salah sasaran saat berpindah.
 

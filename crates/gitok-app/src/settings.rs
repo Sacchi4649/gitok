@@ -6,7 +6,7 @@ use gitok_core::Agent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::storage;
+use crate::{platform::programs::Kind, storage};
 
 const FILE: &str = "settings.json";
 
@@ -24,6 +24,9 @@ struct Content {
     auto_fetch: Option<u64>,
     /// Jangan buka proyek terakhir saat Gitok dijalankan.
     starts_empty: bool,
+    /// Pengenal programnya. `None` berarti yang pertama ditemukan.
+    terminal: Option<String>,
+    editor: Option<String>,
     /// Milik versi Gitok lain. Disimpan kembali apa adanya.
     #[serde(flatten)]
     others: Map<String, Value>,
@@ -106,6 +109,23 @@ impl Settings {
         })
     }
 
+    /// Pengenal terminal atau editor pilihan pengguna.
+    pub(crate) fn program(&self, kind: Kind) -> Option<&str> {
+        match kind {
+            Kind::Terminal => self.content.terminal.as_deref(),
+            Kind::Editor => self.content.editor.as_deref(),
+        }
+    }
+
+    pub(crate) fn set_program(&mut self, kind: Kind, id: &str) -> Result<(), String> {
+        let mut content = self.content.clone();
+        match kind {
+            Kind::Terminal => content.terminal = Some(id.to_owned()),
+            Kind::Editor => content.editor = Some(id.to_owned()),
+        }
+        self.save(content)
+    }
+
     /// Yang gagal disimpan tidak berlaku, supaya tidak berubah lagi sendiri
     /// saat Gitok dibuka kembali.
     fn save(&mut self, content: Content) -> Result<(), String> {
@@ -152,6 +172,13 @@ mod tests {
             settings.set_reopen_last(reopens_last).unwrap();
             assert_eq!(load(&folder).0.reopens_last(), reopens_last);
         }
+        for (kind, id) in [(Kind::Terminal, "kitty"), (Kind::Editor, "zed")] {
+            assert_eq!(settings.program(kind), None);
+            settings.set_program(kind, id).unwrap();
+        }
+        let saved = load(&folder).0;
+        assert_eq!(saved.program(Kind::Terminal), Some("kitty"));
+        assert_eq!(saved.program(Kind::Editor), Some("zed"));
         assert_eq!(settings.auto_fetch(), None, "tidak pernah menyala sendiri");
         for minutes in AUTO_FETCH.map(Some).into_iter().chain([None]) {
             settings.set_auto_fetch(minutes).unwrap();

@@ -14,10 +14,10 @@ use std::{
 
 use gitok_core::{Agent, Area, Change, RepoStatus, Workspace};
 use gpui_kit::{
-    AsyncWindowContext, Context, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
-    ScrollStrategy, WeakEntity, Window,
+    AsyncWindowContext, Context, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke,
+    MouseButton, MouseUpEvent, PlatformInput, ScrollStrategy, WeakEntity, Window,
     base::{ReduceMotionPreference, set_reduce_motion_preference},
-    px,
+    point, px,
 };
 
 use super::{
@@ -33,7 +33,7 @@ use super::{
 use crate::{
     check,
     components::ROW,
-    platform::{folders, shortcuts},
+    platform::{folders, programs::Kind, shortcuts},
     projects::Projects,
     settings::{AUTO_FETCH, Settings},
 };
@@ -42,6 +42,9 @@ use crate::{
 const SLOW_GIT: &str = "GITOK_SLOW_GIT";
 /// Berisi lama jeda, kode keluar, dan jawaban agent tiruan.
 const FAKE_AGENT: &str = "GITOK_FAKE_AGENT";
+/// Awal nama file tempat terminal dan editor tiruan mencatat yang diterimanya.
+#[cfg(not(target_os = "macos"))]
+const FAKE_PROGRAMS: &str = "GITOK_FAKE_PROGRAMS";
 /// Cukup lama untuk berpindah selagi git berjalan, juga di komputer yang sibuk.
 const SLOW: Duration = Duration::from_secs(2);
 /// Yang lebih lama dari ini dianggap tidak akan pernah selesai.
@@ -95,8 +98,11 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         auto_fetch(&mut flow, &repos).await;
         pages(&mut flow, &repos).await;
         projects(&mut flow, &repos).await;
+        dropping(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
+        // Terakhir, karena jendela lain bisa menutupi yang ini.
+        outside(&mut flow, &repos).await;
         println!("Flows finished, {} failed.", flow.failures);
         process::exit(i32::from(flow.failures > 0));
     })
@@ -1193,6 +1199,117 @@ async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
     flow.open_project(root).await;
 }
 
+/// Folder atau file yang diseret dari pengelola file.
+async fn dropping(flow: &mut Flow<'_>, repos: &Repos) {
+    let friend = repos.beside("teman");
+    // Seperti setelah menulis pesan, tanpa menyentuh mouse.
+    flow.press("escape");
+    flow.drop_on_window(&friend.join("a.txt"));
+    flow.until("the dropped project", |this| {
+        this.navigation.repo() == Some(&friend) && this.selected_repo().is_some()
+    })
+    .await;
+    let error = flow.error();
+    flow.check(
+        "dropping a file opens the project it is in",
+        error.is_empty(),
+        &error,
+    );
+    flow.drop_on_window(&repos.root);
+    flow.until("the first project", |this| {
+        this.navigation.repo() == Some(&repos.root) && this.selected_repo().is_some()
+    })
+    .await;
+    flow.idle().await;
+}
+
+/// Program lain benar-benar dibuka, di folder repo yang dipilih.
+async fn outside(flow: &mut Flow<'_>, repos: &Repos) {
+    let repo = &repos.auth;
+    flow.select(repo);
+    flow.with(|this, _, cx| this.look_for_programs(cx));
+    #[cfg(target_os = "macos")]
+    terminal_opens(flow, repo).await;
+    #[cfg(not(target_os = "macos"))]
+    programs_open(flow, repo).await;
+
+    let program = flow.with(|this, _, _| this.chosen_program(Kind::Terminal));
+    let Some(program) = program else {
+        // Di komputer ini tidak ada terminal yang dikenal.
+        return;
+    };
+    let gone = repos.beside("tidak ada");
+    flow.with(|this, _, cx| this.open_outside(program, gone, cx));
+    flow.until("an explanation", |this| this.notice.is_some())
+        .await;
+    let error = flow.error();
+    flow.check(
+        "opening a folder that is gone is explained",
+        error.contains("was not found"),
+        &error,
+    );
+}
+
+/// Terminal sungguhan akan muncul di layar, jadi hanya di CI.
+#[cfg(target_os = "macos")]
+async fn terminal_opens(flow: &mut Flow<'_>, repo: &Path) {
+    const NAME: &str = "Terminal opens in the folder of the repository";
+    flow.until("the installed programs", |this| {
+        this.chosen_program(Kind::Terminal).is_some()
+    })
+    .await;
+    if env::var_os("CI").is_none() {
+        println!("skipped  {NAME} (only in CI)");
+        return;
+    }
+    flow.open_outside(Kind::Terminal, "terminal", repo).await;
+    let folder = format!("\nn{}\n", repo.display());
+    flow.until("a shell in that folder", |_| {
+        let mut command = std::process::Command::new("lsof");
+        let output = command.args(["-a", "-d", "cwd", "-Fn"]).output();
+        output.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&folder))
+    })
+    .await;
+    let error = flow.error();
+    flow.check(NAME, error.is_empty(), &error);
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn programs_open(flow: &mut Flow<'_>, repo: &Path) {
+    let (terminal, argument) = match cfg!(windows) {
+        true => (
+            ("windows-terminal", "wt"),
+            vec!["-d".to_owned(), ".".into()],
+        ),
+        false => (
+            ("kitty", "kitty"),
+            vec!["--directory".to_owned(), repo.display().to_string()],
+        ),
+    };
+    let editor = (("zed", "zed"), vec![repo.display().to_string()]);
+    let all = [
+        (Kind::Terminal, (terminal, argument)),
+        (Kind::Editor, editor),
+    ];
+    for (kind, ((id, name), arguments)) in all {
+        let Some(file) = env::var_os(FAKE_PROGRAMS) else {
+            check::fail(format_args!("{FAKE_PROGRAMS} is not set"));
+        };
+        let file = PathBuf::from(file).with_extension(name);
+        flow.open_outside(kind, id, repo).await;
+        flow.until("the program to start", |_| file.exists()).await;
+        let received = fs::read_to_string(&file).unwrap_or_default();
+        let mut lines = received.lines();
+        let folder = lines.next().map(Path::new);
+        let error = flow.error();
+        flow.check(
+            &format!("the chosen {kind:?} opens the folder of the repository"),
+            folder == Some(repo) && lines.eq(arguments) && error.is_empty(),
+            format_args!("{received:?}, error {error:?}"),
+        );
+    }
+}
+
 async fn settings(flow: &mut Flow<'_>) {
     let choices = || [None].into_iter().chain(Agent::ALL.map(Some));
     flow.with(|this, _, cx| this.open_settings(cx));
@@ -1302,6 +1419,55 @@ impl Flow<'_> {
         (progress, count)
     }
 
+    /// Seret `path` dari program lain, lalu jatuhkan di tengah jendela.
+    fn drop_on_window(&mut self, path: &Path) {
+        let position = point(px(400.), px(200.));
+        let paths = ExternalPaths([path.to_owned()].into_iter().collect());
+        let entered = FileDropEvent::Entered { position, paths };
+        // Seperti `Submit`, tetapi tanpa mengambil alih layar yang sedang dipakai.
+        let released = MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        for event in [
+            PlatformInput::FileDrop(entered),
+            PlatformInput::MouseUp(released),
+        ] {
+            self.draw();
+            self.send(event);
+        }
+    }
+
+    /// Pilih program ber-`id`, lalu buka `repo` dengannya.
+    async fn open_outside(&mut self, kind: Kind, id: &str, repo: &Path) {
+        let mut found = None;
+        self.until("the installed program", |this| {
+            let mut installed = this.outside.installed(kind).iter();
+            found = installed.find(|program| program.id == id).copied();
+            found.is_some()
+        })
+        .await;
+        self.with(|this, _, cx| {
+            if let Some(program) = found {
+                this.choose_program(kind, program, cx);
+            }
+            if let Some(program) = this.chosen_program(kind) {
+                this.open_outside(program, repo.to_owned(), cx);
+            }
+        });
+    }
+
+    fn send(&mut self, event: PlatformInput) {
+        let sent = self
+            .cx
+            .update(|window, cx| window.dispatch_event(event, cx));
+        if let Err(error) = sent {
+            check::fail(error);
+        }
+    }
+
     /// Tekan dan lepas sebuah tombol, seperti dari keyboard.
     fn press(&mut self, key: &'static str) {
         self.draw();
@@ -1313,12 +1479,7 @@ impl Flow<'_> {
         };
         let up = KeyUpEvent { keystroke };
         for event in [PlatformInput::KeyDown(down), PlatformInput::KeyUp(up)] {
-            let sent = self
-                .cx
-                .update(|window, cx| window.dispatch_event(event, cx));
-            if let Err(error) = sent {
-                check::fail(error);
-            }
+            self.send(event);
         }
     }
 

@@ -4,18 +4,23 @@ use std::time::Duration;
 
 use gitok_core::Agent;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, FontWeight, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    AnyElement, App, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, Window,
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
+    relative,
 };
 
 use super::{Gitok, notice::Notice, page::heading};
 use crate::{
     components::{button, choice, group, hint},
     motion,
-    platform::shortcuts,
+    platform::{
+        programs::{Kind, Program},
+        shortcuts,
+    },
     settings::AUTO_FETCH,
     theme,
 };
@@ -34,6 +39,7 @@ impl Gitok {
             let found = Agent::ALL.into_iter();
             found.filter(|agent| agent.find().is_some()).collect()
         });
+        self.look_for_programs(cx);
         self.close_chooser(cx);
         self.clear_news();
         self.preferences = Some(Preferences {
@@ -80,6 +86,12 @@ impl Gitok {
         cx.notify();
     }
 
+    pub(super) fn choose_program(&mut self, kind: Kind, program: &Program, cx: &mut Context<Self>) {
+        let saved = self.settings.set_program(kind, program.id);
+        self.notice = saved.err().map(Notice::from);
+        cx.notify();
+    }
+
     pub(super) fn choose_auto_fetch(
         &mut self,
         minutes: Option<u64>,
@@ -97,7 +109,7 @@ impl Gitok {
         preferences: &Preferences,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        v_flex()
+        let page = v_flex()
             .size_full()
             .min_w_0()
             .child(
@@ -111,14 +123,21 @@ impl Gitok {
                     })),
                 ),
             )
-            .children(self.render_notices(cx))
+            .children(self.render_notices(cx));
+        let choices = v_flex()
+            .id("settings")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(section("General", cx))
             .child(self.render_start(cx))
             .child(self.render_auto_fetch(cx))
             .child(self.render_motion(cx))
+            .child(section("Open repositories in", cx))
+            .children(Kind::ALL.map(|kind| self.render_programs(kind, cx)))
             .child(section("Auto Commit", cx))
-            .child(self.render_agents(preferences, cx))
-            .into_any_element()
+            .child(self.render_agents(preferences, cx));
+        page.child(choices).into_any_element()
     }
 
     fn render_agents(&self, preferences: &Preferences, cx: &mut Context<Self>) -> AnyElement {
@@ -193,6 +212,28 @@ impl Gitok {
             effect,
             cx,
         )
+    }
+
+    /// Hanya yang terpasang yang ditawarkan.
+    fn render_programs(&self, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
+        let (title, description) = match kind {
+            Kind::Terminal => ("Terminal", "For commands that Gitok does not have."),
+            Kind::Editor => ("Editor", "For changing the files."),
+        };
+        let chosen = self.chosen_program(kind);
+        let installed = self.outside.installed(kind).iter().copied();
+        let choices = installed.map(|program| {
+            let is_chosen = chosen.is_some_and(|chosen| chosen.id == program.id);
+            choice(program.name, is_chosen, cx).on_click(cx.listener(move |this, _, _, cx| {
+                this.choose_program(kind, program, cx);
+            }))
+        });
+        let choices = choices.collect::<Vec<_>>();
+        let effect = match chosen {
+            Some(program) => format!("The button next to the name opens {}.", program.name),
+            None => "None of the programs that Gitok knows was found on this computer.".into(),
+        };
+        setting(title, description, choices, effect, cx).into_any_element()
     }
 
     fn render_auto_fetch(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -292,10 +333,15 @@ fn setting(
         .gap_2()
         .text_sm()
         .child(
-            h_flex()
-                .gap_3()
-                .child(about)
-                .child(h_flex().flex_none().gap_1().children(choices)),
+            h_flex().gap_3().child(about).child(
+                h_flex()
+                    .flex_none()
+                    .max_w(relative(0.7))
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_1()
+                    .children(choices),
+            ),
         )
         .child(
             div()

@@ -35,6 +35,7 @@ diubah lewat fungsinya sendiri.
 | [fetching.rs](../crates/gitok-app/src/app/fetching.rs) | Auto Fetch: repo yang sedang diambil, dan yang terakhir gagal |
 | [settings.rs](../crates/gitok-app/src/settings.rs) | Pilihan pengguna, disimpan di folder konfigurasi milik kanalnya |
 | [projects.rs](../crates/gitok-app/src/projects.rs) | Proyek terakhir dan favorit, di file terpisah di folder yang sama. Tampil di [chooser.rs](../crates/gitok-app/src/app/chooser.rs) |
+| [outside.rs](../crates/gitok-app/src/app/outside.rs) | Terminal dan editor yang terpasang. Cara membukanya di setiap OS ada di [programs.rs](../crates/gitok-app/src/platform/programs.rs) |
 | [notice.rs](../crates/gitok-app/src/app/notice.rs) | Masalah atau hasil terakhir, beserta pilihan untuk melanjutkan |
 
 **Isi tab ikut dibuang saat berpindah.** Yang hanya berlaku di satu tab disimpan

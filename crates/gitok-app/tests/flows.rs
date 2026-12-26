@@ -7,8 +7,8 @@
 //! Butuh layar dan sekitar satu menit, jadi hanya berjalan bila diminta.
 //! Skenarionya ada di `src/app/flows.rs`. Program ini menyiapkan proyeknya, lalu
 //! menyamar sebagai `git` yang bisa diperlambat, supaya berpindah selagi git
-//! berjalan bisa diuji di semua OS, dan sebagai agent dengan jawaban yang
-//! ditentukan skenarionya. Program Gitok yang lain bisa disebut setelah
+//! berjalan bisa diuji di semua OS, sebagai agent dengan jawaban yang ditentukan
+//! skenarionya, dan sebagai terminal dan editor. Program Gitok yang lain bisa disebut setelah
 //! `run`.
 
 use std::{
@@ -25,6 +25,9 @@ use std::{
 const REAL_GIT: &str = "GITOK_REAL_GIT";
 const SLOW_GIT: &str = "GITOK_SLOW_GIT";
 const FAKE_AGENT: &str = "GITOK_FAKE_AGENT";
+const FAKE_PROGRAMS: &str = "GITOK_FAKE_PROGRAMS";
+/// Terminal dan editor tiruan. macOS mencari aplikasi, bukan program di PATH.
+const PROGRAMS: [&str; 2] = [if cfg!(windows) { "wt" } else { "kitty" }, "zed"];
 
 /// Tempat aplikasi mencari folder pengaturan pengguna.
 const SETTINGS: &str = if cfg!(target_os = "macos") {
@@ -58,6 +61,7 @@ fn main() -> ExitCode {
     match program.file_stem().and_then(|name| name.to_str()) {
         Some("git") => return pretend_to_be_git(),
         Some("claude") => return pretend_to_be_agent(),
+        Some(name) if PROGRAMS.contains(&name) => return pretend_to_be_program(name),
         _ => {}
     }
     if env::args_os()
@@ -79,19 +83,22 @@ fn main() -> ExitCode {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     fs::copy(&program, bin.join(git.file_name().unwrap())).unwrap();
-    let agent = format!("claude{}", env::consts::EXE_SUFFIX);
-    fs::copy(&program, bin.join(agent)).unwrap();
+    for name in ["claude"].into_iter().chain(PROGRAMS) {
+        let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+        fs::copy(&program, bin.join(file)).unwrap();
+    }
     fs::write(root.join("gitconfig"), CONFIG).unwrap();
     fs::create_dir(root.join("pengaturan")).unwrap();
     let path = env::var_os("PATH").unwrap_or_default();
     let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path))).unwrap();
-    let environment: [(&str, OsString); 8] = [
+    let environment: [(&str, OsString); 9] = [
         // Tidak bergantung pada konfigurasi git di komputer ini.
         ("GIT_CONFIG_GLOBAL", root.join("gitconfig").into()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         (REAL_GIT, git.into()),
         (SLOW_GIT, root.join("lambat").into()),
         (FAKE_AGENT, root.join("agent").into()),
+        (FAKE_PROGRAMS, root.join("program").into()),
         // Pilihan di komputer ini tidak ikut berubah.
         (SETTINGS, root.join("pengaturan").into()),
         ("PATH", path),
@@ -158,6 +165,19 @@ fn pretend_to_be_agent() -> ExitCode {
     let code: u8 = next().parse().unwrap();
     println!("{}", next());
     ExitCode::from(code)
+}
+
+/// Catat folder kerja dan argumennya, satu per baris.
+fn pretend_to_be_program(name: &str) -> ExitCode {
+    let folder = env::current_dir().unwrap().into_os_string();
+    let lines = [folder].into_iter().chain(env::args_os().skip(1));
+    let lines = lines.map(|line| line.into_string().unwrap());
+    let text = lines.collect::<Vec<_>>().join("\n");
+    let file = PathBuf::from(env::var_os(FAKE_PROGRAMS).unwrap()).with_extension(name);
+    // Ditukar sekaligus, karena keberadaannya berarti sudah lengkap.
+    fs::write(file.with_extension("new"), text).unwrap();
+    fs::rename(file.with_extension("new"), file).unwrap();
+    ExitCode::SUCCESS
 }
 
 fn log(rule: &Path, word: &str) {

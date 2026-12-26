@@ -2,6 +2,7 @@
 //! kemampuan. Selebihnya, aplikasi tidak perlu tahu sedang berjalan di mana.
 
 pub(crate) mod folders;
+pub(crate) mod programs;
 pub(crate) mod shortcuts;
 pub(crate) mod termination;
 pub(crate) mod trash;
