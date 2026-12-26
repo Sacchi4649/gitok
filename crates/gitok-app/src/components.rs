@@ -196,6 +196,18 @@ pub(crate) fn message(
     color: Hsla,
     cx: &App,
 ) -> AnyElement {
+    message_with(id, icon, text, color, None, cx)
+}
+
+/// Seperti [`message`], dengan tombol di ujungnya.
+pub(crate) fn message_with(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    text: impl Into<SharedString>,
+    color: Hsla,
+    end: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let text = text.into();
     h_flex()
         .flex_none()
@@ -220,6 +232,7 @@ pub(crate) fn message(
                 .overflow_y_scroll()
                 .child(text),
         )
+        .children(end)
         .into_any_element()
 }
 

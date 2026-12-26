@@ -11,7 +11,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::Read,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{OnceLock, mpsc},
     thread,
     time::Duration,
@@ -50,6 +50,62 @@ pub(crate) fn detach(command: &mut Command) {
         // Tanpa ini, setiap perintah membuka jendela konsol sekejap.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+/// Jadikan `command` kepala dari kelompok prosesnya sendiri, supaya [`stop`]
+/// juga sampai ke SSH dan hook yang dijalankannya.
+pub(crate) fn own_group(command: &mut Command) {
+    // `setsid` di atas sudah membuatkannya, dan gagal bila didahului ini.
+    #[cfg(unix)]
+    if !in_terminal() {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+/// Hentikan `child`, yang dijalankan dengan [`own_group`], beserta semua yang
+/// dijalankannya. Tanpa `force`, git sempat menghapus file kuncinya.
+#[cfg(unix)]
+pub(crate) fn stop(child: &mut Child, force: bool) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let signal = if force { Signal::KILL } else { Signal::TERM };
+    // Nomornya belum bisa dipakai proses lain selama `child` belum ditunggu.
+    let _ = kill_process_group(Pid::from_child(child), signal);
+}
+
+/// Yang dijalankan `child` bisa bertahan setelah `child` sendiri berhenti.
+/// Tunggu sampai semuanya selesai, dan paksa yang belum pada `deadline`.
+#[cfg(unix)]
+pub(crate) fn stop_rest(child: &Child, deadline: std::time::Instant) {
+    use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+    // Nomor ini tidak diberikan ke proses lain selama kelompoknya masih berisi.
+    let group = Pid::from_child(child);
+    while test_kill_process_group(group).is_ok() {
+        if std::time::Instant::now() > deadline {
+            let _ = kill_process_group(group, Signal::KILL);
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Windows tidak punya permintaan berhenti yang halus untuk proses tanpa
+/// jendela. `git.exe` di PATH juga hanya perantara, jadi yang dihentikan harus
+/// beserta turunannya.
+#[cfg(windows)]
+pub(crate) fn stop(child: &mut Child, _: bool) {
+    let mut command = Command::new("taskkill");
+    command
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    if !command.status().is_ok_and(|status| status.success()) {
+        let _ = child.kill();
     }
 }
 

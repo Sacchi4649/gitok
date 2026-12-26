@@ -3,51 +3,103 @@
 use std::{fs, path::Path};
 
 use crate::{
+    cancel::Cancel,
     git::{self, GitError},
+    ongoing::{self, Ongoing},
     status::{Branch, Head},
     submodule,
 };
 
+/// Branch dan commit yang dipilih pengguna untuk dikirim. Disimpan sejak
+/// dipilih, karena keduanya bisa berubah selama menunggu giliran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub branch: String,
+    pub commit: String,
+}
+
 /// Akhir dari pull yang tidak gagal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pulled {
-    Done,
+    /// Branch yang di-pull beserta commit terakhirnya sekarang.
+    Done(PushTarget),
     /// Merge berhenti di tengah. Setelah bentroknya dibereskan, commit
     /// menyelesaikannya; `message` adalah pesan yang disiapkan git.
-    Conflicts {
-        message: String,
-    },
+    Conflicts { message: String },
 }
+
+const FETCH_CANCELLED: &str = "The fetch was cancelled. Your branches and files are unchanged.";
+const PULL_CANCELLED: &str = "The pull was cancelled. Your branches and files are unchanged.";
+const PUSH_CANCELLED: &str = "The push was cancelled, but the remote may already have received it. \
+                              Fetch to check before you push again.";
 
 /// Ambil commit baru dari remote tanpa mengubah branch atau file.
-pub fn fetch(repo: &Path) -> Result<(), GitError> {
-    git::write(repo, ["fetch", "--quiet"], Vec::new())
+pub fn fetch(repo: &Path, cancel: &Cancel) -> Result<(), GitError> {
+    fetch_or(repo, cancel, FETCH_CANCELLED)
 }
 
-/// Ambil commit baru dan gabungkan ke branch saat ini.
-pub fn pull(repo: &Path) -> Result<Pulled, GitError> {
-    let branch = Branch::read(repo)?;
+fn fetch_or(repo: &Path, cancel: &Cancel, cancelled: &'static str) -> Result<(), GitError> {
+    git::write_until(repo, ["fetch", "--quiet"], Vec::new(), cancel, cancelled)
+}
+
+/// Ambil commit baru dan gabungkan ke `branch`, yang harus masih branch saat
+/// ini. Hanya bisa dibatalkan sebelum penggabungannya dimulai.
+pub fn pull(repo: &Path, branch: &str, cancel: &Cancel) -> Result<Pulled, GitError> {
+    // Mengambil dan menggabungkan dipisah, karena menghentikan git yang sedang
+    // mengganti file akan meninggalkannya setengah jadi.
+    if ready_to_pull(repo, branch)?.upstream.is_some() {
+        fetch_or(repo, cancel, PULL_CANCELLED)?;
+    }
+    if !cancel.close() {
+        return Err(GitError::Cancelled(PULL_CANCELLED));
+    }
+    // Bisa sudah lama sejak pemeriksaan yang pertama.
+    let now = ready_to_pull(repo, branch)?;
+    if (now.upstream.is_none() || now.behind > 0)
+        && let Some(conflicts) = merge_upstream(repo, branch)?
+    {
+        return Ok(conflicts);
+    }
+    let tip = format!("refs/heads/{branch}");
+    let commit = git::read(repo, ["rev-parse", "--verify", &tip])?;
+    Ok(Pulled::Done(PushTarget {
+        branch: branch.to_owned(),
+        commit: String::from_utf8_lossy(&commit).trim().to_owned(),
+    }))
+}
+
+fn ready_to_pull(repo: &Path, branch: &str) -> Result<Branch, GitError> {
+    ongoing::refuse(repo)?;
+    let now = Branch::read(repo)?;
+    if now.head != Head::Branch(branch.to_owned()) {
+        return Err(GitError::Failed(format!(
+            "This repository is on {} now, not {branch}, so nothing was pulled.",
+            now.label()
+        )));
+    }
+    Ok(now)
+}
+
+/// Gabungkan isi remote dengan cara yang dipilih pengguna. `None` bila selesai
+/// tanpa bentrok.
+fn merge_upstream(repo: &Path, branch: &str) -> Result<Option<Pulled>, GitError> {
     // Bentrok yang sudah ada sebelumnya bukan akibat pull ini.
     let conflicted = git::has_conflicts(repo);
     let mut arguments = vec!["pull", "--quiet", "--no-edit"];
     // Tanpa pilihan dari pengguna, git menolak bila kedua sisi punya commit
     // baru. Merge dipilih karena tidak mengubah commit yang sudah ada.
     let chosen = ["pull.rebase", "pull.ff"].map(str::to_owned);
-    let own = format!("branch.{}.rebase", branch.label());
+    let own = format!("branch.{branch}.rebase");
     if !chosen.iter().chain([&own]).any(|key| is_set(repo, key)) {
         arguments.push("--no-rebase");
     }
     let Err(error) = git::write(repo, arguments, Vec::new()) else {
-        return Ok(Pulled::Done);
+        return Ok(None);
     };
     if conflicted || !git::has_conflicts(repo) {
         return Err(error);
     }
-    let directory = git::directory(repo);
-    if ["rebase-merge", "rebase-apply"]
-        .iter()
-        .any(|name| directory.join(name).exists())
-    {
+    if Ongoing::read(repo) == Some(Ongoing::Rebase) {
         // Rebase tidak selesai dengan commit biasa, jadi jangan tinggalkan
         // repo di tengah-tengahnya.
         git::write(repo, ["rebase", "--abort"], Vec::new())?;
@@ -57,20 +109,33 @@ pub fn pull(repo: &Path) -> Result<Pulled, GitError> {
                 .into(),
         ));
     }
-    Ok(Pulled::Conflicts {
-        message: merge_message(&directory),
-    })
+    Ok(Some(Pulled::Conflicts {
+        message: merge_message(&git::directory(repo)),
+    }))
 }
 
-/// Kirim commit di branch saat ini. Branch yang belum ada di remote dibuat di
-/// sana dan dijadikan upstream.
-pub fn push(repo: &Path) -> Result<(), GitError> {
+/// Kirim commit yang dipilih. Branch yang belum ada di remote dibuat di sana
+/// dan dijadikan upstream. Bila repo sudah tidak sama dengan `target`, tidak ada
+/// yang dikirim.
+pub fn push(repo: &Path, target: &PushTarget, cancel: &Cancel) -> Result<(), GitError> {
     let branch = Branch::read(repo)?;
     let Head::Branch(name) = &branch.head else {
         return Err(GitError::Failed(
             "HEAD is detached, so there is no branch to push. Switch to a branch first.".into(),
         ));
     };
+    if *name != target.branch {
+        return Err(GitError::Failed(format!(
+            "This repository is on {name} now, not {}, so nothing was pushed.",
+            target.branch
+        )));
+    }
+    if branch.oid.as_ref() != Some(&target.commit) {
+        return Err(GitError::Failed(format!(
+            "{name} has changed since you chose to push it, so nothing was pushed. Look at its \
+             commits, then push again."
+        )));
+    }
     if branch.upstream.is_some() && branch.ahead == 0 {
         return Ok(());
     }
@@ -91,11 +156,14 @@ pub fn push(repo: &Path) -> Result<(), GitError> {
             format!("refs/heads/{name}"),
         ]);
     }
-    git::write(repo, arguments, Vec::new()).map_err(|error| explain(repo, error))
+    match git::write_until(repo, arguments, Vec::new(), cancel, PUSH_CANCELLED) {
+        Err(error @ GitError::Failed(_)) => Err(explain(repo, error, cancel)),
+        result => result,
+    }
 }
 
 /// Ganti dua penolakan yang paling sering dengan langkah berikutnya.
-fn explain(repo: &Path, error: GitError) -> GitError {
+fn explain(repo: &Path, error: GitError, cancel: &Cancel) -> GitError {
     let submodules = unpushed_submodules(repo);
     if !submodules.is_empty() {
         return GitError::Failed(format!(
@@ -113,7 +181,7 @@ fn explain(repo: &Path, error: GitError) -> GitError {
     // Remote sudah menjawab, jadi mengambil isinya aman dan sekaligus
     // memperbarui hitungan yang dilihat pengguna.
     if matches!(&error, GitError::Failed(message) if refused(message))
-        && fetch(repo).is_ok()
+        && fetch(repo, cancel).is_ok()
         && let Ok(branch) = Branch::read(repo)
         && branch.behind > 0
     {

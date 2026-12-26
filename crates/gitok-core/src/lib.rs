@@ -5,6 +5,7 @@
 //! memblokir; panggil dari thread latar belakang.
 
 mod branches;
+mod cancel;
 mod diff;
 mod discard;
 mod environment;
@@ -12,6 +13,7 @@ mod git;
 mod history;
 mod hunk;
 mod index;
+mod ongoing;
 mod remote;
 mod stash;
 mod status;
@@ -21,6 +23,7 @@ mod workspace;
 mod worktree;
 
 pub use branches::{BranchEntry, branches, create_branch, switch};
+pub use cancel::Cancel;
 pub use diff::{Diff, commit_diff, diff};
 pub use discard::{Trash, discard};
 pub use environment::prepare as prepare_environment;
@@ -28,7 +31,8 @@ pub use git::GitError;
 pub use history::{Commit, CommitDetails, Log, Ref, RefKind, details, log};
 pub use hunk::{Hunk, Span, discard_hunk, hunks, stage_hunk, unstage_hunk};
 pub use index::{commit, stage, unstage};
-pub use remote::{Pulled, fetch, pull, push};
+pub use ongoing::Ongoing;
+pub use remote::{Pulled, PushTarget, fetch, pull, push};
 pub use stash::{
     Restored, Stash, apply_stash, drop_stash, pop_stash, stash, stash_details, stashes,
 };

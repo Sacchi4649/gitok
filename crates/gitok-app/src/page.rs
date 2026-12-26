@@ -15,7 +15,8 @@ use crate::{
     app::Gitok,
     components::{self, Pressable as _, blank, button, counted, hint, primary_button},
     listing::Page,
-    operations::{Action, NOTHING_TO_PUSH},
+    operations::NOTHING_TO_PUSH,
+    queue::{Action, Kind},
     repositories::{branch_label, drift_label},
 };
 
@@ -40,6 +41,7 @@ impl Gitok {
             }
             return page
                 .child(heading("Open a project"))
+                .children(self.render_closing(cx))
                 .children(self.render_error(cx))
                 .child(self.render_welcome(cx))
                 .into_any_element();
@@ -48,7 +50,7 @@ impl Gitok {
             RepoState::Ready(status) => match self.page {
                 Page::Changes => self.render_changes(repo, status, &draft, cx),
                 Page::History => self.render_history(cx),
-                Page::Branches => self.render_branches(repo, status, cx),
+                Page::Branches => self.render_branches(repo, cx),
                 Page::Stashes => self.render_stashes(repo, status, cx),
                 Page::Worktrees => self.render_worktrees(repo, status, cx),
             },
@@ -72,6 +74,7 @@ impl Gitok {
             .when(repo.status().is_some(), |this| {
                 this.child(self.render_tabs(cx))
             })
+            .children(self.render_closing(cx))
             .children(self.render_error(cx))
             .child(div().flex_1().min_h_0().child(content))
             .child(self.render_footer(repo, cx))
@@ -174,23 +177,21 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let branch = &status.branch;
-        let busy = self.is_remote_busy(&repo.path);
         let label = |name: &str, arrow: char, count: u32| match count {
             0 => name.to_owned(),
             _ => format!("{name} {arrow}{count}"),
         };
-        let merging = self.unfinished_merge(status);
         let mut buttons = Vec::new();
         let mut add = |id: &'static str,
                        label: String,
                        tip: &'static str,
                        blocked: Option<&'static str>,
-                       action: fn() -> Action| {
-            let enabled = !busy && blocked.is_none();
+                       action: Action| {
+            let blocked = self.refusal(&repo.path, action.kind()).or(blocked);
             let path = repo.path.clone();
-            let button = button(id, label, enabled, cx).when(enabled, |this| {
+            let button = button(id, label, blocked.is_none(), cx).when(blocked.is_none(), |this| {
                 this.on_click(cx.listener(move |this, _, window, cx| {
-                    this.act(path.clone(), action(), window, cx);
+                    this.act(path.clone(), action.clone(), window, cx);
                 }))
             });
             buttons.push(hint(button, blocked.unwrap_or(tip)));
@@ -201,51 +202,66 @@ impl Gitok {
                 "Fetch".into(),
                 "Check the remote for new commits without changing your files",
                 None,
-                || Action::Fetch,
+                Action::Fetch,
             );
         }
-        if branch.upstream.is_some() {
-            add(
-                "pull",
-                label("Pull", '↓', branch.behind),
-                "Get new commits and merge them into this branch",
-                merging,
-                || Action::Pull { then_push: false },
-            );
-            add(
-                "push",
-                label("Push", '↑', branch.ahead),
-                "Send your commits to the remote",
-                (branch.ahead == 0).then_some(NOTHING_TO_PUSH),
-                || Action::Push,
-            );
-            add("sync", "Sync".into(), "Pull, then push", merging, || {
-                Action::Pull { then_push: true }
-            });
-        } else if branch.has_remote && !branch.is_detached() && branch.oid.is_some() {
-            add(
-                "publish",
-                label("Publish", '↑', branch.ahead),
-                "Create this branch on the remote and push its commits",
-                None,
-                || Action::Push,
-            );
+        // Tanpa branch atau commit, tidak ada yang bisa dikirim.
+        if let Some(target) = branch.push_target() {
+            let pull = |then_push| Action::Pull {
+                branch: target.branch.clone(),
+                then_push,
+            };
+            if branch.upstream.is_some() {
+                add(
+                    "pull",
+                    label("Pull", '↓', branch.behind),
+                    "Get new commits and merge them into this branch",
+                    None,
+                    pull(false),
+                );
+                add(
+                    "push",
+                    label("Push", '↑', branch.ahead),
+                    "Send your commits to the remote",
+                    (branch.ahead == 0).then_some(NOTHING_TO_PUSH),
+                    Action::Push(target.clone()),
+                );
+                add("sync", "Sync".into(), "Pull, then push", None, pull(true));
+            } else if branch.has_remote {
+                add(
+                    "publish",
+                    label("Publish", '↑', branch.ahead),
+                    "Create this branch on the remote and push its commits",
+                    None,
+                    Action::Push(target.clone()),
+                );
+            }
         }
         h_flex().flex_none().gap(px(6.)).children(buttons)
     }
 
     /// Ringkasan di kiri, tindakan di kanan. Tingginya sama di semua halaman.
     fn render_footer(&self, repo: &RepoNode, cx: &mut Context<Self>) -> impl IntoElement {
-        let progress = self.progress(&repo.path);
-        let initializing = self.initializing.as_ref() == Some(&repo.path);
-        let text = match &repo.state {
-            RepoState::Ready(status) => {
-                progress.map_or_else(|| self.summary(status), str::to_owned)
-            }
-            RepoState::Uninitialized if initializing => "Initializing...".into(),
+        let current = self.operations.current(&repo.path);
+        let progress = current.and_then(|(job, waiting)| {
+            let progress = job.progress()?;
+            Some(match waiting {
+                0 => progress,
+                _ => format!("{progress}  ·  {waiting} waiting"),
+            })
+        });
+        let is_busy = progress.is_some();
+        let text = progress.unwrap_or_else(|| match &repo.state {
+            RepoState::Ready(status) => self.summary(status),
             RepoState::Uninitialized => "Not initialized".into(),
             RepoState::Failed(_) => "Could not be read".into(),
-        };
+        });
+        // Yang sudah berjalan dan yang masih mengantre dibatalkan terpisah.
+        let cancel = current.and_then(|(job, waiting)| match waiting {
+            _ if job.can_cancel() => Some("Cancel".to_owned()),
+            0 => None,
+            _ => Some(format!("Cancel {waiting} waiting")),
+        });
         h_flex()
             .flex_none()
             .h(px(46.))
@@ -253,9 +269,7 @@ impl Gitok {
             .gap_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .when(progress.is_some() || initializing, |this| {
-                this.child(Spinner::new().xsmall())
-            })
+            .when(is_busy, |this| this.child(Spinner::new().xsmall()))
             .child(
                 div()
                     .flex_1()
@@ -265,6 +279,15 @@ impl Gitok {
                     .text_color(cx.theme().muted_foreground)
                     .child(text),
             )
+            .when_some(cancel, |this, label| {
+                let repo = repo.path.clone();
+                this.child(button("cancel", label, true, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.operations.cancel(&repo);
+                        cx.notify();
+                    },
+                )))
+            })
             .child(
                 button("open", "Open folder", true, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
@@ -277,29 +300,29 @@ impl Gitok {
                 repo.status().filter(|_| self.page == Page::Changes),
                 |this, status| {
                     let ready = self.ready_to_commit(cx);
-                    let enabled = ready.is_ok() && !self.is_committing(&repo.path);
+                    let blocked = self.refusal(&repo.path, Kind::Commit).or(ready.err());
+                    let enabled = blocked.is_none();
                     let commit = counted(
                         primary_button("commit", "Commit", enabled, cx),
                         status.staged.len(),
                     );
-                    this.child(match ready {
-                        Ok(_) if enabled => commit
+                    this.child(match blocked {
+                        None => commit
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
-                        Ok(_) => commit,
-                        Err(reason) => hint(commit, reason),
+                        Some(reason) => hint(commit, reason),
                     })
                 },
             )
             .when(repo.state == RepoState::Uninitialized, |this| {
-                let enabled = self.initializing.is_none();
-                let repo = repo.clone();
-                this.child(
-                    primary_button("initialize", "Initialize", enabled, cx).when(enabled, |this| {
-                        this.on_click(
-                            cx.listener(move |this, _, _, cx| this.initialize(repo.clone(), cx)),
-                        )
-                    }),
-                )
+                let blocked = self.refusal(&repo.path, Kind::Initialize);
+                let (path, action) = (repo.path.clone(), Action::Initialize(repo.clone()));
+                let initialize = primary_button("initialize", "Initialize", blocked.is_none(), cx);
+                this.child(match blocked {
+                    None => initialize.on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(path.clone(), action.clone(), window, cx);
+                    })),
+                    Some(reason) => hint(initialize, reason),
+                })
             })
     }
 }

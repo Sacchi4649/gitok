@@ -17,8 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{git, hook, repository, write};
-use gitok_core::{Workspace, commit, fetch, stage};
+use common::{commit, fetch, git, hook, repository, write};
+use gitok_core::{Workspace, stage};
 use tempfile::TempDir;
 
 /// Environment hanya dibaca sekali per proses, jadi setiap keadaan dijalankan

@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, VecDeque},
-    path::PathBuf,
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use gitok_core::{GitError, RepoNode, Workspace, update::Version};
 use gpui_kit::{
@@ -10,6 +7,7 @@ use gpui_kit::{
     UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _,
+        dialog::DialogId,
         input::{InputEvent, InputState},
         resizable::{h_resizable, resizable_panel},
     },
@@ -20,7 +18,8 @@ use crate::{
     diff::OpenedFile,
     history::OpenedCommit,
     listing::{LOG_STEP, Listing, Page},
-    operations::{Draft, Lane, Queue},
+    operations::Draft,
+    queue::Operations,
     theme, updates,
 };
 
@@ -49,12 +48,11 @@ pub(crate) struct Gitok {
     /// Pesan untuk stash baru; boleh kosong.
     pub(crate) stash_message: Entity<InputState>,
     pub(crate) drafts: HashMap<PathBuf, Draft>,
-    /// Tindakan yang belum selesai; jalur yang kosong tidak disimpan.
-    pub(crate) lanes: HashMap<(PathBuf, Lane), Queue>,
-    /// Sisa "Push all"; yang terdepan sedang di-push.
-    pub(crate) push_all: VecDeque<PathBuf>,
-    /// Submodule yang sedang di-init.
-    pub(crate) initializing: Option<PathBuf>,
+    pub(crate) operations: Operations,
+    /// Berjalan selama ada tindakan yang belum selesai.
+    pub(crate) clock: Option<Task<()>>,
+    /// Dialog tentang tindakan yang masih berjalan, saat pengguna mau keluar.
+    pub(crate) closing_dialog: Option<DialogId>,
     pub(crate) error: Option<SharedString>,
     pub(crate) update: Option<Version>,
     pub(crate) loading: bool,
@@ -139,9 +137,9 @@ impl Gitok {
             worktree_name,
             stash_message,
             drafts: HashMap::new(),
-            lanes: HashMap::new(),
-            push_all: VecDeque::new(),
-            initializing: None,
+            operations: Operations::default(),
+            clock: None,
+            closing_dialog: None,
             error: None,
             update: None,
             loading: false,
@@ -175,7 +173,6 @@ impl Gitok {
         self.page = Page::Changes;
         self.clear_names(window, cx);
         self.reset_page(cx);
-        self.initializing = None;
         self.reload(cx);
     }
 
@@ -247,32 +244,6 @@ impl Gitok {
         for input in [&self.branch_name, &self.worktree_name, &self.stash_message] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
-    }
-
-    pub(crate) fn initialize(&mut self, repo: RepoNode, cx: &mut Context<Self>) {
-        if self.initializing.is_some() {
-            return;
-        }
-        let path = repo.path.clone();
-        self.initializing = Some(path.clone());
-        self.error = None;
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { repo.initialize() }).await;
-            let _ = this.update(cx, |this, cx| {
-                // Proyek lain mungkin sudah dibuka selagi menunggu.
-                if this.initializing.as_ref() != Some(&path) {
-                    return;
-                }
-                this.initializing = None;
-                match result {
-                    Ok(()) => this.refresh(cx),
-                    Err(error) => this.error = Some(error.to_string().into()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     pub(crate) fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

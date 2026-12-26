@@ -8,9 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use common::{NoTrash, ODD_NAMES, Remotes, git, real, repository, save, status, write};
+use common::{NoTrash, ODD_NAMES, Remotes, commit, git, real, repository, save, status, write};
 use gitok_core::{
-    Area, Change, ChangeKind, Diff, Workspace, add_worktree, commit, details, diff, discard, log,
+    Area, Change, ChangeKind, Diff, Workspace, add_worktree, details, diff, discard, log,
     remove_worktree, stage, unstage, worktrees,
 };
 

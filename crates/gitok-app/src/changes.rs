@@ -23,7 +23,8 @@ use crate::{
     components::{self, Pressable as _, ROW, blank, hint, icon_button, link, row_hint},
     diff::Source,
     discard::discardable,
-    operations::Action,
+    operations::is_ready_without_changes,
+    queue::Action,
     repositories::drift_label,
 };
 
@@ -132,7 +133,7 @@ pub(crate) fn summary(status: &RepoStatus) -> String {
     .filter(|(count, _)| *count > 0)
     .map(|(count, label)| format!("{count} {label}"))
     .collect::<Vec<_>>();
-    if parts.is_empty() && status.merging {
+    if is_ready_without_changes(status) && parts.is_empty() {
         "Merge ready to commit".into()
     } else if parts.is_empty() {
         "Nothing to commit".into()
@@ -150,32 +151,34 @@ impl Gitok {
         draft: &Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = if status.is_clean() {
+        let content = if status.change_count() == 0 {
             blank("No changes. Every file matches the last commit.", cx).into_any_element()
-        } else if status.change_count() == 0 {
-            blank(
-                "Every conflict is resolved, and the result matches your last commit. Commit to \
-                 finish the merge.",
-                cx,
-            )
-            .into_any_element()
         } else {
             self.render_status(repo, status, cx)
         };
         // Pesan yang belum di-commit tetap terlihat walau perubahannya hilang.
         let shows_draft = !status.is_clean() || !draft.read(cx).value().is_empty();
+        let warning = |id: &'static str, text: String| {
+            let icon = Icon::new(IconName::TriangleAlert).xsmall();
+            components::message(id, icon, text, cx.theme().warning, cx)
+        };
+        let unfinished = match status.ongoing {
+            Some(ongoing) => Some(ongoing.next_step(!status.conflicts.is_empty())),
+            // Rebase juga melepaskan HEAD, tetapi hanya untuk sementara.
+            None => status.branch.is_detached().then(|| DETACHED.to_owned()),
+        };
         v_flex()
             .size_full()
-            .when(status.branch.is_detached(), |this| {
-                let warning = cx.theme().warning;
-                this.child(components::message(
-                    "detached",
-                    Icon::new(IconName::TriangleAlert).xsmall(),
-                    DETACHED,
-                    warning,
-                    cx,
-                ))
-            })
+            .children(status.lock.as_ref().map(|lock| {
+                let text = format!(
+                    "Git was interrupted here, or is still busy. Nothing can be staged or \
+                     committed until its lock is gone. If no Git command is running, delete {}, \
+                     then refresh.",
+                    lock.display()
+                );
+                warning("lock", text)
+            }))
+            .children(unfinished.map(|text| warning("unfinished", text)))
             .child(div().flex_1().min_h_0().child(content))
             .when(shows_draft, |this| {
                 this.child(

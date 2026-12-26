@@ -1,13 +1,18 @@
 use std::{
     ffi::OsStr,
     fmt, fs,
-    io::{ErrorKind, Read as _, Write as _},
+    io::{self, ErrorKind, Read as _, Seek as _, Write as _},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, Receiver},
+    },
     thread,
+    time::{Duration, Instant},
 };
 
-use crate::environment;
+use crate::{cancel::Cancel, environment};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitError {
@@ -19,6 +24,8 @@ pub enum GitError {
     NotARepository(PathBuf),
     /// Git berjalan tetapi gagal; isinya pesan dari git.
     Failed(String),
+    /// Dihentikan atas permintaan pengguna; isinya akibat yang perlu diketahui.
+    Cancelled(&'static str),
     /// Keluaran git tidak sesuai format yang diharapkan.
     Unexpected(String),
 }
@@ -34,6 +41,7 @@ impl fmt::Display for GitError {
                 write!(f, "{} is not a git repository.", path.display())
             }
             Self::Failed(message) => f.write_str(message),
+            Self::Cancelled(effect) => f.write_str(effect),
             Self::Unexpected(detail) => write!(f, "Unexpected output from git: {detail}"),
         }
     }
@@ -198,23 +206,143 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = command(dir)
-        .args(args)
-        .stdin(Stdio::piped())
+    let mut command = command(dir);
+    command.args(args);
+    finish(run(command, &input, None)?).map(drop)
+}
+
+/// Seperti [`write`], tetapi berhenti bila `cancel` diminta. Hanya untuk
+/// perintah yang aman dihentikan kapan saja. `cancelled` menjelaskan apa
+/// akibatnya bagi pengguna.
+pub(crate) fn write_until<I, S>(
+    dir: &Path,
+    args: I,
+    input: Vec<u8>,
+    cancel: &Cancel,
+    cancelled: &'static str,
+) -> Result<(), GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    if cancel.is_requested() {
+        return Err(GitError::Cancelled(cancelled));
+    }
+    let mut command = command(dir);
+    command.args(args);
+    environment::own_group(&mut command);
+    let output = run(command, &input, Some(cancel))?;
+    // Permintaan yang datang terlambat tidak mengubah hasilnya.
+    if !output.status.success() && cancel.is_requested() {
+        return Err(GitError::Cancelled(cancelled));
+    }
+    finish(output).map(drop)
+}
+
+fn run(mut command: Command, input: &[u8], cancel: Option<&Cancel>) -> Result<Output, GitError> {
+    if !input.is_empty() {
+        command.stdin(complete(input).map_err(unavailable)?);
+    }
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(unavailable)?;
-    let stdin = child.stdin.take();
-    // Di thread sendiri: git bisa mulai menulis keluaran sebelum habis membaca.
-    let output = thread::scope(|scope| {
-        scope.spawn(move || {
-            // Gagal menulis berarti git sudah berhenti; alasannya ada di stderr.
-            let _ = stdin.map(|mut stdin| stdin.write_all(&input));
+    let stdout = child.stdout.take().map(Collected::start);
+    let stderr = child.stderr.take().map(Collected::start);
+    let status = wait(&mut child, cancel).map_err(unavailable)?;
+    Ok(Output {
+        status,
+        stdout: stdout.map(Collected::finish).unwrap_or_default(),
+        stderr: stderr.map(Collected::finish).unwrap_or_default(),
+    })
+}
+
+/// Masukan yang sudah lengkap sebelum git dijalankan. Lewat pipa, git yang
+/// ditinggal mati oleh Gitok akan mengira potongan yang diterimanya sudah
+/// semuanya: pesan commit terpotong, atau path terakhir menjadi nama folder dan
+/// seluruh isinya ikut dibuang.
+fn complete(input: &[u8]) -> io::Result<Stdio> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(input)?;
+    file.rewind()?;
+    Ok(file.into())
+}
+
+/// Tunggu sampai selesai, atau hentikan bila diminta.
+fn wait(child: &mut Child, cancel: Option<&Cancel>) -> io::Result<ExitStatus> {
+    /// Git biasanya berhenti seketika. Yang menahannya adalah hook atau alat
+    /// lain yang mengabaikan permintaan.
+    const PATIENCE: Duration = Duration::from_secs(5);
+    const LONGEST: Duration = Duration::from_millis(50);
+
+    let Some(cancel) = cancel else {
+        return child.wait();
+    };
+    let mut pause = Duration::from_millis(1);
+    let mut asked = None;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            // Git berhenti lebih dulu daripada hook yang mengabaikan permintaan.
+            #[cfg(unix)]
+            if let Some(time) = asked {
+                environment::stop_rest(child, time + PATIENCE);
+            }
+            return Ok(status);
+        }
+        match asked {
+            None if cancel.is_requested() => {
+                environment::stop(child, false);
+                asked = Some(Instant::now());
+            }
+            Some(time) if time.elapsed() > PATIENCE => {
+                environment::stop(child, true);
+                return child.wait();
+            }
+            _ => {}
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(LONGEST);
+    }
+}
+
+/// Keluaran sebuah proses, dibaca sambil prosesnya berjalan.
+struct Collected {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    done: Receiver<()>,
+}
+
+impl Collected {
+    fn start(mut source: impl io::Read + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (sender, done) = mpsc::channel();
+        let target = bytes.clone();
+        thread::spawn(move || {
+            let mut chunk = [0; 8192];
+            loop {
+                match source.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(length) => target
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend_from_slice(&chunk[..length]),
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = sender.send(());
         });
-        child.wait_with_output()
-    });
-    finish(output.map_err(unavailable)?).map(drop)
+        Self { bytes, done }
+    }
+
+    /// Dipanggil setelah prosesnya selesai. Program latar belakang yang
+    /// dijalankan hook bisa menahan keluarannya tetap terbuka, dan itu bukan
+    /// alasan untuk ikut menunggunya.
+    fn finish(self) -> Vec<u8> {
+        const LEFTOVERS: Duration = Duration::from_millis(500);
+        let _ = self.done.recv_timeout(LEFTOVERS);
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 fn finish(output: Output) -> Result<Vec<u8>, GitError> {

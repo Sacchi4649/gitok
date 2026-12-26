@@ -23,7 +23,7 @@ use gpui_kit::{
 use crate::{
     app::Gitok,
     components::{self, ROW, blank, icon_button, link},
-    operations::Action,
+    queue::Action,
 };
 
 /// Asal perubahan yang diff-nya dibuka.

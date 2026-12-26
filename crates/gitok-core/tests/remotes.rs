@@ -2,11 +2,17 @@
 
 mod common;
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-use common::{Remotes, configure, git, hook, save, status};
+use common::{Remotes, commit, configure, fetch, git, hook, pull, push, save, status};
 
-use gitok_core::{GitError, Pulled, Workspace, commit, fetch, pull, push, stage};
+use gitok_core::{
+    Cancel, GitError, Ongoing, Pulled, PushTarget, Workspace, push as push_chosen, stage,
+};
 
 /// (ahead, behind)
 fn distance(dir: &Path) -> (u32, u32) {
@@ -16,6 +22,13 @@ fn distance(dir: &Path) -> (u32, u32) {
 
 fn head(dir: &Path) -> String {
     git(dir, &["rev-parse", "HEAD"])
+}
+
+/// Pull yang selesai, dan melaporkan apa yang sekarang bisa dikirim.
+fn pull_all(dir: &Path) {
+    let done = pull(dir).unwrap();
+    let target = status(dir).branch.push_target().unwrap();
+    assert_eq!(done, Pulled::Done(target));
 }
 
 #[test]
@@ -32,7 +45,7 @@ fn fetch_only_updates_the_counters() {
     assert_eq!(head(&second), before);
     assert!(!second.join("b.txt").exists());
 
-    assert_eq!(pull(&second), Ok(Pulled::Done));
+    pull_all(&second);
     assert_eq!(distance(&second), (0, 0));
     assert!(second.join("b.txt").exists());
 }
@@ -63,7 +76,7 @@ fn diverged_branches_are_merged_then_pushed() {
         head(&first)
     );
 
-    assert_eq!(pull(&second), Ok(Pulled::Done));
+    pull_all(&second);
     assert_eq!(distance(&second), (2, 0));
     push(&second).unwrap();
     assert_eq!(distance(&second), (0, 0));
@@ -89,7 +102,7 @@ fn a_conflicting_pull_is_finished_with_a_commit() {
         "{message}"
     );
     let conflicted = status(&second);
-    assert!(conflicted.merging);
+    assert!(conflicted.ongoing == Some(Ongoing::Merge));
     assert_eq!(conflicted.conflicts.len(), 1);
 
     // Bentrok yang belum dibereskan dilaporkan apa adanya oleh git.
@@ -102,11 +115,11 @@ fn a_conflicting_pull_is_finished_with_a_commit() {
     stage(&second, &conflicted.conflicts).unwrap();
     let resolved = status(&second);
     assert_eq!(resolved.change_count(), 0);
-    assert!(resolved.merging && !resolved.is_clean());
+    assert!(resolved.ongoing.is_some() && !resolved.is_clean());
     commit(&second, &message).unwrap();
 
     let done = status(&second);
-    assert!(!done.merging && done.is_clean());
+    assert!(done.ongoing.is_none() && done.is_clean());
     assert_eq!(
         git(&second, &["rev-list", "--parents", "-n1", "HEAD"])
             .split(' ')
@@ -139,7 +152,7 @@ fn a_conflicting_rebase_leaves_everything_as_it_was() {
     // Tanpa bentrok, pilihan rebase milik pengguna tetap dipakai.
     git(&second, &["reset", "-q", "--hard", "HEAD~1"]);
     save(&second, "c.txt", "kedua\n");
-    assert_eq!(pull(&second), Ok(Pulled::Done));
+    pull_all(&second);
     assert_eq!(git(&second, &["rev-list", "--merges", "HEAD"]), "");
     assert_eq!(distance(&second), (1, 0));
 }
@@ -256,12 +269,12 @@ fn a_parent_waits_for_its_submodules() {
     // Pull di induk membawa commit submodule-nya, tetapi tidak menggeser
     // submodule yang mungkin sedang dikerjakan.
     let before = head(&other.join("libs/auth"));
-    assert_eq!(pull(&other), Ok(Pulled::Done));
+    pull_all(&other);
     assert_eq!(head(&other.join("libs/auth")), before);
     let workspace = Workspace::open(&other).unwrap();
     let drift = workspace.repos[1].drift.unwrap();
     assert_eq!((drift.ahead, drift.behind), (0, 1));
-    assert!(!workspace.repos[1].status().unwrap().merging);
+    assert_eq!(workspace.repos[1].status().unwrap().ongoing, None);
 }
 
 #[test]
@@ -276,4 +289,108 @@ fn a_refusal_by_the_server_keeps_its_reason() {
     let error = push(&first).unwrap_err().to_string();
     assert!(error.contains("Branch ini dilindungi"), "{error}");
     assert_eq!(distance(&first), (1, 0));
+}
+
+/// Yang dipilih pengguna sudah berubah saat gilirannya tiba.
+#[test]
+fn a_push_only_sends_what_was_chosen() {
+    let remotes = Remotes::new(&["app"]);
+    let (dir, _) = remotes.pair("app");
+    save(&dir, "b.txt", "b\n");
+    let chosen = status(&dir).branch.push_target().unwrap();
+    let send = || push_chosen(&dir, &chosen, &Cancel::default());
+    let remote = || git(&dir, &["ls-remote", "origin"]);
+    let before = remote();
+
+    git(&dir, &["switch", "-qc", "rahasia"]);
+    let error = send().unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "This repository is on rahasia now, not main, so nothing was pushed."
+    );
+    git(&dir, &["switch", "-q", "main"]);
+    save(&dir, "c.txt", "belum siap\n");
+    let error = send().unwrap_err().to_string();
+    assert!(error.contains("main has changed since"), "{error}");
+    git(&dir, &["checkout", "-q", "--detach"]);
+    let error = send().unwrap_err().to_string();
+    assert!(error.contains("HEAD is detached"), "{error}");
+    assert_eq!(remote(), before);
+
+    // Kembali seperti yang dipilih.
+    git(&dir, &["switch", "-q", "main"]);
+    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    send().unwrap();
+    assert_ne!(remote(), before);
+}
+
+#[test]
+fn a_pull_only_changes_the_chosen_branch() {
+    let remotes = Remotes::new(&["app"]);
+    let (first, second) = remotes.pair("app");
+    save(&first, "b.txt", "baru\n");
+    push(&first).unwrap();
+    git(&second, &["switch", "-qc", "lain"]);
+    let before = head(&second);
+    let error = gitok_core::pull(&second, "main", &Cancel::default());
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("is on lain now, not main"), "{error}");
+    assert_eq!(head(&second), before);
+}
+
+/// Submodule di dalam submodule: yang terdalam harus dikirim lebih dulu.
+#[test]
+fn nested_submodules_are_pushed_from_the_inside_out() {
+    let remotes = Remotes::new(&["app", "libs", "inti"]);
+    for name in ["inti", "libs", "app"] {
+        let dir = remotes.clone(name, name);
+        save(&dir, "a.txt", "awal\n");
+        push(&dir).unwrap();
+    }
+    let add = |dir: &Path, name: &str| {
+        let url = remotes.url(name);
+        git(dir, &["submodule", "--quiet", "add", &url, name]);
+        git(dir, &["commit", "-qm", name]);
+        push(dir).unwrap();
+    };
+    add(&remotes.path().join("libs"), "inti");
+    let app = remotes.path().join("app");
+    add(&app, "libs");
+    git(
+        &app,
+        &["submodule", "--quiet", "update", "--init", "--recursive"],
+    );
+    let (libs, inti) = (app.join("libs"), app.join("libs/inti"));
+    for dir in [&libs, &inti] {
+        configure(dir);
+        git(dir, &["switch", "-q", "main"]);
+    }
+    save(&inti, "a.txt", "baru\n");
+    git(&libs, &["commit", "-qam", "pointer inti"]);
+    git(&app, &["commit", "-qam", "pointer libs"]);
+
+    let targets = || {
+        let workspace = Workspace::open(&app).unwrap();
+        let all = workspace.push_targets().into_iter();
+        all.map(|(repo, target)| (repo.path.clone(), target))
+            .collect::<Vec<_>>()
+    };
+    let all = targets();
+    let order = all.iter().map(|(path, _)| path).collect::<Vec<_>>();
+    assert_eq!(order, [&inti, &libs, &app]);
+
+    // Yang terdalam ditolak: induknya tidak boleh menyusul.
+    let refuse = remotes.path().join("inti.git/hooks/pre-receive");
+    hook(&refuse, "exit 1");
+    let send =
+        |(path, target): &(PathBuf, PushTarget)| push_chosen(path, target, &Cancel::default());
+    assert!(send(&all[0]).is_err());
+    let error = send(&all[1]).unwrap_err().to_string();
+    assert!(error.ends_with("Push these first: inti"), "{error}");
+    assert_eq!(targets(), all);
+    fs::remove_file(refuse).unwrap();
+    for target in &all {
+        send(target).unwrap();
+    }
+    assert_eq!(targets(), []);
 }

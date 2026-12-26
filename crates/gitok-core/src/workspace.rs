@@ -1,10 +1,12 @@
 use std::{
+    cmp::Reverse,
     path::{Path, PathBuf},
     thread,
 };
 
 use crate::{
     git::{self, GitError, path_from_bytes},
+    remote::PushTarget,
     status::RepoStatus,
     submodule,
 };
@@ -113,6 +115,25 @@ impl Workspace {
 
     pub fn root(&self) -> &RepoNode {
         &self.repos[0]
+    }
+
+    /// Repo yang punya commit untuk di-push, submodule lebih dulu dari
+    /// induknya. Induk hanya berguna bagi orang lain bila commit submodule
+    /// yang ditunjuknya sudah ada di remote.
+    pub fn push_targets(&self) -> Vec<(&RepoNode, PushTarget)> {
+        let mut found = self
+            .repos
+            .iter()
+            .filter_map(|repo| {
+                let branch = &repo.status()?.branch;
+                let target = branch.push_target().filter(|_| branch.ahead > 0)?;
+                Some((repo, target))
+            })
+            .collect::<Vec<_>>();
+        // Submodule selalu lebih dalam dari induknya; yang sejajar tetap
+        // seurutan dengan daftarnya.
+        found.sort_by_key(|(repo, _)| Reverse(repo.depth));
+        found
     }
 
     pub fn find(&self, path: &Path) -> Option<&RepoNode> {

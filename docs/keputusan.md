@@ -88,3 +88,34 @@ ia mengikuti spesifikasi FreeDesktop, termasuk untuk disk lain.
 - Hanya `crates/gitok-app/src/trash.rs` yang mengenal crate ini, jadi menggantinya
   tidak menyentuh aturan discard di `gitok-core`.
 - Penggantinya wajib memenuhi syarat yang sama: gagal, bukan menghapus.
+
+## 6. Tanpa batas waktu otomatis
+
+**Keputusan.** Gitok tidak menghentikan Git hanya karena terlalu lama. Lama
+berjalannya ditampilkan setelah sepuluh detik, dan pengguna sendiri yang
+membatalkan.
+
+**Alasan.** Hook yang menjalankan tes dan push yang besar bisa berjalan
+bermenit-menit dengan benar. Batas berapa pun akan menggagalkan salah satunya.
+
+**Akibat.**
+
+- Yang bisa dibatalkan hanya yang aman dihentikan kapan saja: fetch, push, commit,
+  dan pull sebelum file berubah. Commit di Windows belum bisa.
+- Checkout, stash, discard, serta init dan update submodule selalu diselesaikan,
+  karena menghentikannya bisa meninggalkan file setengah jadi.
+- Push yang dibatalkan mungkin sudah diterima remote. Pesannya meminta fetch dulu,
+  dan Gitok tidak pernah mengulanginya sendiri.
+- Hook yang mengabaikan permintaan berhenti dipaksa setelah lima detik.
+
+## 7. Masukan untuk Git harus lengkap lebih dulu
+
+**Keputusan.** Daftar file, patch, dan pesan commit ditulis ke file sementara, baru
+diberikan ke Git sebagai masukannya. Jangan memakai pipa.
+
+**Alasan.** Bila Gitok mati di tengah pengiriman lewat pipa, Git menganggap potongan
+yang diterimanya sudah lengkap. Path `src/data/a.txt` yang terpotong menjadi
+`src/data` membuat seluruh isi folder itu ikut dibuang.
+
+**Akibat.** Tes `a_discard_never_reaches_files_that_were_not_chosen` mematikan Gitok
+di saat itu dan harus tetap ada.

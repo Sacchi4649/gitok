@@ -1,5 +1,7 @@
 //! Tab Stashes: perubahan yang disisihkan di repo terpilih.
 
+use std::path::Path;
+
 use gitok_core::{RepoNode, RepoStatus, Stash};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
@@ -16,7 +18,7 @@ use crate::{
     components::{Pressable as _, ROW, blank, button, counted, hint, icon_button, primary_button},
     dialog::Question,
     listing::Listing,
-    operations::{Action, HAS_CONFLICTS},
+    queue::{Action, Kind},
 };
 
 /// Jumlah perubahan yang akan disisihkan. Pointer submodule yang belum
@@ -48,8 +50,8 @@ pub(crate) fn origin(stash: &Stash) -> String {
 
 impl Gitok {
     /// Alasan perubahan di repo ini belum bisa disisihkan.
-    fn stash_refusal(&self, status: &RepoStatus) -> Option<&'static str> {
-        if let Some(reason) = self.unfinished_merge(status) {
+    fn stash_refusal(&self, repo: &Path, status: &RepoStatus) -> Option<&'static str> {
+        if let Some(reason) = self.refusal(repo, Kind::Stash) {
             Some(reason)
         } else if status.branch.oid.is_none() {
             Some("Make a first commit before stashing")
@@ -67,14 +69,14 @@ impl Gitok {
         };
         let refused = repo
             .status()
-            .is_none_or(|status| self.stash_refusal(status).is_some());
-        if !refused && !self.is_stashing(&repo.path) {
+            .is_none_or(|status| self.stash_refusal(&repo.path, status).is_some());
+        if !refused {
             self.act(repo.path.clone(), Action::Stash(message), window, cx);
         }
     }
 
     fn use_stash(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(repo) = self.selected.clone().filter(|repo| !self.is_stashing(repo)) {
+        if let Some(repo) = self.selected.clone() {
             self.act(repo, action, window, cx);
         }
     }
@@ -129,16 +131,15 @@ impl Gitok {
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
             _ => return div().into_any_element(),
         };
-        let refusal = self.stash_refusal(status);
-        let busy = self.is_stashing(&repo.path);
-        let enabled = refusal.is_none() && !busy;
+        let refusal = self.stash_refusal(&repo.path, status);
+        let enabled = refusal.is_none();
         let create = counted(
             primary_button("create", "Stash changes", enabled, cx).when(enabled, |this| {
                 this.on_click(cx.listener(|this, _, window, cx| this.create_stash(window, cx)))
             }),
             stashable(status),
         );
-        let blocked = (!status.conflicts.is_empty()).then_some(HAS_CONFLICTS);
+        let blocked = self.refusal(&repo.path, Kind::Stash);
         let owner = cx.entity().downgrade();
         let list = if all.is_empty() {
             blank(
@@ -155,7 +156,7 @@ impl Gitok {
                 .child(
                     uniform_list("stashes", all.len(), move |range, _, cx| {
                         range
-                            .map(|ix| render_row(ix, &all[ix], busy, blocked, &owner, cx))
+                            .map(|ix| render_row(ix, &all[ix], blocked, &owner, cx))
                             .collect()
                     })
                     .size_full()
@@ -194,26 +195,19 @@ impl Gitok {
 
     /// Tombol untuk stash yang sedang dibuka.
     pub(crate) fn render_stash_buttons(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
-        let status = self.selected_repo().and_then(|repo| repo.status());
-        let blocked = status
-            .is_some_and(|status| !status.conflicts.is_empty())
-            .then_some(HAS_CONFLICTS);
-        let busy = self
-            .selected
-            .as_ref()
-            .is_some_and(|repo| self.is_stashing(repo));
-        stash_buttons(stash, busy, blocked, &cx.entity().downgrade(), cx)
+        let selected = self.selected.as_ref();
+        let blocked = selected.and_then(|repo| self.refusal(repo, Kind::Stash));
+        stash_buttons(stash, blocked, &cx.entity().downgrade(), cx)
     }
 }
 
 fn stash_buttons(
     stash: &Stash,
-    busy: bool,
     blocked: Option<&'static str>,
     owner: &WeakEntity<Gitok>,
     cx: &App,
 ) -> Div {
-    let enabled = !busy && blocked.is_none();
+    let enabled = blocked.is_none();
     let restore =
         |id: &'static str, label: &'static str, tip: &'static str, action: fn(Stash) -> Action| {
             let (owner, stash) = (owner.clone(), stash.clone());
@@ -257,7 +251,6 @@ fn stash_buttons(
 fn render_row(
     ix: usize,
     stash: &Stash,
-    busy: bool,
     blocked: Option<&'static str>,
     owner: &WeakEntity<Gitok>,
     cx: &App,
@@ -306,7 +299,7 @@ fn render_row(
                 .text_color(dim)
                 .child(facts),
         )
-        .child(stash_buttons(stash, busy, blocked, owner, cx))
+        .child(stash_buttons(stash, blocked, owner, cx))
         .on_click(move |_, _, cx| {
             let _ = opener.update(cx, |this, cx| this.open_stash(target.clone(), cx));
         })
@@ -340,7 +333,8 @@ mod tests {
             conflicts: Vec::new(),
             staged: vec![change("a", false), change("modul", true)],
             unstaged: vec![change("a", false), change("b", false), change("lain", true)],
-            merging: false,
+            ongoing: None,
+            lock: None,
         };
         assert_eq!(stashable(&status), 3);
     }

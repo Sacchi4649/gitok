@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use gitok_core::{RepoState, RepoStatus, Trash, Workspace, push};
+use gitok_core::{Cancel, GitError, Pulled, PushTarget, RepoState, RepoStatus, Trash, Workspace};
 use tempfile::TempDir;
 
 /// Nama yang akan salah bila dianggap pola, opsi, atau baris. Windows menolak
@@ -40,6 +40,29 @@ pub fn status(dir: &Path) -> RepoStatus {
         RepoState::Ready(status) => status.clone(),
         state => panic!("{state:?}"),
     }
+}
+
+/// Commit seperti yang dilakukan pengguna yang melihat keadaan terbaru.
+pub fn commit(dir: &Path, message: &str) -> Result<(), GitError> {
+    gitok_core::commit(dir, message, status(dir).ongoing, &Cancel::default())
+}
+
+pub fn fetch(dir: &Path) -> Result<(), GitError> {
+    gitok_core::fetch(dir, &Cancel::default())
+}
+
+pub fn pull(dir: &Path) -> Result<Pulled, GitError> {
+    gitok_core::pull(dir, &status(dir).branch.label(), &Cancel::default())
+}
+
+pub fn push(dir: &Path) -> Result<(), GitError> {
+    let target = status(dir).branch.push_target();
+    // Tanpa branch, isinya tidak berpengaruh.
+    let target = target.unwrap_or(PushTarget {
+        branch: String::new(),
+        commit: String::new(),
+    });
+    gitok_core::push(dir, &target, &Cancel::default())
 }
 
 /// Repo dengan satu commit berisi `files`.

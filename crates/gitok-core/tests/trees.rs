@@ -4,10 +4,10 @@ mod common;
 
 use std::{fs, path::Path};
 
-use common::{Remotes, git, save};
+use common::{Remotes, git, push, save};
 use gitok_core::{
     BranchEntry, ChangeKind, Commit, Diff, GitError, RefKind, Workspace, Worktree, add_worktree,
-    branches, commit_diff, create_branch, details, log, outermost, push, remove_worktree, switch,
+    branches, commit_diff, create_branch, details, log, outermost, remove_worktree, switch,
     update_submodule, worktrees,
 };
 

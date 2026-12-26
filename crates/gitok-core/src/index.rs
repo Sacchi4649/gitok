@@ -3,7 +3,9 @@
 use std::{fs, path::Path};
 
 use crate::{
+    cancel::Cancel,
     git::{self, GitError, path_bytes},
+    ongoing::Ongoing,
     status::{Change, ChangeKind},
 };
 
@@ -28,12 +30,50 @@ pub fn unstage(repo: &Path, changes: &[Change]) -> Result<(), GitError> {
 }
 
 /// Commit isi area stage. Hook dan tanda tangan berlaku seperti di terminal.
-pub fn commit(repo: &Path, message: &str) -> Result<(), GitError> {
-    git::write(
+///
+/// `during` adalah operasi yang belum selesai menurut tampilan terakhir. Bila
+/// sudah berubah, commit ini bisa berarti lain dari yang dimaksud: misalnya
+/// menyelesaikan merge yang baru saja dimulai dari terminal.
+pub fn commit(
+    repo: &Path,
+    message: &str,
+    during: Option<Ongoing>,
+    cancel: &Cancel,
+) -> Result<(), GitError> {
+    let ongoing = Ongoing::read(repo);
+    if let Some(ongoing) = ongoing.filter(|ongoing| !ongoing.allows_commit()) {
+        return Err(GitError::Failed(
+            ongoing.next_step(git::has_conflicts(repo)),
+        ));
+    }
+    if ongoing != during {
+        let reason = match ongoing {
+            Some(ongoing) => ongoing.next_step(git::has_conflicts(repo)),
+            None => "It was finished or undone outside Gitok.".into(),
+        };
+        return Err(GitError::Failed(format!(
+            "Nothing was committed, because this repository has changed since it was shown. \
+             {reason}"
+        )));
+    }
+    let before = head(repo);
+    let result = git::write_until(
         repo,
         ["commit", "--quiet", "--file=-"],
         message.as_bytes().to_vec(),
-    )
+        cancel,
+        "The commit was cancelled. Your changes are still staged.",
+    );
+    match result {
+        // Commit-nya sudah jadi; yang dihentikan hanya hook sesudahnya.
+        Err(GitError::Cancelled(_)) if head(repo) != before => Ok(()),
+        result => result,
+    }
+}
+
+/// Commit pada HEAD; `None` bila belum ada.
+fn head(repo: &Path) -> Option<Vec<u8>> {
+    git::read(repo, ["rev-parse", "--verify", "--quiet", "HEAD"]).ok()
 }
 
 /// File yang tidak bisa dibaca, misalnya sudah dihapus, tidak punya penanda.

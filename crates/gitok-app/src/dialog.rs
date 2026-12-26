@@ -7,7 +7,7 @@ use gpui_kit::{
     component::{WindowExt as _, button::ButtonVariant},
 };
 
-use crate::{app::Gitok, operations::Action};
+use crate::{app::Gitok, queue::Action};
 
 pub(crate) struct Question {
     pub(crate) title: String,

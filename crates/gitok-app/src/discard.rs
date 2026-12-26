@@ -3,7 +3,7 @@
 use gitok_core::{Area, Change, ChangeKind, Hunk};
 use gpui_kit::{Context, Window};
 
-use crate::{app::Gitok, dialog::Question, operations::Action, trash};
+use crate::{app::Gitok, dialog::Question, queue::Action, trash};
 
 const MOVE_TO_TRASH: &str = if cfg!(windows) {
     "Move to Recycle Bin"

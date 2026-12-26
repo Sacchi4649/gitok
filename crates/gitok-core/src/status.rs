@@ -1,10 +1,14 @@
 use std::{
     fs::{self, FileType},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
-use crate::git::{self, GitError, path_bytes, path_from_bytes};
+use crate::{
+    git::{self, GitError, path_bytes, path_from_bytes},
+    ongoing::Ongoing,
+    remote::PushTarget,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Head {
@@ -61,6 +65,18 @@ impl Branch {
 
     pub fn is_detached(&self) -> bool {
         self.head == Head::Detached
+    }
+
+    /// Yang akan dikirim bila pengguna memilih push sekarang; `None` bila tidak
+    /// ada branch atau commit-nya.
+    pub fn push_target(&self) -> Option<PushTarget> {
+        match (&self.head, &self.oid) {
+            (Head::Branch(branch), Some(commit)) => Some(PushTarget {
+                branch: branch.clone(),
+                commit: commit.clone(),
+            }),
+            _ => None,
+        }
     }
 
     /// Nama branch, atau hash pendek bila HEAD terlepas.
@@ -176,9 +192,12 @@ pub struct RepoStatus {
     pub conflicts: Vec<Change>,
     pub staged: Vec<Change>,
     pub unstaged: Vec<Change>,
-    /// Sebuah merge menunggu diselesaikan dengan commit, walaupun hasilnya
-    /// bisa saja sama persis dengan commit terakhir.
-    pub merging: bool,
+    /// Merge, rebase, atau sejenisnya yang belum selesai. Hasilnya bisa saja
+    /// sama persis dengan commit terakhir, jadi tidak terlihat dari perubahan.
+    pub ongoing: Option<Ongoing>,
+    /// Kunci area stage yang tertinggal, biasanya karena git atau komputer
+    /// berhenti mendadak. Selama ada, git menolak semua perubahan.
+    pub lock: Option<PathBuf>,
 }
 
 impl RepoStatus {
@@ -192,7 +211,7 @@ impl RepoStatus {
 
     /// Tidak ada yang bisa di-commit atau di-stage.
     pub fn is_clean(&self) -> bool {
-        self.change_count() == 0 && !self.merging
+        self.change_count() == 0 && self.ongoing.is_none()
     }
 
     pub fn change_count(&self) -> usize {
@@ -218,9 +237,19 @@ impl RepoStatus {
             change.snapshot.look(&repo.join(&change.path));
         }
         status.branch.complete(repo)?;
-        status.merging = git::directory(repo).join("MERGE_HEAD").exists();
+        status.ongoing = Ongoing::read(repo);
+        status.lock = leftover_lock(repo);
         Ok(status)
     }
+}
+
+/// Git biasanya memegang kunci ini jauh lebih singkat. Yang lebih baru dari
+/// batasnya kemungkinan besar milik git yang masih bekerja.
+fn leftover_lock(repo: &Path) -> Option<PathBuf> {
+    const USUAL: Duration = Duration::from_secs(10);
+    let lock = git::directory(repo).join("index.lock");
+    let age = fs::metadata(&lock).ok()?.modified().ok()?.elapsed().ok()?;
+    (age > USUAL).then_some(lock)
 }
 
 fn parse(output: &[u8]) -> Result<RepoStatus, GitError> {
@@ -236,7 +265,8 @@ fn parse(output: &[u8]) -> Result<RepoStatus, GitError> {
         conflicts: Vec::new(),
         staged: Vec::new(),
         unstaged: Vec::new(),
-        merging: false,
+        ongoing: None,
+        lock: None,
     };
     // Upstream yang disetel tetapi tidak ada di remote dilaporkan tanpa
     // selisih, misalnya setelah meng-clone repo kosong.

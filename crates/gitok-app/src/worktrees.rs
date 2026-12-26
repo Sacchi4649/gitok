@@ -18,7 +18,7 @@ use crate::{
     components::{ROW, blank, button, hint, icon_button, primary_button},
     dialog::Question,
     listing::Listing,
-    operations::Action,
+    queue::{Action, Kind},
     repositories::short_path,
 };
 
@@ -32,7 +32,7 @@ impl Gitok {
         let has_commits = repo
             .status()
             .is_some_and(|status| status.branch.oid.is_some());
-        if branch.is_empty() || !has_commits || self.is_changing_worktrees(&repo.path) {
+        if branch.is_empty() || !has_commits {
             return;
         }
         let (repo, path) = (repo.path.clone(), all.path_for(&branch));
@@ -97,15 +97,17 @@ impl Gitok {
             _ => return div().into_any_element(),
         };
         let branch = self.worktree_name.read(cx).value().trim().to_owned();
-        let busy = self.is_changing_worktrees(&repo.path);
-        let refusal = if status.branch.oid.is_none() {
+        let blocked = self.refusal(&repo.path, Kind::Worktree);
+        let refusal = if blocked.is_some() {
+            blocked
+        } else if status.branch.oid.is_none() {
             Some("Make a first commit before adding worktrees")
         } else if branch.is_empty() {
             Some("Type a branch name first")
         } else {
             None
         };
-        let enabled = refusal.is_none() && !busy;
+        let enabled = refusal.is_none();
         let create =
             primary_button("create", "Create worktree", enabled, cx).when(enabled, |this| {
                 this.on_click(cx.listener(|this, _, window, cx| this.create_worktree(window, cx)))
@@ -157,7 +159,9 @@ impl Gitok {
                     .child(
                         uniform_list("worktrees", count, move |range, _, cx| {
                             range
-                                .map(|ix| render_row(ix, &all.entries[ix], busy, &owner, cx))
+                                .map(|ix| {
+                                    render_row(ix, &all.entries[ix], blocked.is_some(), &owner, cx)
+                                })
                                 .collect()
                         })
                         .size_full()

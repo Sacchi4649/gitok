@@ -9,6 +9,7 @@ use crate::{
     discard::{obstacle, some_of},
     git::{self, GitError, path_from_bytes},
     history::{self, Commit, CommitDetails},
+    ongoing,
     status::{ChangeKind, RepoStatus},
 };
 
@@ -50,18 +51,7 @@ pub fn stash(repo: &Path, message: &str) -> Result<(), GitError> {
         return Err(GitError::Failed(HAS_CONFLICTS.into()));
     }
     // Git akan melupakan bahwa ini sedang berlangsung, tanpa peringatan.
-    let directory = git::directory(repo);
-    for (file, name) in [
-        ("MERGE_HEAD", "merge"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ] {
-        if directory.join(file).exists() {
-            return Err(GitError::Failed(format!(
-                "A {name} is not finished yet, and stashing would cancel it. Commit first."
-            )));
-        }
-    }
+    ongoing::refuse(repo)?;
     // Isi folder yang menempati tempat file terhapus tidak ikut disimpan,
     // tetapi ikut hilang.
     let status = RepoStatus::read(repo)?;
@@ -113,6 +103,8 @@ pub fn apply_stash(repo: &Path, stash: &Stash) -> Result<Restored, GitError> {
     if git::has_conflicts(repo) {
         return Err(GitError::Failed(HAS_CONFLICTS.into()));
     }
+    // Isinya akan tercampur ke dalam commit yang menyelesaikannya.
+    ongoing::refuse(repo)?;
     let blocking = blocking(repo, stash)?;
     if !blocking.is_empty() {
         return Err(GitError::Failed(format!(

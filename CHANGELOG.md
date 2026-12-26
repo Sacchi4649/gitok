@@ -16,7 +16,13 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
 - Discard dengan konfirmasi. File baru dipindah ke Trash atau Recycle Bin, bukan
   dihapus. Bila gagal di tengah jalan, Gitok menyebut nasib setiap file.
-- Fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu.
+- Fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu. Bila
+  branch atau commit-nya berubah selagi menunggu, Gitok berhenti dan memberi tahu.
+- Membatalkan fetch, push, commit, dan pull yang belum mengubah file. Lama
+  berjalannya ditampilkan setelah sepuluh detik.
+- Pertanyaan sebelum keluar saat masih ada yang dikerjakan.
+- Pemberitahuan saat merge, rebase, cherry-pick, atau revert belum selesai,
+  beserta langkah berikutnya.
 - Riwayat commit, ganti dan buat branch, worktree, serta stash.
 - Penanda di sidebar saat ada versi baru.
 - Gitok Dev untuk build lokal, terpisah dari Gitok yang terpasang.

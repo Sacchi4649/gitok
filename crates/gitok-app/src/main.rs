@@ -6,6 +6,7 @@ mod branches;
 mod changes;
 mod channel;
 mod check;
+mod closing;
 mod components;
 mod dialog;
 mod diff;
@@ -14,8 +15,10 @@ mod history;
 mod listing;
 mod operations;
 mod page;
+mod queue;
 mod repositories;
 mod stashes;
+mod termination;
 mod theme;
 mod trash;
 mod updates;
@@ -24,8 +27,8 @@ mod worktrees;
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AppContext as _, KeyBinding, Menu, MenuItem, QuitMode, TaskExt as _, TitlebarOptions,
-    WindowBounds, WindowOptions, px, size,
+    App, AppContext as _, KeyBinding, Menu, MenuItem, QuitMode, TaskExt as _, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, px, size,
 };
 
 use app::{Back, Gitok, OpenFolder, Quit, Refresh};
@@ -69,6 +72,8 @@ fn main() {
 
     // Lebih awal dari jendela, karena bertanya pada shell butuh waktu.
     gitok_core::prepare_environment();
+    #[cfg(target_os = "macos")]
+    termination::install();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         // Belum ada cara membuka jendela baru, jadi aplikasi tanpa jendela
@@ -89,7 +94,6 @@ fn main() {
                 KeyBinding::new(if mac { "cmd-q" } else { "ctrl-q" }, Quit, None),
                 KeyBinding::new(if mac { "cmd-w" } else { "ctrl-w" }, Quit, None),
             ]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_menus([
                 Menu::new(channel::NAME)
                     .items([MenuItem::action(format!("Quit {}", channel::NAME), Quit)]),
@@ -114,7 +118,30 @@ fn main() {
                 if checking {
                     check::watch(window);
                 }
-                cx.new(|cx| Gitok::new(folder, window, cx))
+                let gitok = cx.new(|cx| Gitok::new(folder, window, cx));
+                let owner = gitok.downgrade();
+                let may_close = move |window: &mut Window, cx: &mut App| {
+                    let answer = owner.update(cx, |this, cx| this.may_close(window, cx));
+                    answer.unwrap_or(true)
+                };
+                window.on_window_should_close(cx, may_close.clone());
+                let handle = window.window_handle();
+                let may_quit = move |cx: &mut App| {
+                    let answer = handle.update(cx, |_, window, cx| may_close(window, cx));
+                    answer.unwrap_or(true)
+                };
+                #[cfg(target_os = "macos")]
+                termination::ask_first(cx, may_quit.clone());
+                cx.on_action(move |_: &Quit, cx| {
+                    let may_quit = may_quit.clone();
+                    // Jendelanya sendiri mungkin sedang mengirim aksi ini.
+                    cx.defer(move |cx| {
+                        if may_quit(cx) {
+                            cx.quit();
+                        }
+                    });
+                });
+                gitok
             });
             // Jendela yang tertutup penuh oleh aplikasi lain tidak digambar.
             cx.activate(true);

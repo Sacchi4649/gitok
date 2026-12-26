@@ -19,6 +19,7 @@ use crate::{
     app::Gitok,
     channel,
     components::{Pressable as _, ROW, button, hint},
+    queue::Kind,
     updates,
 };
 
@@ -52,45 +53,66 @@ impl Gitok {
     /// Kirim semua repo sekaligus. Hanya muncul bila ada yang bisa dikirim dan
     /// proyeknya punya submodule.
     fn render_push_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let workspace = self.workspace.as_ref()?;
-        let repos = self.pushable();
-        if workspace.repos.len() < 2 || (repos.is_empty() && self.push_all.is_empty()) {
-            return None;
-        }
-        let name = |path: &Path| workspace.find(path).map(RepoNode::name).unwrap_or_default();
-        let enabled =
-            self.push_all.is_empty() && !repos.iter().any(|repo| self.is_remote_busy(repo));
-        let (label, tip) = match self.push_all.front() {
-            Some(repo) => (
-                format!("Pushing {}...", name(repo)),
-                format!("{} left to push", self.push_all.len()),
-            ),
-            None => (
-                format!("Push all ({})", repos.len()),
-                format!(
-                    "Submodules first: {}",
-                    repos
-                        .iter()
-                        .map(|repo| name(repo))
-                        .collect::<Vec<_>>()
-                        .join(", then ")
-                ),
-            ),
+        // Di mode terang, warna tombol sama dengan warna sidebar.
+        let outlined = |id, label: String, enabled| {
+            button(id, label, enabled, cx).border_color(cx.theme().border)
         };
-        let button = button("push-all", label, enabled, cx)
-            .truncate()
-            .text_center()
-            // Di mode terang, warna tombol sama dengan warna sidebar.
-            .border_color(cx.theme().border)
-            .when(enabled, |this| {
-                this.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
-            });
+        let content = if let Some((repo, left)) = self.operations.pushing_all() {
+            let is_stopping = self.operations.is_stopping();
+            let label = if is_stopping {
+                "Stopping...".into()
+            } else {
+                format!("Pushing {}...", self.repo_name(repo))
+            };
+            let progress = outlined("push-all", label, false).flex_1().min_w_0();
+            h_flex()
+                .gap(px(6.))
+                .child(hint(
+                    progress.truncate(),
+                    match left {
+                        1 => "This is the last one".to_owned(),
+                        _ => format!("{} more after this one", left - 1),
+                    },
+                ))
+                .child(hint(
+                    outlined("stop-push-all", "Stop".into(), !is_stopping).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.operations.stop_push_all();
+                            cx.notify();
+                        },
+                    )),
+                    "Stop pushing. What has already been sent stays on the remote",
+                ))
+                .into_any_element()
+        } else {
+            let workspace = self.workspace.as_ref()?;
+            let targets = workspace.push_targets();
+            if workspace.repos.len() < 2 || targets.is_empty() {
+                return None;
+            }
+            let blocked = targets
+                .iter()
+                .find_map(|(repo, _)| self.refusal(&repo.path, Kind::Push));
+            let label = format!("Push all ({})", targets.len());
+            let order = targets.iter().map(|(repo, _)| repo.name());
+            let tip = format!(
+                "Submodules first: {}",
+                order.collect::<Vec<_>>().join(", then ")
+            );
+            let button = outlined("push-all", label, blocked.is_none())
+                .truncate()
+                .text_center()
+                .when(blocked.is_none(), |this| {
+                    this.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
+                });
+            hint(button, blocked.map_or(tip, str::to_owned)).into_any_element()
+        };
         Some(
             div()
                 .flex_none()
                 .px_2()
                 .py_2()
-                .child(hint(button, tip))
+                .child(content)
                 .into_any_element(),
         )
     }
@@ -105,7 +127,7 @@ impl Gitok {
         let owner = cx.entity().downgrade();
         let busy = repos
             .iter()
-            .map(|repo| self.progress(&repo.path))
+            .map(|repo| self.operations.current(&repo.path)?.0.progress())
             .collect::<Vec<_>>();
         uniform_list("repositories", repos.len(), move |range, _, cx| {
             range
@@ -113,11 +135,16 @@ impl Gitok {
                     let repo = &repos[ix];
                     let path = repo.path.clone();
                     let owner = owner.clone();
-                    let item = repo_item(ix, repo, busy[ix], selected.as_ref() == Some(&path), cx)
-                        .on_click(move |_, window, cx| {
-                            let _ =
-                                owner.update(cx, |this, cx| this.select(path.clone(), window, cx));
-                        });
+                    let item = repo_item(
+                        ix,
+                        repo,
+                        busy[ix].as_deref(),
+                        selected.as_ref() == Some(&path),
+                        cx,
+                    )
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| this.select(path.clone(), window, cx));
+                    });
                     // Celah antarbaris ikut tinggi baris, karena semua baris
                     // di uniform_list harus setinggi yang pertama.
                     div().pb(px(2.)).child(item)
@@ -217,7 +244,7 @@ fn brand(cx: &App) -> impl IntoElement {
 fn repo_item(
     ix: usize,
     repo: &RepoNode,
-    progress: Option<&'static str>,
+    progress: Option<&str>,
     active: bool,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {

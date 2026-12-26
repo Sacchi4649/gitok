@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::git::{self, GitError, path_from_bytes};
+use crate::{
+    git::{self, GitError, path_from_bytes},
+    ongoing,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchEntry {
@@ -86,6 +89,7 @@ pub fn branches(repo: &Path) -> Result<Vec<BranchEntry>, GitError> {
 /// Pindah ke `branch`. Branch remote dibuatkan branch lokal yang mengikutinya.
 /// Git menolak bila ada perubahan lokal yang akan tertimpa.
 pub fn switch(repo: &Path, branch: &BranchEntry) -> Result<(), GitError> {
+    ongoing::refuse(repo)?;
     refuse_to_strand(repo, None)?;
     let mode = if branch.is_remote {
         "--track"
@@ -98,6 +102,7 @@ pub fn switch(repo: &Path, branch: &BranchEntry) -> Result<(), GitError> {
 /// Buat branch dari commit saat ini dan pindah ke sana. Perubahan yang belum
 /// di-commit ikut terbawa.
 pub fn create_branch(repo: &Path, name: &str) -> Result<(), GitError> {
+    ongoing::refuse(repo)?;
     let arguments = [
         "-c",
         "advice.refSyntax=false",

@@ -1,6 +1,6 @@
 //! Tab Branches: berpindah branch dan membuat yang baru.
 
-use gitok_core::{BranchEntry, RepoNode, RepoStatus};
+use gitok_core::{BranchEntry, RepoNode};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
@@ -15,7 +15,7 @@ use crate::{
     app::Gitok,
     components::{ROW, blank, button, hint, primary_button},
     listing::Listing,
-    operations::Action,
+    queue::{Action, Kind},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,31 +66,25 @@ impl Gitok {
         let (Some(repo), Some(all)) = (self.selected.clone(), self.all_branches()) else {
             return;
         };
-        if refusal(all, &name).is_none() && !self.is_moving(&repo) {
+        if refusal(all, &name).is_none() {
             self.act(repo, Action::CreateBranch(name), window, cx);
         }
     }
 
-    pub(crate) fn render_branches(
-        &self,
-        repo: &RepoNode,
-        status: &RepoStatus,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(crate) fn render_branches(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
         let all = match &self.listing {
             Some(Ok(Listing::Branches(all))) => all.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
             _ => return div().into_any_element(),
         };
         let name = self.branch_name.read(cx).value().trim().to_owned();
-        let busy = self.is_moving(&repo.path);
-        let refusal = refusal(&all, &name);
-        let enabled = refusal.is_none() && !busy;
+        let blocked = self.refusal(&repo.path, Kind::Checkout);
+        let refusal = blocked.or_else(|| refusal(&all, &name));
+        let enabled = refusal.is_none();
         let create = primary_button("create", "Create branch", enabled, cx).when(enabled, |this| {
             this.on_click(cx.listener(|this, _, window, cx| this.create_branch(window, cx)))
         });
         let rows = rows(&all, &name);
-        let merging = self.unfinished_merge(status);
         let owner = cx.entity().downgrade();
         let list = if rows.is_empty() {
             let text = if name.is_empty() {
@@ -107,7 +101,7 @@ impl Gitok {
                 .child(
                     uniform_list("branches", rows.len(), move |range, _, cx| {
                         range
-                            .map(|ix| render_row(ix, &rows[ix], busy, merging, &owner, cx))
+                            .map(|ix| render_row(ix, &rows[ix], blocked, &owner, cx))
                             .collect()
                     })
                     .size_full()
@@ -145,8 +139,7 @@ impl Gitok {
 fn render_row(
     ix: usize,
     row: &Row,
-    busy: bool,
-    merging: Option<&'static str>,
+    blocked: Option<&'static str>,
     owner: &WeakEntity<Gitok>,
     cx: &App,
 ) -> AnyElement {
@@ -190,7 +183,7 @@ fn render_row(
     } else if let Some((text, tip)) = elsewhere {
         hint(note(text), tip)
     } else {
-        let enabled = !busy && merging.is_none();
+        let enabled = blocked.is_none();
         let (owner, target) = (owner.clone(), branch.clone());
         let switch = button("switch", "Switch", enabled, cx).when(enabled, |this| {
             this.on_click(move |_, window, cx| {
@@ -206,7 +199,7 @@ fn render_row(
         } else {
             "Change your files to this branch"
         };
-        hint(switch, merging.unwrap_or(tip))
+        hint(switch, blocked.unwrap_or(tip))
     };
     h_flex()
         .id(ix)

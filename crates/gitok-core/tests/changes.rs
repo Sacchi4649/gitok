@@ -3,13 +3,13 @@
 use std::{fs, path::Path, process::Command};
 
 use gitok_core::{
-    Area, Change, ChangeKind, Diff, GitError, RepoState, RepoStatus, Workspace, commit, diff,
-    stage, unstage,
+    Area, Change, ChangeKind, Diff, GitError, RepoState, RepoStatus, Workspace, diff, stage,
+    unstage,
 };
 use tempfile::TempDir;
 
 mod common;
-use common::{ODD_NAMES, hook};
+use common::{ODD_NAMES, commit, hook};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")

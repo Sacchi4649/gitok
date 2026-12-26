@@ -6,8 +6,9 @@ use std::{
 
 use crate::{
     branches::refuse_to_strand,
+    cancel::Cancel,
     git::{self, GitError, path_from_bytes},
-    remote,
+    ongoing, remote,
     status::Branch,
 };
 
@@ -75,8 +76,12 @@ pub fn update(parent: &Path, path: &Path) -> Result<(), GitError> {
         )));
     }
     // Tanpa `.git`, git akan naik ke atas dan bekerja pada repo induk.
-    if repo.join(".git").exists() && forward(&repo, &recorded)? {
-        return Ok(());
+    if repo.join(".git").exists() {
+        // Git akan melupakan bahwa ini sedang berlangsung, tanpa peringatan.
+        ongoing::refuse(&repo)?;
+        if forward(&repo, &recorded)? {
+            return Ok(());
+        }
     }
     let arguments: [&OsStr; 7] = [
         "submodule".as_ref(),
@@ -101,7 +106,7 @@ fn forward(repo: &Path, recorded: &str) -> Result<bool, GitError> {
     if git::read(repo, ["cat-file", "-e", &commit]).is_err() {
         // Bila gagal, `git submodule update` mencoba lagi dengan cara lain dan
         // melaporkan alasannya.
-        let _ = remote::fetch(repo);
+        let _ = remote::fetch(repo, &Cancel::default());
     }
     if branch.is_detached() {
         refuse_to_strand(repo, Some(recorded))?;
