@@ -72,7 +72,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         sync(&mut flow, &repos).await;
         sync_with_conflicts(&mut flow, &repos).await;
         push_all(&mut flow, &repos).await;
-        trash(&mut flow, &repos).await;
+        discard(&mut flow, &repos).await;
         pages(&mut flow, &repos).await;
         settings(&mut flow).await;
         println!("Flows finished, {} failed.", flow.failures);
@@ -688,30 +688,32 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
-/// File-nya benar-benar pindah ke Trash milik sistem, jadi hanya di CI.
-async fn trash(flow: &mut Flow<'_>, repos: &Repos) {
+/// Yang dikenal git kembali ke versi lamanya, dan yang belum pindah ke Trash.
+async fn discard(flow: &mut Flow<'_>, repos: &Repos) {
+    let root = &repos.root;
+    flow.select(root);
+    let known = "a.txt";
+    let before = fs::read_to_string(root.join(known)).expect("file uji");
+    let (count, error) = flow.discard(root, known).await;
+    let after = fs::read_to_string(root.join(known)).unwrap_or_default();
+    flow.check(
+        "discarding an edit brings back what was committed",
+        count == 1 && error.is_empty() && after == before,
+        format_args!("{count} changes, error {error:?}, {after:?}"),
+    );
+
+    // Benar-benar masuk ke Trash milik sistem, jadi hanya di CI.
     const NAME: &str = "an untracked file moves to the system Trash";
     if env::var_os("CI").is_none() {
         println!("skipped  {NAME} (only in CI)");
         return;
     }
-    let file = repos.root.join("buangan.txt");
-    fs::write(&file, "dibuang\n").expect("file uji");
-    flow.reload().await;
-    let status = flow.status(&repos.root);
-    let found = status
-        .unstaged
-        .iter()
-        .filter(|one| file.ends_with(&one.path));
-    let found = found.cloned().collect::<Vec<_>>();
-    let count = found.len();
-    flow.with(|this, window, cx| this.act_here(Some(Action::Discard(found)), window, cx));
-    flow.idle().await;
-    let error = flow.error();
+    let new = "buangan.txt";
+    let (count, error) = flow.discard(root, new).await;
     flow.check(
         NAME,
-        count == 1 && error.is_empty() && !file.exists(),
-        format_args!("error {error:?}"),
+        count == 1 && error.is_empty() && !root.join(new).exists(),
+        format_args!("{count} changes, error {error:?}"),
     );
 }
 
@@ -882,6 +884,19 @@ impl Flow<'_> {
         let changes = self.status(repo).unstaged;
         self.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
         self.idle().await;
+    }
+
+    /// Ubah `name` di `repo` yang sedang tampil, lalu buang perubahannya.
+    /// Mengembalikan jumlah perubahan yang ditemukan, dan masalahnya.
+    async fn discard(&mut self, repo: &Path, name: &str) -> (usize, String) {
+        fs::write(repo.join(name), "dibuang\n").expect("file uji");
+        self.reload().await;
+        let mut found = self.status(repo).unstaged;
+        found.retain(|change| change.path == Path::new(name));
+        let count = found.len();
+        self.with(|this, window, cx| this.act_here(Some(Action::Discard(found)), window, cx));
+        self.idle().await;
+        (count, self.error())
     }
 
     async fn commit(&mut self) {
