@@ -1,0 +1,92 @@
+# Arsitektur
+
+Halaman ini menjelaskan siapa memiliki apa, dan cara menambah operasi baru.
+Alasan di balik pilihannya ada di [keputusan arsitektur](keputusan.md).
+
+## Batas kedua crate
+
+| | `gitok-core` | `gitok-app` |
+| --- | --- | --- |
+| Tahu tentang | Git, repo, dan file | Jendela, pengguna, dan antrean |
+| Tidak tahu tentang | GPUI, antrean, repo yang sedang dilihat | Perintah Git dan bentuk keluarannya |
+| Melindungi pekerjaan dengan | Pemeriksaan ulang tepat sebelum bertindak | Menolak tindakan yang belum boleh |
+
+Fungsi di core memblokir, jadi aplikasi selalu memanggilnya dari thread latar
+belakang. Yang membutuhkan OS diberikan dari luar, seperti pemindah ke Trash.
+
+Kode khusus OS di core hanya ada di [paths.rs](../crates/gitok-core/src/paths.rs)
+untuk nama file dan [environment.rs](../crates/gitok-core/src/environment.rs)
+untuk menjalankan proses. Di aplikasi, semuanya ada di
+[platform](../crates/gitok-app/src/platform).
+
+## Pemilik keadaan
+
+`Gitok` di [app.rs](../crates/gitok-app/src/app.rs) menyatukan bagian-bagian ini.
+Isinya hanya terlihat oleh modul di bawah `app`, dan setiap bagian hanya bisa
+diubah lewat fungsinya sendiri.
+
+| Bagian | Isi |
+| --- | --- |
+| [project.rs](../crates/gitok-app/src/app/project.rs) | Folder yang dibuka, dan status semua repo di dalamnya |
+| [navigation.rs](../crates/gitok-app/src/app/navigation.rs) | Repo dan tab yang dilihat, beserta daftar, diff, dan commit yang terbuka |
+| [drafts.rs](../crates/gitok-app/src/app/drafts.rs) | Pesan commit yang sedang ditulis di setiap repo |
+| [queue.rs](../crates/gitok-app/src/app/queue.rs) | Tindakan yang berjalan dan yang menunggu |
+
+**Isi tab ikut dibuang saat berpindah.** Yang hanya berlaku di satu tab disimpan
+di dalam `Tab`, termasuk task yang membacanya. GPUI tidak melanjutkan task yang
+sudah dibuang, jadi hasil yang terlambat tidak pernah muncul di tempat lain.
+Jangan memakai `detach` untuk pembacaan yang hasilnya ditampilkan di tab.
+
+## Perjalanan sebuah tindakan
+
+1. Tombol atau pintasan membuat sebuah `Action` dan memanggil `act`.
+2. `refusal_of` mencari alasan untuk menolak. Tombol memanggil fungsi yang sama
+   saat digambar, jadi tombol yang redup dan tindakan yang ditolak selalu sepakat.
+3. Antrean menaruhnya di satu jalur. Bila jalurnya kosong, ia langsung berjalan.
+4. Core memeriksa ulang keadaan repo, lalu menjalankan Git.
+5. `finish` memperbarui antrean, lalu membereskan masukan, menampilkan masalah,
+   dan membaca ulang proyek.
+
+Alasan penolakan datang dari dua tempat:
+[queue.rs](../crates/gitok-app/src/app/queue.rs) untuk tindakan lain yang belum
+selesai, dan [rules.rs](../crates/gitok-app/src/app/rules.rs) untuk keadaan repo
+dan isi tindakannya.
+
+## Aturan antrean
+
+Setiap repo punya tiga jalur. Dalam satu jalur, tindakan berjalan satu per satu
+sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
+
+| Jalur | Tindakan |
+| --- | --- |
+| `Files` | Stage, unstage, discard, commit, ganti branch, submodule, stash, pull |
+| `Remote` | Fetch dan push |
+| `Worktrees` | Membuat dan menghapus worktree |
+
+- Yang bergantung pada HEAD menunggu sampai HEAD berhenti berpindah. Misalnya,
+  push ditolak selama commit berjalan.
+- Bila satu tindakan gagal, yang menunggunya di jalur `Files` dibatalkan dan
+  disebutkan. Commit tidak boleh berjalan setelah stage yang gagal.
+- Push All mencatat branch dan commit setiap repo saat ditekan, mengirim
+  submodule terdalam lebih dulu, dan berhenti bila ada yang gagal atau berubah.
+- Hanya tindakan yang aman dihentikan yang bisa dibatalkan: fetch, push, pull
+  sebelum file berubah, dan commit di macOS dan Linux.
+
+Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
+
+## Menambah operasi
+
+1. **Core.** Tulis fungsinya di modul yang sesuai di `gitok-core/src`. Periksa
+   ulang keadaan yang dilihat pengguna sebelum mengubah apa pun, dan gagal dengan
+   pesan yang menyebut langkah berikutnya.
+2. **Tes core.** Tambahkan ke `gitok-core/tests` dengan repo Git sementara.
+   Sertakan saat gagal di tengah jalan, dan saat repo berubah dari luar.
+3. **Antrean.** Tambahkan varian `Action`. Compiler menunjukkan yang harus diisi:
+   golongannya (`kind`), cara menjalankannya (`run`), dan sebutannya. Buat `Kind`
+   baru hanya bila tidak ada golongan yang aturannya cocok.
+4. **Aturan.** Bila bisa ditolak karena keadaan repo atau isinya, tambahkan
+   alasannya di `rules.rs` beserta tesnya.
+5. **Tampilan.** Buat tombolnya dengan `refusal_of`, dan jalankan lewat `act`.
+   Yang tidak bisa dibatalkan harus lewat `confirm`.
+6. **Setelah berhasil.** Bila ada masukan yang perlu dikosongkan, tambahkan ke
+   `settle` di [operations.rs](../crates/gitok-app/src/app/operations.rs).

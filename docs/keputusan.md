@@ -85,7 +85,7 @@ ia mengikuti spesifikasi FreeDesktop, termasuk untuk disk lain.
 
 - Versi 5.4.2 adalah rilis terakhirnya. Tidak akan ada perbaikan bug maupun
   keamanan dari pembuatnya.
-- Hanya `crates/gitok-app/src/trash.rs` yang mengenal crate ini, jadi menggantinya
+- Hanya `crates/gitok-app/src/platform/trash.rs` yang mengenal crate ini, jadi menggantinya
   tidak menyentuh aturan discard di `gitok-core`.
 - Penggantinya wajib memenuhi syarat yang sama: gagal, bukan menghapus.
 
