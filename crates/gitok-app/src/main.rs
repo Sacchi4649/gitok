@@ -5,6 +5,7 @@ mod app;
 mod branches;
 mod changes;
 mod channel;
+mod check;
 mod components;
 mod dialog;
 mod diff;
@@ -32,7 +33,13 @@ use app::{Back, Gitok, OpenFolder, Quit, Refresh};
 const USAGE: &str = "Usage: gitok [folder]";
 
 fn main() {
-    let mut arguments = std::env::args_os().skip(1);
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    let checking = arguments
+        .next_if(|argument| argument == check::ARGUMENT)
+        .is_some();
+    if checking {
+        check::start();
+    }
     let folder = arguments.next();
     match folder.as_ref().and_then(|argument| argument.to_str()) {
         Some("--help" | "-h") => {
@@ -100,12 +107,25 @@ fn main() {
                     traffic_light_position: None,
                 }),
                 app_id: Some(channel::BUNDLE_ID.into()),
+                focus: !checking,
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
+                if checking {
+                    check::watch(window);
+                }
                 cx.new(|cx| Gitok::new(folder, window, cx))
-            })
-            .detach_and_log_err(cx);
+            });
+            if checking {
+                cx.spawn(async move |_| {
+                    if let Err(error) = window.await {
+                        check::fail(error);
+                    }
+                })
+                .detach();
+                return;
+            }
+            window.detach_and_log_err(cx);
             cx.activate(true);
         });
 }

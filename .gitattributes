@@ -1,0 +1,4 @@
+# Sama di semua OS, supaya tes dan rustfmt tidak bergantung pada core.autocrlf.
+* text=auto eol=lf
+*.icns binary
+*.png binary
