@@ -87,10 +87,14 @@ jobs:
           cargo test -p gitok-app --locked --no-fail-fast
       # Memindahkan file sungguhan, jadi tidak ikut dalam tes biasa.
       - name: Test the system Trash
+        if: ${{ !cancelled() }}
         run: cargo test -p gitok-app --locked -- --ignored files_move_to_the_real_trash
+      # Jendelanya tetap diuji walau ada tes yang gagal.
       - name: Build
+        if: ${{ !cancelled() }}
         run: cargo build -p gitok-app --locked
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gitok-${{ matrix.os }}
           path: |
@@ -145,7 +149,10 @@ jobs:
         run: |
           XDG_RUNTIME_DIR=$(mktemp -d)
           export XDG_RUNTIME_DIR WAYLAND_DISPLAY=gitok
-          weston --backend=headless --renderer=pixman --socket=gitok --idle-time=0 &
+          # Tanpa layar, weston tidak punya keyboard dan mouse, padahal setiap
+          # desktop punya dan GPUI mewajibkannya. Di dalam X11 keduanya ada.
+          xvfb-run --auto-servernum \
+            weston --backend=x11 --renderer=pixman --socket=gitok --idle-time=0 &
           for _ in {1..50}; do
             [ -S "$XDG_RUNTIME_DIR/gitok" ] && break
             sleep 0.2
