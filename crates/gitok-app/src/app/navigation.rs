@@ -5,17 +5,19 @@
 //! yang sudah dibuang. Karena itu hasil yang terlambat tidak pernah muncul di
 //! repo atau tab yang lain.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gitok_core::{GitError, Stash};
+use gitok_core::{Area, Change, GitError, Stash};
 use gpui_kit::{Context, Task, UniformListScrollHandle, Window};
 
 use super::{
     Gitok,
+    changes::Arrival,
     diff::OpenedFile,
     history::OpenedCommit,
     listing::{LOG_STEP, Listing},
 };
+use crate::{components::ListPlace, motion::Since};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
@@ -71,9 +73,12 @@ pub(super) struct Tab {
     pub(super) commit: Option<OpenedCommit>,
     /// File yang diff-nya sedang dibuka.
     pub(super) file: Option<OpenedFile>,
-    pub(super) changes_scroll: UniformListScrollHandle,
+    /// Yang sudah dipindahkan git, tetapi belum terbaca di tempat barunya.
+    moved: Vec<(Area, PathBuf)>,
+    pub(super) arrivals: Vec<Arrival>,
+    pub(super) changes_place: ListPlace,
     pub(super) listing_scroll: UniformListScrollHandle,
-    pub(super) commit_scroll: UniformListScrollHandle,
+    pub(super) commit_place: ListPlace,
 }
 
 impl Default for Tab {
@@ -85,9 +90,11 @@ impl Default for Tab {
             log_limit: LOG_STEP,
             commit: None,
             file: None,
-            changes_scroll: UniformListScrollHandle::new(),
+            moved: Vec::new(),
+            arrivals: Vec::new(),
+            changes_place: ListPlace::default(),
             listing_scroll: UniformListScrollHandle::new(),
-            commit_scroll: UniformListScrollHandle::new(),
+            commit_place: ListPlace::default(),
         }
     }
 }
@@ -159,7 +166,7 @@ impl Navigation {
 
     pub(super) fn open_commit(&mut self, commit: OpenedCommit) {
         self.tab.file = None;
-        self.tab.commit_scroll = UniformListScrollHandle::new();
+        self.tab.commit_place = ListPlace::default();
         self.tab.commit = Some(commit);
     }
 
@@ -173,6 +180,29 @@ impl Navigation {
 
     pub(super) fn file_mut(&mut self) -> Option<&mut OpenedFile> {
         self.tab.file.as_mut()
+    }
+
+    /// Git memindahkan `changes` ke `area`. Disorot setelah terbaca di sana.
+    pub(super) fn has_moved<'a>(
+        &mut self,
+        repo: &Path,
+        area: Area,
+        changes: impl IntoIterator<Item = &'a Change>,
+    ) {
+        if self.repo.as_deref() == Some(repo) {
+            let paths = changes
+                .into_iter()
+                .map(|change| (area, change.path.clone()));
+            self.tab.moved.extend(paths);
+        }
+    }
+
+    /// Status baru sudah terbaca: sorot yang benar-benar ada di tempat barunya.
+    pub(super) fn show_arrivals(&mut self, changes: impl Fn(Area) -> Vec<Change>, since: Since) {
+        let moved = std::mem::take(&mut self.tab.moved);
+        if !moved.is_empty() {
+            self.tab.arrivals = Arrival::all(moved, changes, since);
+        }
     }
 
     /// `false` bila tidak ada yang terbuka.
@@ -193,6 +223,18 @@ impl Navigation {
             true
         })
     }
+}
+
+/// Posisi di bawah atau di atas `current` dalam daftar berisi `count`, atau
+/// ujungnya bila belum ada yang dipilih. `None` bila sudah di ujung.
+pub(super) fn step(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
+    let next = match (current, forward) {
+        (None, true) => Some(0),
+        (None, false) => count.checked_sub(1),
+        (Some(ix), true) => ix.checked_add(1),
+        (Some(ix), false) => ix.checked_sub(1),
+    };
+    next.filter(|ix| *ix < count)
 }
 
 impl Gitok {
@@ -257,6 +299,18 @@ mod tests {
 
     fn is_empty(navigation: &Navigation) -> bool {
         navigation.tab.listing.is_none() && navigation.tab.log_limit == LOG_STEP
+    }
+
+    #[test]
+    fn arrows_stop_at_both_ends() {
+        assert_eq!(step(None, 3, true), Some(0));
+        assert_eq!(step(None, 3, false), Some(2));
+        assert_eq!(step(Some(1), 3, true), Some(2));
+        assert_eq!(step(Some(1), 3, false), Some(0));
+        assert_eq!(step(Some(2), 3, true), None);
+        assert_eq!(step(Some(0), 3, false), None);
+        assert_eq!(step(None, 0, true), None);
+        assert_eq!(step(None, 0, false), None);
     }
 
     #[test]

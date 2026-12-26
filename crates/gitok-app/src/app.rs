@@ -31,12 +31,12 @@ use std::path::PathBuf;
 use gitok_core::update::Version;
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _,
         dialog::DialogId,
         input::{InputEvent, InputState},
-        resizable::{h_resizable, resizable_panel},
+        resizable::{ResizableState, h_resizable, resizable_panel},
     },
     div,
     prelude::FluentBuilder as _,
@@ -44,9 +44,12 @@ use gpui_kit::{
 };
 
 use crate::{
+    components::ListPlace,
     platform::{
         folders,
-        shortcuts::{self, Back, Commit, OpenFolder, OpenSettings, Refresh},
+        shortcuts::{
+            self, Back, Commit, OpenFolder, OpenSettings, Refresh, SelectNext, SelectPrevious,
+        },
     },
     settings::Settings,
     theme,
@@ -79,7 +82,9 @@ pub(crate) struct Gitok {
     /// Halaman Settings; `None` bila tidak sedang terbuka.
     preferences: Option<Preferences>,
     update: Option<Version>,
-    repositories_scroll: UniformListScrollHandle,
+    repositories_place: ListPlace,
+    /// Lebar daftar file di sebelah diff, juga setelah diff-nya ditutup.
+    file_panels: Entity<ResizableState>,
     focus: FocusHandle,
     _updates: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -131,7 +136,9 @@ impl Gitok {
             // Elemen yang terfokus bisa hilang, misalnya kotak pesan saat pindah
             // repo atau baris yang baru di-stage. Tanpa ini semua pintasan mati.
             cx.on_focus_lost(window, |this, window, cx| {
-                this.focus.focus(window, cx);
+                // Induknya lebih dulu, misalnya diff yang tombolnya hilang.
+                let nearest = window.focus_lost_restore_target(cx);
+                nearest.unwrap_or(this.focus.clone()).focus(window, cx);
             }),
             // Pengguna biasanya kembali dari editor atau terminal: perbarui.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -159,7 +166,8 @@ impl Gitok {
             settings,
             preferences: None,
             update: None,
-            repositories_scroll: UniformListScrollHandle::new(),
+            repositories_place: ListPlace::default(),
+            file_panels: cx.new(|_| ResizableState::default()),
             focus,
             _updates: updates::watch(cx),
             _subscriptions: subscriptions,
@@ -204,6 +212,12 @@ impl Render for Gitok {
                 },
             )
             .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectNext, window, cx| this.step_file(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                this.step_file(false, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .child(
                 h_resizable("panes")

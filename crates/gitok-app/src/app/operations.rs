@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use gitok_core::{GitError, PushTarget};
+use gitok_core::{Area, GitError, PushTarget};
 use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::input::InputState};
 
 use super::{
@@ -195,6 +195,12 @@ impl Gitok {
             Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
             Action::Stash(message) => clear(&self.stash_message, message, window, cx),
             Action::PopStash(stash) | Action::DropStash(stash) => self.forget_stash(stash),
+            Action::Stage(all) => self.navigation.has_moved(repo, Area::Staged, all),
+            Action::Unstage(all) => self.navigation.has_moved(repo, Area::Unstaged, all),
+            Action::StageHunk(change, _) => self.navigation.has_moved(repo, Area::Staged, [change]),
+            Action::UnstageHunk(change, _) => {
+                self.navigation.has_moved(repo, Area::Unstaged, [change]);
+            }
             _ => {}
         }
     }

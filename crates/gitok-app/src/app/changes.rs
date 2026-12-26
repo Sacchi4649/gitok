@@ -1,11 +1,14 @@
 //! Tab Changes: perubahan yang belum di-commit di repo atau submodule terpilih.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gitok_core::{Area, Change, ChangeKind, Drift, RepoNode, RepoStatus};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Hsla, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, h_flex,
@@ -18,11 +21,17 @@ use gpui_kit::{
 };
 
 use super::{
-    Gitok, diff::Source, discard::discardable, queue::Action, repositories::drift_label,
+    Gitok,
+    diff::Source,
+    discard::discardable,
+    navigation::{Page, step},
+    queue::Action,
+    repositories::drift_label,
     rules::is_ready_without_changes,
 };
 use crate::{
-    components::{self, blank, hint, icon_button, link, row_hint},
+    components::{self, ListPlace, blank, hint, icon_button, link, row_hint},
+    motion::Since,
     theme,
 };
 
@@ -32,7 +41,7 @@ const DETACHED: &str = "HEAD is detached. Commits made here belong to no branch 
 /// Satu baris daftar. Judul grup ikut menjadi baris supaya seluruh daftar
 /// bisa divirtualisasi.
 #[derive(Clone, Debug, PartialEq)]
-enum Row {
+pub(super) enum Row {
     Group {
         area: Area,
         count: usize,
@@ -53,6 +62,99 @@ enum Row {
         /// Bisa dipindahkan ke commit yang dicatat di sini.
         can_update: bool,
     },
+}
+
+impl Row {
+    /// Yang membuatnya baris yang sama di status berikutnya.
+    fn key(&self) -> (Area, Option<&Path>) {
+        match self {
+            Self::Group { area, .. } => (*area, None),
+            Self::File { area, change } | Self::Submodule { area, change, .. } => {
+                (*area, Some(&change.path))
+            }
+        }
+    }
+}
+
+/// Berapa jauh baris yang terlihat bergeser di `after`. `before` dimulai dari
+/// baris teratas yang terlihat, yaitu baris ke-`top`. Bila baris itu sudah tidak
+/// ada, yang diikuti adalah baris di bawahnya.
+fn moved_by(before: &[Row], top: usize, after: &[Row]) -> Option<isize> {
+    before.iter().enumerate().find_map(|(ix, row)| {
+        let now = after.iter().position(|other| other.key() == row.key())?;
+        Some(now as isize - (top + ix) as isize)
+    })
+}
+
+/// Letak baris `ix` di `after`. Bila sudah tidak ada, misalnya karena baru saja
+/// di-stage, yang dipilih adalah perubahan sesudahnya di kelompok yang sama,
+/// atau sebelumnya bila tidak ada lagi.
+fn successor(before: &[Row], ix: usize, after: &[Row]) -> Option<usize> {
+    let (area, _) = before.get(ix)?.key();
+    let below = before[ix..].iter();
+    let mut near = below.chain(before[..ix].iter().rev()).map(Row::key);
+    near.find_map(|key| {
+        let is_change = key.0 == area && key.1.is_some();
+        let position = || after.iter().position(|row| row.key() == key);
+        is_change.then(position).flatten()
+    })
+}
+
+/// Perubahan yang baru sampai di `area`, untuk disorot sekali.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Arrival {
+    area: Area,
+    /// `None` bila lebih dari satu.
+    path: Option<PathBuf>,
+    since: Since,
+}
+
+impl Arrival {
+    /// `changes` adalah isi setiap area menurut status terbaru.
+    pub(super) fn all(
+        moved: Vec<(Area, PathBuf)>,
+        changes: impl Fn(Area) -> Vec<Change>,
+        since: Since,
+    ) -> Vec<Self> {
+        let arrived = [Area::Staged, Area::Unstaged].into_iter().map(|area| {
+            let mut found = changes(area);
+            found.retain(|change| moved.contains(&(area, change.path.clone())));
+            (area, found)
+        });
+        arrived
+            .filter(|(_, found)| !found.is_empty())
+            .map(|(area, mut found)| Self {
+                area,
+                path: found.pop().filter(|_| found.is_empty()).map(|one| one.path),
+                since,
+            })
+            .collect()
+    }
+
+    /// Letak barisnya, bila hanya satu.
+    fn row(&self, rows: &[Row]) -> Option<usize> {
+        let target = (self.area, Some(self.path.as_deref()?));
+        rows.iter().position(|row| row.key() == target)
+    }
+}
+
+/// Sorotan untuk baris `ix`. Yang disorot adalah baris tujuannya, atau jumlah
+/// di judul kelompoknya bila baris itu tidak terlihat atau lebih dari satu.
+fn flash_of(
+    ix: usize,
+    row: &Row,
+    arrivals: &[(Arrival, Option<usize>)],
+    seen: &Range<usize>,
+) -> Option<Since> {
+    let is_here = |arrival: &Arrival, target: Option<usize>| match row {
+        Row::Group { area, .. } => {
+            arrival.area == *area && !target.is_some_and(|target| seen.contains(&target))
+        }
+        _ => target == Some(ix),
+    };
+    let mut arrivals = arrivals.iter();
+    let found = arrivals.find(|(arrival, target)| is_here(arrival, *target));
+    found.map(|(arrival, _)| arrival.since)
 }
 
 /// Susun daftar changes milik `repo`. `find` mencari node submodule.
@@ -202,17 +304,113 @@ impl Gitok {
         status: &RepoStatus,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = rows(repo, status, |path| self.project.workspace()?.find(path));
+        let rows = self.change_rows(repo, status);
         let owner = cx.entity().downgrade();
         let tab = self.navigation.tab();
+        let place = tab.changes_place.clone();
+        let arrivals = tab.arrivals.iter().map(|arrival| {
+            let target = arrival.row(&rows);
+            (arrival.clone(), target)
+        });
+        let arrivals = arrivals.collect::<Vec<_>>();
         let opened = tab
             .file
             .as_ref()
             .map(|opened| (opened.source.clone(), opened.change.path.clone()));
-        let list = components::list("changes", rows.len(), &tab.changes_scroll, move |ix, cx| {
-            render_row(ix, &rows[ix], opened.as_ref(), &owner, cx)
+        let scroll = &tab.changes_place.scroll;
+        let list = components::list_in_view("changes", rows.len(), scroll, move |ix, seen, cx| {
+            let flash = flash_of(ix, &rows[ix], &arrivals, seen);
+            render_row(ix, &rows[ix], opened.as_ref(), flash, &place, &owner, cx)
         });
         self.render_files(list, cx)
+    }
+
+    fn change_rows(&self, repo: &RepoNode, status: &RepoStatus) -> Vec<Row> {
+        rows(repo, status, |path| self.project.workspace()?.find(path))
+    }
+
+    /// Isi daftar Changes yang sedang tampil.
+    pub(super) fn shown_rows(&self) -> Option<Vec<Row>> {
+        let tab = self.navigation.tab();
+        if self.navigation.page() != Page::Changes || tab.commit.is_some() {
+            return None;
+        }
+        let repo = self.selected_repo()?;
+        Some(self.change_rows(repo, repo.status()?))
+    }
+
+    /// Daftarnya berubah dari `before`. Judul Staged yang baru muncul, misalnya,
+    /// tidak boleh mendorong yang sedang dilihat atau difokus.
+    pub(super) fn keep_rows_in_place(
+        &self,
+        before: &[Row],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = &self.navigation.tab().changes_place;
+        let Some(after) = self.shown_rows() else {
+            return;
+        };
+        if let Some(top) = place.top_row()
+            && let Some(rows) = moved_by(before.get(top..).unwrap_or_default(), top, &after)
+        {
+            place.make_room(rows);
+        }
+        for all in [&place.rows, &place.buttons] {
+            if let Some(ix) = all.focused(window) {
+                let focus = successor(before, ix, &after).map(|ix| all.of(ix, cx));
+                focus.unwrap_or(self.focus.clone()).focus(window, cx);
+            }
+        }
+    }
+
+    /// Sorot yang baru saja dipindahkan, menurut status yang baru dibaca.
+    pub(super) fn show_arrivals(&mut self, cx: &App) {
+        let status = self.selected_repo().and_then(|repo| repo.status()).cloned();
+        let Some(status) = status else { return };
+        self.navigation
+            .show_arrivals(|area| status.changes(area).to_vec(), Since::now(cx));
+    }
+
+    /// Buka file di bawah atau di atas yang sedang terbuka, atau di sebelah
+    /// baris yang terfokus bila belum ada yang terbuka.
+    pub(super) fn step_file(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (files, place) = self.listed_files();
+        if self.preferences.is_some() || files.is_empty() {
+            return;
+        }
+        let opened = self.navigation.tab().file.as_ref();
+        let focused = place.rows.focused(window);
+        let current = files.iter().position(|(ix, source, change)| match opened {
+            Some(opened) => opened.is(source, change),
+            None => focused == Some(*ix),
+        });
+        if let Some(next) = step(current, files.len(), forward) {
+            let (ix, source, change) = files[next].clone();
+            self.open_file(source, change, cx);
+            place.go_to(ix, window, cx);
+        }
+    }
+
+    /// File di daftar yang sedang tampil, beserta letak barisnya.
+    fn listed_files(&self) -> (Vec<(usize, Source, Change)>, ListPlace) {
+        let tab = self.navigation.tab();
+        if let Some(opened) = &tab.commit {
+            let changes = match &opened.details {
+                Some(Ok(details)) => &details.changes[..],
+                _ => &[],
+            };
+            let source = Source::Commit(opened.commit.clone());
+            let files = changes.iter().enumerate();
+            let files = files.map(|(ix, change)| (ix, source.clone(), change.clone()));
+            return (files.collect(), tab.commit_place.clone());
+        }
+        let files = self.shown_rows().into_iter().flatten().enumerate();
+        let files = files.filter_map(|(ix, row)| match row {
+            Row::File { area, change } => Some((ix, Source::Area(area), change)),
+            _ => None,
+        });
+        (files.collect(), tab.changes_place.clone())
     }
 
     /// Pindahkan submodule ke commit yang dicatat repo terpilih.
@@ -266,6 +464,8 @@ fn render_row(
     ix: usize,
     row: &Row,
     opened: Option<&(Source, PathBuf)>,
+    flash: Option<Since>,
+    place: &ListPlace,
     owner: &WeakEntity<Gitok>,
     cx: &App,
 ) -> AnyElement {
@@ -285,7 +485,7 @@ fn render_row(
                 Area::Staged => ("Staged", Some("Unstage all")),
                 Area::Unstaged => ("Changes", Some("Stage all")),
             };
-            components::group(format!("{title} ({count})"), cx)
+            components::counted_group(title, *count, flash, cx)
                 .when(area == Area::Conflicts, |this| {
                     this.text_color(theme.danger)
                 })
@@ -323,9 +523,11 @@ fn render_row(
             });
             let discard = (*area == Area::Unstaged && change.can_discard())
                 .then(|| discard_button(change, owner, cx));
-            let toggle = stage_button(*area, change, owner, cx);
+            let toggle =
+                stage_button(*area, change, owner, cx).track_focus(&place.buttons.of(ix, cx));
             let (owner, area, target) = (owner.clone(), *area, change.clone());
-            let line = change_line(ix, change, active, describe(change), cx)
+            let line = change_line(ix, change, active, flash, describe(change), cx)
+                .track_focus(&place.rows.of(ix, cx))
                 .child(h_flex().flex_none().children(discard).child(toggle))
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
@@ -341,16 +543,19 @@ fn render_row(
             note,
             can_update,
         } => {
-            let toggle = stage_button(*area, change, owner, cx);
+            let toggle =
+                stage_button(*area, change, owner, cx).track_focus(&place.buttons.of(ix, cx));
             let update = can_update.then(|| update_button(change, owner, cx));
             let (owner, repo) = (owner.clone(), repo.clone());
             let line = change_line(
                 ix,
                 change,
                 false,
+                flash,
                 format!("{}, {note}", describe(change)),
                 cx,
             )
+            .track_focus(&place.rows.of(ix, cx))
             .child(
                 h_flex()
                     .flex_none()
@@ -437,11 +642,12 @@ pub(super) fn change_line(
     ix: usize,
     change: &Change,
     is_open: bool,
+    flash: Option<Since>,
     label: String,
     cx: &App,
 ) -> gpui_kit::Stateful<Div> {
     let (letter, color) = badge(change.kind, cx);
-    components::open_row(ix, is_open, label, cx)
+    components::flash_row(components::open_row(ix, is_open, label, cx), flash)
         .child(row_hint(describe(change)))
         .child(
             div()
@@ -490,5 +696,99 @@ fn badge(kind: ChangeKind, cx: &App) -> (&'static str, Hsla) {
         ChangeKind::TypeChanged => ("T", theme.warning),
         ChangeKind::Untracked => ("U", theme.success),
         ChangeKind::Conflicted => ("!", theme.danger),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str) -> Change {
+        Change {
+            path: path.into(),
+            original: None,
+            kind: ChangeKind::Modified,
+            is_submodule: false,
+            snapshot: Default::default(),
+        }
+    }
+
+    /// Daftar dengan nama file di Staged dan Changes.
+    fn list(staged: &str, unstaged: &str) -> Vec<Row> {
+        let areas = [(Area::Staged, staged), (Area::Unstaged, unstaged)];
+        let groups = areas.into_iter().filter(|(_, names)| !names.is_empty());
+        let rows = groups.flat_map(|(area, names)| {
+            let files = names.split(' ').map(move |name| Row::File {
+                area,
+                change: change(name),
+            });
+            let group = Row::Group {
+                area,
+                count: names.split(' ').count(),
+                outdated: Vec::new(),
+                can_discard: false,
+            };
+            [group].into_iter().chain(files)
+        });
+        rows.collect()
+    }
+
+    #[test]
+    fn rows_in_view_stay_where_they_are() {
+        // Yang terlihat mulai dari c.
+        let before = list("", "a b c d");
+        let moved = |after: &[Row]| moved_by(&before[3..], 3, after);
+        assert_eq!(moved(&before), Some(0));
+        assert_eq!(moved(&list("d", "a b c")), Some(2), "judul Staged dan d");
+        assert_eq!(moved(&list("c", "a b d")), Some(1), "c pindah ke atas d");
+        assert_eq!(moved(&list("", "b c d")), Some(-1), "a dibuang");
+        assert_eq!(moved(&list("a b c d", "")), None);
+    }
+
+    #[test]
+    fn focus_moves_on_to_the_next_change() {
+        let before = list("x", "a b c");
+        let next = |ix, after: &[Row]| successor(&before, ix, after);
+        // Baris ke-4 adalah b.
+        assert_eq!(next(4, &before), Some(4), "masih ada");
+        assert_eq!(next(4, &list("b x", "a c")), Some(5), "ke c");
+        assert_eq!(next(5, &list("c x", "a b")), Some(5), "ke b");
+        // Tidak melompat ke kelompok lain, yang tombolnya berarti sebaliknya.
+        assert_eq!(next(1, &list("", "a b c x")), None);
+        assert_eq!(next(9, &before), None);
+    }
+
+    /// Sorotan setelah `names` pindah ke Staged.
+    fn flashed(names: &str, rows: &[Row], seen: Range<usize>, since: Since) -> Vec<usize> {
+        let moved = names.split(' ').map(|name| (Area::Staged, name.into()));
+        let changes = |area| {
+            let rows = rows.iter().filter_map(|row| match row {
+                Row::File {
+                    area: other,
+                    change,
+                } if *other == area => Some(change.clone()),
+                _ => None,
+            });
+            rows.collect()
+        };
+        let arrivals = Arrival::all(moved.collect(), changes, since);
+        let arrivals = arrivals.into_iter().map(|arrival| {
+            let row = arrival.row(rows);
+            (arrival, row)
+        });
+        let arrivals = arrivals.collect::<Vec<_>>();
+        let is_flashed = |ix: &usize| flash_of(*ix, &rows[*ix], &arrivals, &seen).is_some();
+        seen.clone().filter(is_flashed).collect()
+    }
+
+    #[test]
+    fn the_destination_or_its_count_is_highlighted() {
+        let since = Since::for_test();
+        let rows = list("a b c", "b d");
+        let flashed = |names, seen| flashed(names, &rows, seen, since);
+        assert_eq!(flashed("b", 0..7), [2]);
+        assert_eq!(flashed("b", 0..2), [0], "barisnya tidak terlihat");
+        assert_eq!(flashed("a b", 0..7), [0], "lebih dari satu");
+        assert_eq!(flashed("d", 0..7), [0; 0], "tidak jadi pindah");
     }
 }

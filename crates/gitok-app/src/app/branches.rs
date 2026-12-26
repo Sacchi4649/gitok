@@ -115,7 +115,7 @@ fn render_row(
     let dim = theme.muted_foreground;
     let branch = match row {
         Row::Group(title, count) => {
-            return components::group(format!("{title} ({count})"), cx).into_any_element();
+            return components::counted_group(title, *count, None, cx).into_any_element();
         }
         Row::Branch(branch) => branch,
     };

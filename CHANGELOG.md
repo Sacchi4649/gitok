@@ -14,6 +14,8 @@ Ini akan menjadi rilis pertama, v0.1.0.
 
 - Membuka proyek dan menampilkan semua submodule-nya, termasuk yang bertingkat.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
+- Tombol panah untuk berpindah file atau repo. Saat file di-stage per bagian,
+  posisi baca dan fokus keyboard pindah ke bagian berikutnya.
 - Auto Commit: satu klik untuk menulis pesan lalu commit. Yang sudah di-stage
   dipakai apa adanya; bila kosong, semua perubahan ikut kecuali file baru. Pesannya
   disusun Gitok sendiri, atau oleh Claude, OpenCode, atau Hermes. Bila gagal, area

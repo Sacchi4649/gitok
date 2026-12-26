@@ -245,18 +245,25 @@ impl Gitok {
         let active = tab.file.as_ref().map(|opened| opened.change.path.clone());
         let owner = cx.entity().downgrade();
         let count = changes.len();
-        components::list("commit-files", count, &tab.commit_scroll, move |ix, cx| {
-            let change = &changes[ix];
-            let (owner, source, target) = (owner.clone(), source.clone(), change.clone());
-            let is_open = active.as_ref() == Some(&change.path);
-            change_line(ix, change, is_open, describe(change), cx)
-                .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        this.toggle_file(source.clone(), target.clone(), cx);
-                    });
-                })
-                .into_any_element()
-        })
+        let place = tab.commit_place.clone();
+        components::list(
+            "commit-files",
+            count,
+            &tab.commit_place.scroll,
+            move |ix, cx| {
+                let change = &changes[ix];
+                let (owner, source, target) = (owner.clone(), source.clone(), change.clone());
+                let is_open = active.as_ref() == Some(&change.path);
+                change_line(ix, change, is_open, None, describe(change), cx)
+                    .track_focus(&place.rows.of(ix, cx))
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.toggle_file(source.clone(), target.clone(), cx);
+                        });
+                    })
+                    .into_any_element()
+            },
+        )
     }
 }
 

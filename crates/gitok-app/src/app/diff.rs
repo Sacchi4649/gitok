@@ -2,7 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gitok_core::{Area, Change, Commit, Diff as Patch, GitError, Hunk};
+use gitok_core::{Area, Change, Commit, Diff as Patch, GitError, Hunk, Span};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, SharedString, Size,
@@ -22,7 +22,8 @@ use gpui_kit::{
 
 use super::{Gitok, queue::Action};
 use crate::{
-    components::{self, ROW, blank, icon_button, link},
+    components::{self, Focuses, ROW, blank, icon_button, waiting_link},
+    motion::{Appear, Since},
     platform::shortcuts,
     theme,
 };
@@ -43,12 +44,26 @@ pub(super) struct OpenedFile {
     size: Rc<Cell<Size<Pixels>>>,
     /// Yang sedang tampil; `None` sampai pembacaan pertama selesai.
     shown: Option<Result<Patch, GitError>>,
-    /// Bagian yang bisa di-stage atau dibuang satu per satu. `None` untuk yang
-    /// baru saja ditekan, sampai isinya dibaca ulang.
-    pub(super) parts: Vec<Option<Hunk>>,
+    /// Saat pembacaan pertama itu selesai.
+    since: Option<Since>,
+    /// Sisi yang nomor barisnya tidak berubah saat sebagian isi yang tampil
+    /// berpindah antara Staged dan Changes.
+    steady: DiffSide,
+    /// Bagian yang bisa di-stage atau dibuang satu per satu.
+    pub(super) parts: Vec<Part>,
+    /// Fokus tombol di setiap bagian itu.
+    pub(super) toggles: Focuses,
     /// Alasan tidak ada diff yang bisa ditampilkan.
     note: Option<SharedString>,
     load: Task<()>,
+}
+
+pub(super) struct Part {
+    hunk: Hunk,
+    /// Baru saja ditekan, atau isinya sudah berpindah. Tombolnya dibiarkan di
+    /// tempatnya sampai diff yang baru datang, supaya isinya tidak bergeser dan
+    /// fokus keyboard tidak hilang.
+    pub(super) is_busy: bool,
 }
 
 fn parse(patch: &Result<Patch, GitError>) -> Result<Vec<DiffFile>, String> {
@@ -70,18 +85,26 @@ impl Gitok {
     /// Buka diff sebuah file, atau tutup bila sudah terbuka.
     pub(super) fn toggle_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
         let shown = self.navigation.tab().file.as_ref();
-        if shown.is_some_and(|opened| opened.source == source && opened.change.path == change.path)
-        {
+        if shown.is_some_and(|opened| opened.is(&source, &change)) {
             self.close_file(cx);
-            return;
+        } else {
+            self.open_file(source, change, cx);
         }
+    }
+
+    /// Yang lama dibuang seluruhnya, juga pembacaannya, jadi isinya tidak
+    /// pernah tampil di bawah judul yang baru.
+    pub(super) fn open_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
         self.navigation.open_file(OpenedFile {
             source,
             change,
             view: cx.new(|cx| DiffState::new([], cx)),
             size: Rc::default(),
             shown: None,
+            since: None,
+            steady: DiffSide::Modified,
             parts: Vec::new(),
+            toggles: Focuses::default(),
             note: None,
             load: Task::ready(()),
         });
@@ -124,7 +147,12 @@ impl Gitok {
                 let source = Source::Area(area);
                 if opened.source != source {
                     // Bagian yang tampil masih milik sisi yang lama.
-                    opened.parts.clear();
+                    for part in &mut opened.parts {
+                        part.is_busy = true;
+                    }
+                    // Tombolnya sekarang berarti sebaliknya. Tanpa ini, Enter
+                    // berikutnya membatalkan yang baru saja dilakukan.
+                    opened.toggles = Focuses::default();
                     opened.source = source;
                 }
                 opened.change = change;
@@ -161,8 +189,11 @@ impl Gitok {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(opened) = this.navigation.file_mut() {
-                    opened.parts = parts.into_iter().map(Some).collect();
-                    opened.show(patch, files, cx);
+                    let parts = parts.into_iter().map(|hunk| Part {
+                        hunk,
+                        is_busy: false,
+                    });
+                    opened.show(patch, files, parts.collect(), cx);
                     cx.notify();
                 }
             });
@@ -171,18 +202,51 @@ impl Gitok {
 }
 
 impl OpenedFile {
+    pub(super) fn is(&self, source: &Source, change: &Change) -> bool {
+        self.source == *source && self.change.path == change.path
+    }
+
+    /// File yang isinya sedang tampil.
+    #[cfg(not(feature = "production"))]
+    pub(super) fn shown_path(&self, cx: &App) -> Option<SharedString> {
+        let files = self.view.read(cx).files();
+        files.first().map(|file| file.path().clone())
+    }
+
+    /// Fokus berpindah ke bagian berikutnya, yang kini di urutan yang sama,
+    /// atau ke yang sebelumnya bila tadi yang terakhir.
+    fn replace_parts(&mut self, parts: Vec<Part>) {
+        let done = self.parts.iter().position(|part| part.is_busy);
+        if let (Some(done), Some(last)) = (done, parts.len().checked_sub(1))
+            && done > last
+        {
+            self.toggles.rename(done, last);
+        }
+        self.parts = parts;
+    }
+
     fn show(
         &mut self,
         patch: Result<Patch, GitError>,
         files: Result<Vec<DiffFile>, String>,
+        parts: Vec<Part>,
         cx: &mut App,
     ) {
         // Dibaca ulang setiap kali jendela aktif; bila isinya sama, posisi
         // gulir dan teks yang dipilih tidak boleh hilang.
-        if self.shown.as_ref() == Some(&patch) {
+        let is_same = self.shown.as_ref() == Some(&patch);
+        let steady = match self.source {
+            Source::Area(Area::Staged) => DiffSide::Original,
+            _ => DiffSide::Modified,
+        };
+        let side = std::mem::replace(&mut self.steady, steady);
+        let first = spans(&self.parts, side).next().map_or(1, |span| span.start);
+        self.replace_parts(parts);
+        if is_same {
             return;
         }
         self.shown = Some(patch);
+        self.since.get_or_insert_with(|| Since::now(cx));
         let files = match files {
             Ok(files) => {
                 self.note = None;
@@ -194,13 +258,39 @@ impl OpenedFile {
             }
         };
         self.view.update(cx, |view, cx| {
-            let line = view.top_visible_line(DiffSide::Modified);
+            let top = view.top_visible_line(side);
             view.set_files(files, cx);
-            if let Some(line) = line {
-                view.scroll_to_line(line, cx);
+            // Di paling atas, judul bagian pertamanya juga harus terlihat.
+            if let Some(top) = top.filter(|top| top.line() > first) {
+                let line = nearest_line(spans(&self.parts, side), top.line());
+                let line = line.unwrap_or(top.line());
+                view.scroll_to_line(DiffLinePosition::new(top.path().clone(), side, line), cx);
             }
         });
     }
+}
+
+/// Baris yang dimuat setiap bagian di `side`.
+fn spans(parts: &[Part], side: DiffSide) -> impl Iterator<Item = Span> {
+    let spans = parts.iter().map(move |part| match side {
+        DiffSide::Original => part.hunk.old,
+        DiffSide::Modified => part.hunk.new,
+    });
+    spans.filter(|span| span.count > 0)
+}
+
+/// Baris `line`, atau yang terdekat sesudahnya bila bagiannya sudah berpindah.
+/// Bila tidak ada lagi sesudahnya, yang terakhir.
+fn nearest_line(spans: impl Iterator<Item = Span>, line: usize) -> Option<usize> {
+    let mut last = None;
+    for span in spans {
+        let end = span.start + span.count;
+        if line < end {
+            return Some(line.max(span.start));
+        }
+        last = Some(end - 1);
+    }
+    last
 }
 
 /// Tindakan untuk satu bagian diff.
@@ -219,29 +309,36 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let repo = self.navigation.repo().cloned();
-        let (Some(repo), Some(opened)) = (repo, self.navigation.file_mut()) else {
+        let (Some(repo), Some(opened)) = (self.navigation.repo(), &self.navigation.tab().file)
+        else {
             return;
         };
-        let (Source::Area(area), Some(part)) = (&opened.source, opened.parts.get_mut(ix)) else {
+        let (Source::Area(area), Some(part)) = (&opened.source, opened.parts.get(ix)) else {
             return;
-        };
-        let change = opened.change.clone();
-        let action = match (action, area) {
-            (PartAction::Discard, _) => {
-                if let Some(hunk) = part.clone() {
-                    self.discard_part(&change, hunk, window, cx);
-                }
-                return;
-            }
-            (PartAction::Toggle, Area::Staged) => Action::UnstageHunk,
-            (PartAction::Toggle, _) => Action::StageHunk,
         };
         // Diff yang baru datang sesaat kemudian; klik ganda jangan sampai
         // mengulanginya.
-        if let Some(hunk) = part.take() {
-            self.act(repo, action(change, hunk), window, cx);
+        if part.is_busy {
+            return;
         }
+        let (repo, change, hunk) = (repo.clone(), opened.change.clone(), part.hunk.clone());
+        let action = match (action, area) {
+            (PartAction::Discard, _) => {
+                self.discard_part(&change, hunk, window, cx);
+                return;
+            }
+            (PartAction::Toggle, Area::Staged) => Action::UnstageHunk(change, hunk),
+            (PartAction::Toggle, _) => Action::StageHunk(change, hunk),
+        };
+        let is_accepted = self.refusal_of(&repo, &action).is_none();
+        if let Some(part) = self
+            .navigation
+            .file_mut()
+            .and_then(|opened| opened.parts.get_mut(ix))
+        {
+            part.is_busy = is_accepted;
+        }
+        self.act(repo, action, window, cx);
     }
 
     /// Diff dengan tombol di bawah setiap bagiannya.
@@ -249,11 +346,11 @@ impl Gitok {
         let files = opened.view.read(cx).files();
         let path = files.first().map(|file| file.path().clone());
         let bars = opened.parts.iter().enumerate().filter_map(|(ix, part)| {
-            let part = part.as_ref()?;
-            let (side, span) = if part.ends_with_deletion() {
-                (DiffSide::Original, part.old)
+            let hunk = &part.hunk;
+            let (side, span) = if hunk.ends_with_deletion() {
+                (DiffSide::Original, hunk.old)
             } else {
-                (DiffSide::Modified, part.new)
+                (DiffSide::Modified, hunk.new)
             };
             let line = DiffLinePosition::new(path.clone()?, side, span.start + span.count - 1);
             Some(DiffAnnotation::line(ix, line))
@@ -263,6 +360,9 @@ impl Gitok {
             _ => "Stage this part",
         };
         let can_discard = opened.source == Source::Area(Area::Unstaged);
+        let busy = opened.parts.iter().map(|part| part.is_busy);
+        let busy = busy.collect::<Vec<_>>();
+        let toggles = opened.toggles.clone();
         let owner = cx.entity().downgrade();
         Diff::new(&opened.view)
             .header_visible(false)
@@ -279,7 +379,8 @@ impl Gitok {
                 };
                 let button = |label: &'static str, action: PartAction| {
                     let owner = owner.clone();
-                    link(label, label, cx).on_click(move |_, window, cx| {
+                    let is_busy = busy.get(ix).copied().unwrap_or_default();
+                    waiting_link(label, label, is_busy, cx).on_click(move |_, window, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.act_on_part(ix, action, window, cx);
                         });
@@ -297,7 +398,7 @@ impl Gitok {
                     .when(can_discard, |this| {
                         this.child(button("Discard this part", PartAction::Discard))
                     })
-                    .child(button(toggle, PartAction::Toggle))
+                    .child(button(toggle, PartAction::Toggle).track_focus(&toggles.of(ix, cx)))
             })
     }
 
@@ -307,6 +408,7 @@ impl Gitok {
             return list;
         };
         h_resizable("file")
+            .with_state(&self.file_panels)
             .child(
                 resizable_panel()
                     .size(px(250.))
@@ -389,7 +491,13 @@ impl Gitok {
                         .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
                     ),
             )
-            .child(div().id("diff").flex_1().min_h_0().child(content))
+            .child(
+                div()
+                    .id("diff")
+                    .flex_1()
+                    .min_h_0()
+                    .children(opened.since.map(|since| Appear::new(since, content))),
+            )
             .into_any_element()
     }
 }
@@ -401,6 +509,22 @@ mod tests {
     use gitok_core::Workspace;
 
     use super::*;
+
+    /// Setelah bagian yang sedang dibaca di-stage, barisnya tidak ada lagi.
+    #[test]
+    fn the_reading_position_moves_to_the_nearest_line_left() {
+        let nearest = |starts: &[usize], line| {
+            let spans = starts.iter().map(|start| Span {
+                start: *start,
+                count: 3,
+            });
+            nearest_line(spans, line)
+        };
+        assert_eq!(nearest(&[10, 30, 50], 31), Some(31), "masih ada");
+        assert_eq!(nearest(&[10, 50], 31), Some(50), "bagian sesudahnya");
+        assert_eq!(nearest(&[10, 30], 51), Some(32), "akhir bagian terakhir");
+        assert_eq!(nearest(&[], 51), None);
+    }
 
     /// Ditulis git dengan kutip dan kode. Windows menolak kutip dan tab.
     #[cfg(not(windows))]

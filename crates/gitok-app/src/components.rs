@@ -1,12 +1,12 @@
 //! Bagian kecil yang dipakai di beberapa tempat, sepadan dengan milik Togok.
 //! Tidak tahu apa-apa tentang keadaan aplikasi.
 
-use std::path::Path;
+use std::{cell::RefCell, collections::HashMap, ops::Range, path::Path, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, UniformListScrollHandle,
+    AnyElement, App, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Role, ScrollStrategy, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
     assets::IconName,
     black,
     component::{
@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    motion::Glow,
+    motion::{Flash, Glow, Since},
     theme::{COMPACT, GUTTER, RING, SMALL, TINY},
 };
 
@@ -204,6 +204,67 @@ pub(crate) fn hint(element: Stateful<Div>, text: impl Into<SharedString>) -> Sta
     element.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
+/// Fokus elemen yang ditandai dengan urutannya. Disimpan di luar elemennya,
+/// supaya tidak hilang saat elemennya digambar ulang di tempat lain.
+#[derive(Clone, Default)]
+pub(crate) struct Focuses(Rc<RefCell<HashMap<usize, FocusHandle>>>);
+
+impl Focuses {
+    /// Untuk `track_focus` elemen ke-`ix`.
+    pub(crate) fn of(&self, ix: usize, cx: &App) -> FocusHandle {
+        let mut all = self.0.borrow_mut();
+        let new = || cx.focus_handle().tab_index(0).tab_stop(true);
+        all.entry(ix).or_insert_with(new).clone()
+    }
+
+    pub(crate) fn focused(&self, window: &Window) -> Option<usize> {
+        let all = self.0.borrow();
+        let mut all = all.iter();
+        all.find_map(|(ix, focus)| focus.is_focused(window).then_some(*ix))
+    }
+
+    /// Yang tadinya ke-`from` sekarang ke-`to`, beserta fokusnya.
+    pub(crate) fn rename(&self, from: usize, to: usize) {
+        let mut all = self.0.borrow_mut();
+        if let Some(focus) = all.remove(&from) {
+            all.insert(to, focus);
+        }
+    }
+}
+
+/// Posisi gulir sebuah daftar, dan fokus barisnya. Dengan ini tombol panah bisa
+/// memindahkan fokus ke baris yang belum digambar.
+#[derive(Clone, Default)]
+pub(crate) struct ListPlace {
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) rows: Focuses,
+    /// Tombol utama di ujung setiap baris, bila ada.
+    pub(crate) buttons: Focuses,
+}
+
+impl ListPlace {
+    /// Baris teratas yang terlihat. `None` bila daftarnya belum digulir.
+    pub(crate) fn top_row(&self) -> Option<usize> {
+        let hidden = -self.scroll.0.borrow().base_handle.offset().y;
+        (hidden > px(0.)).then(|| (hidden / px(ROW)) as usize)
+    }
+
+    /// Sesuaikan setelah `rows` baris ditambahkan di atas yang terlihat, atau
+    /// dibuang bila negatif, supaya yang terlihat tetap di tempatnya.
+    pub(crate) fn make_room(&self, rows: isize) {
+        let list = self.scroll.0.borrow();
+        let mut offset = list.base_handle.offset();
+        offset.y -= px(ROW) * rows as f32;
+        list.base_handle.set_offset(offset);
+    }
+
+    /// Pindahkan fokus ke baris `ix`, dan gulir secukupnya sampai terlihat.
+    pub(crate) fn go_to(&self, ix: usize, window: &mut Window, cx: &mut App) {
+        self.rows.of(ix, cx).focus(window, cx);
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+    }
+}
+
 /// Daftar panjang beserta scrollbar-nya. Hanya baris yang terlihat yang dibuat.
 pub(crate) fn list(
     id: &'static str,
@@ -211,13 +272,24 @@ pub(crate) fn list(
     scroll: &UniformListScrollHandle,
     row: impl Fn(usize, &App) -> AnyElement + 'static,
 ) -> AnyElement {
+    list_in_view(id, count, scroll, move |ix, _, cx| row(ix, cx))
+}
+
+/// Seperti [`list`], untuk baris yang perlu tahu baris mana saja yang sedang
+/// terlihat.
+pub(crate) fn list_in_view(
+    id: &'static str,
+    count: usize,
+    scroll: &UniformListScrollHandle,
+    row: impl Fn(usize, &Range<usize>, &App) -> AnyElement + 'static,
+) -> AnyElement {
     div()
         .relative()
         .size_full()
         .px(GUTTER)
         .child(
             uniform_list(id, count, move |range, _, cx| {
-                range.map(|ix| row(ix, cx)).collect()
+                range.clone().map(|ix| row(ix, &range, cx)).collect()
             })
             .size_full()
             .track_scroll(scroll),
@@ -237,6 +309,35 @@ pub(crate) fn scrollbar(scroll: &UniformListScrollHandle) -> Div {
 
 /// Judul kelompok di dalam daftar.
 pub(crate) fn group(title: impl Into<SharedString>, cx: &App) -> Div {
+    let title = div().flex_1().min_w_0().truncate().child(title.into());
+    group_line(cx).child(title)
+}
+
+/// Seperti [`group`], dengan jumlah isinya. Jumlah itu disorot bila isinya baru
+/// saja bertambah.
+pub(crate) fn counted_group(
+    title: &'static str,
+    count: usize,
+    grown: Option<Since>,
+    cx: &App,
+) -> Div {
+    let flash = grown.map(|since| Flash::new(since, px(-2.), px(4.)));
+    let title = h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(div().min_w_0().truncate().child(title))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .children(flash)
+                .child(format!("({count})")),
+        );
+    group_line(cx).child(title)
+}
+
+fn group_line(cx: &App) -> Div {
     h_flex()
         .w_full()
         .h(px(ROW))
@@ -247,7 +348,6 @@ pub(crate) fn group(title: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(SMALL)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
-        .child(div().flex_1().min_w_0().truncate().child(title.into()))
 }
 
 /// Kerangka baris daftar.
@@ -266,6 +366,11 @@ pub(crate) fn open_row(
     let theme = cx.theme();
     let glow = Glow::new(theme.list_hover, theme.border).selected(is_open.then_some(theme.muted));
     row_with(ix, glow).pressable(label, cx)
+}
+
+/// Sorot baris yang baru saja datang. Pasang sebelum isi barisnya.
+pub(crate) fn flash_row(row: Stateful<Div>, since: Option<Since>) -> Stateful<Div> {
+    row.children(since.map(|since| Flash::new(since, -RING, px(8.))))
 }
 
 fn row_with(ix: usize, glow: Glow) -> Stateful<Div> {
@@ -357,6 +462,17 @@ pub(crate) fn icon_button(
         .child(Glow::new(theme.border, theme.secondary_active))
         .child(Icon::new(icon).size(px(14.)));
     hint(button, label)
+}
+
+/// Tindakan kecil berupa tulisan saja. Bila `is_busy`, ia redup tetapi tetap di
+/// tempatnya dan tetap memegang fokus.
+pub(crate) fn waiting_link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    is_busy: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    link(id, label, cx).when(is_busy, |this| this.opacity(DISABLED))
 }
 
 /// Tindakan kecil berupa tulisan saja.

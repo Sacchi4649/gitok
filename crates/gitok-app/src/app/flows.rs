@@ -12,15 +12,13 @@ use std::{
 };
 
 use gitok_core::{Agent, Area, Change, RepoStatus};
-use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
+use gpui_kit::{
+    AsyncWindowContext, Context, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, WeakEntity,
+    Window,
+};
 
 use super::{
-    Gitok,
-    diff::{PartAction, Source},
-    history::HistoryRow,
-    listing::Listing,
-    navigation::Page,
-    notice,
+    Gitok, diff::Source, history::HistoryRow, listing::Listing, navigation::Page, notice,
     queue::Action,
 };
 use crate::{check, platform::folders, settings::Settings};
@@ -57,6 +55,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
             root,
         };
         part_of_a_file(&mut flow, &repos).await;
+        arrows(&mut flow, &repos).await;
         late_results(&mut flow, &repos).await;
         drafts(&mut flow, &repos).await;
         refusals(&mut flow, &repos).await;
@@ -96,11 +95,36 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
     flow.open_file(file);
     flow.until("both parts of the file", |this| {
         let opened = this.navigation.tab().file.as_ref();
-        opened.is_some_and(|opened| opened.parts.iter().flatten().count() == 2)
+        opened.is_some_and(|opened| opened.parts.len() == 2)
     })
     .await;
-    flow.with(|this, window, cx| this.act_on_part(0, PartAction::Toggle, window, cx));
+    flow.draw();
+    flow.with(|this, window, cx| {
+        let opened = this.navigation.tab().file.as_ref();
+        let first = opened.map(|opened| opened.toggles.of(0, cx));
+        first.expect("tombol bagian").focus(window, cx);
+    });
+    flow.press("enter");
+    let is_waiting = flow.with(|this, _, _| {
+        let opened = this.navigation.tab().file.as_ref();
+        opened.is_some_and(|opened| opened.parts[0].is_busy)
+    });
     flow.idle().await;
+    flow.until("the part that is left", |this| {
+        let opened = this.navigation.tab().file.as_ref();
+        opened.is_some_and(|opened| opened.parts.len() == 1)
+    })
+    .await;
+    flow.draw();
+    let focused = flow.with(|this, window, _| {
+        let opened = this.navigation.tab().file.as_ref();
+        opened.and_then(|opened| opened.toggles.focused(window))
+    });
+    flow.check(
+        "staging a part with the keyboard moves on to the next part",
+        is_waiting && focused == Some(0),
+        format_args!("waiting: {is_waiting}, focused: {focused:?}"),
+    );
     let status = flow.status(&repos.root);
     let has = |changes: &[Change]| changes.iter().any(|change| change.path == file);
     flow.check(
@@ -127,6 +151,48 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
         message.is_empty() && error.is_empty(),
         format_args!("{message:?}, error {error:?}"),
     );
+}
+
+/// Tombol panah ditekan lebih cepat daripada git membaca diff-nya.
+async fn arrows(flow: &mut Flow<'_>, repos: &Repos) {
+    let inti = &repos.inti;
+    let names = ["b1.txt", "b2.txt", "b3.txt", "b4.txt"];
+    for name in names {
+        fs::write(inti.join(name), format!("isi {name}\n")).expect("file uji");
+    }
+    flow.select(inti);
+    flow.reload().await;
+    flow.slow_down(&["inti", " diff "]);
+    for _ in names {
+        flow.press("down");
+    }
+    flow.press("up");
+    let opened = |this: &mut Gitok, cx: &mut Context<Gitok>| {
+        let opened = this.navigation.tab().file.as_ref()?;
+        Some((opened.change.path.clone(), opened.shown_path(cx)))
+    };
+    flow.slow_started().await;
+    let before = flow.with(|this, _, cx| opened(this, cx));
+    flow.slow_finished().await;
+    let after = flow.with(|this, _, cx| opened(this, cx));
+    let is_third = |found: &Option<(PathBuf, _)>| {
+        let path = found.as_ref().map(|(path, _)| path.as_path());
+        path == Some(Path::new("b3.txt"))
+    };
+    let shown = |found: Option<(PathBuf, Option<_>)>| found.and_then(|(_, shown)| shown);
+    flow.check(
+        "arrow keys open the last file, and never show another one in it",
+        is_third(&before)
+            && is_third(&after)
+            && shown(before.clone()).is_none()
+            && shown(after.clone()).is_some_and(|path: gpui_kit::SharedString| path == "b3.txt"),
+        format_args!("{before:?} → {after:?}"),
+    );
+    for name in names {
+        fs::remove_file(inti.join(name)).expect("file uji");
+    }
+    flow.select(&repos.root);
+    flow.reload().await;
 }
 
 /// Yang selesai dibaca setelah pengguna berpindah tidak boleh muncul.
@@ -687,6 +753,26 @@ impl Flow<'_> {
         let drawn = self.cx.update(|window, cx| window.draw(cx).clear(cx));
         if let Err(error) = drawn {
             check::fail(error);
+        }
+    }
+
+    /// Tekan dan lepas sebuah tombol, seperti dari keyboard.
+    fn press(&mut self, key: &'static str) {
+        self.draw();
+        let keystroke = Keystroke::parse(key).expect("tombol uji");
+        let down = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let up = KeyUpEvent { keystroke };
+        for event in [PlatformInput::KeyDown(down), PlatformInput::KeyUp(up)] {
+            let sent = self
+                .cx
+                .update(|window, cx| window.dispatch_event(event, cx));
+            if let Err(error) = sent {
+                check::fail(error);
+            }
         }
     }
 

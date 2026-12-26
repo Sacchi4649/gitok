@@ -86,6 +86,7 @@ impl Gitok {
     }
 
     fn install(&mut self, workspace: Workspace, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.shown_rows();
         // Repo yang dipilih bisa hilang, misalnya submodule-nya dihapus.
         let selected = self.navigation.repo();
         if selected.is_none_or(|repo| workspace.find(repo).is_none()) {
@@ -93,6 +94,10 @@ impl Gitok {
             self.clear_names(window, cx);
         }
         self.project.workspace = Some(workspace);
+        if let Some(before) = before {
+            self.keep_rows_in_place(&before, window, cx);
+        }
+        self.show_arrivals(cx);
         self.follow_file(cx);
         self.load_listing(cx);
     }

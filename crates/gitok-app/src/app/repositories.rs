@@ -5,7 +5,7 @@ use std::path::Path;
 use gitok_core::{Branch, Drift, RepoKind, RepoNode, RepoState};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _,
+    StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     component::{ActiveTheme as _, Icon, Sizable as _, h_flex, spinner::Spinner, v_flex},
     div,
@@ -13,12 +13,15 @@ use gpui_kit::{
     px, rgb, uniform_list,
 };
 
-use super::{Gitok, updates};
+use super::{Gitok, navigation::step, updates};
 use crate::{
     channel,
     components::{Pressable as _, ROW, button, hint, icon_button, outlined, ringed, scrollbar},
     motion::Glow,
-    platform::{shortcuts, window},
+    platform::{
+        shortcuts::{self, SelectNext, SelectPrevious},
+        window,
+    },
     theme,
 };
 
@@ -34,6 +37,12 @@ impl Gitok {
             .px_2()
             .gap(px(2.))
             .bg(cx.theme().sidebar)
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                this.step_repository(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                this.step_repository(false, window, cx);
+            }))
             .child(brand(cx))
             .child(
                 div()
@@ -45,7 +54,7 @@ impl Gitok {
                     .mr(px(-8.))
                     .pr(theme::GUTTER)
                     .child(self.render_repositories(cx))
-                    .child(scrollbar(&self.repositories_scroll)),
+                    .child(scrollbar(&self.repositories_place.scroll)),
             )
             .children(self.render_push_all(cx))
             .children(marker)
@@ -124,6 +133,7 @@ impl Gitok {
             .unwrap_or_default();
         let selected = self.navigation.repo().cloned();
         let owner = cx.entity().downgrade();
+        let place = self.repositories_place.clone();
         let busy = repos
             .iter()
             .map(|repo| self.operations.current(&repo.path)?.0.progress())
@@ -141,6 +151,7 @@ impl Gitok {
                         selected.as_ref() == Some(&path),
                         cx,
                     )
+                    .track_focus(&place.rows.of(ix, cx))
                     .on_click(move |_, window, cx| {
                         let _ = owner.update(cx, |this, cx| this.select(path.clone(), window, cx));
                     });
@@ -151,7 +162,28 @@ impl Gitok {
                 .collect()
         })
         .size_full()
-        .track_scroll(&self.repositories_scroll)
+        .track_scroll(&self.repositories_place.scroll)
+    }
+
+    /// Pindah ke repo di bawah atau di atas yang sedang ditampilkan.
+    pub(super) fn step_repository(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.project.workspace() else {
+            return;
+        };
+        let repos = &workspace.repos;
+        let shown = repos
+            .iter()
+            .position(|repo| self.navigation.repo() == Some(&repo.path));
+        if let Some(ix) = step(shown, repos.len(), forward) {
+            let path = repos[ix].path.clone();
+            self.select(path, window, cx);
+            self.repositories_place.go_to(ix, window, cx);
+        }
     }
 
     /// Letak proyek dan versi aplikasi. Tingginya tetap selama memuat ulang.

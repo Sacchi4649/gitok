@@ -7,11 +7,22 @@ use crate::channel;
 
 gpui_kit::actions!(
     gitok,
-    [OpenFolder, Refresh, Commit, Back, OpenSettings, Quit]
+    [
+        OpenFolder,
+        Refresh,
+        Commit,
+        Back,
+        SelectNext,
+        SelectPrevious,
+        OpenSettings,
+        Quit
+    ]
 );
 
 /// Tempat pintasan selain Quit berlaku, yaitu di luar dialog.
 pub(crate) const CONTEXT: &str = "Gitok";
+/// Tombol panah milik kotak teks dan diff tetap untuk mereka.
+const LISTS: &str = "Gitok && !Input && !Diff";
 
 pub(crate) const OPEN_FOLDER: &str = key("cmd-o", "ctrl-o");
 pub(crate) const REFRESH: &str = key("cmd-r", "ctrl-r");
@@ -27,12 +38,14 @@ const fn key(mac: &'static str, other: &'static str) -> &'static str {
     }
 }
 
-fn bindings() -> [KeyBinding; 7] {
+fn bindings() -> [KeyBinding; 9] {
     [
         KeyBinding::new(OPEN_FOLDER, OpenFolder, Some(CONTEXT)),
         KeyBinding::new(REFRESH, Refresh, Some(CONTEXT)),
         KeyBinding::new(COMMIT, Commit, Some(CONTEXT)),
         KeyBinding::new(BACK, Back, Some(CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(LISTS)),
+        KeyBinding::new("up", SelectPrevious, Some(LISTS)),
         KeyBinding::new(SETTINGS, OpenSettings, Some(CONTEXT)),
         KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
         KeyBinding::new(key("cmd-w", "ctrl-w"), Quit, None),
