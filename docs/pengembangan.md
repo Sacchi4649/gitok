@@ -24,8 +24,8 @@ sudo apt install build-essential cmake pkg-config \
   libxkbcommon-dev libxkbcommon-x11-dev libfontconfig-dev libfreetype-dev
 ```
 
-Langkah macOS sudah diuji. Langkah Windows dan Linux disusun dari dependensi yang
-dipakai Gitok dan belum dicoba di komputer sungguhan.
+CI membangun dan menguji Gitok dari checkout bersih di ketiga OS. Runner Windows
+sudah membawa Build Tools, jadi hanya pemasangannya yang belum dicoba.
 
 ## Perintah harian
 
@@ -106,6 +106,12 @@ itu selesai dimuat dalam lima detik.
 
 **Fetch atau push gagal tanpa meminta password.** Gitok tidak punya terminal untuk
 bertanya. Siapkan SSH agent atau credential helper lebih dulu.
+
+**Windows: `link.exe` tidak ditemukan.** Komponen *Desktop development with C++* di
+Visual Studio Build Tools belum terpasang.
+
+**Windows: `Filename too long`.** Git membatasi path sampai 260 karakter kecuali
+diizinkan: `git config --global core.longpaths true`.
 
 **Linux: galat `xkbcommon` atau `fontconfig` saat menautkan.** Paket `-dev` di
 bagian [persiapan](#persiapan) belum terpasang.

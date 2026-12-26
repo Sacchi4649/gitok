@@ -42,8 +42,8 @@ Build lokal selalu bernama **Gitok Dev** dan terpisah dari Gitok yang terpasang.
 | --- | --- | --- | --- |
 | macOS Apple Silicon | Lulus | Lulus | Dipakai dan diuji |
 | macOS Intel | Lulus | Belum dijalankan | Belum diuji |
-| Windows x64 | Baru `gitok-core` | Belum dijalankan | Belum diuji |
-| Linux x64 | Baru `gitok-core` | Belum dijalankan | Belum diuji |
+| Windows x64 | Lulus | Lulus | Jendela terbuka di CI, belum dipakai sehari-hari |
+| Linux x64 | Lulus | Lulus | Jendela terbuka di CI (X11 dan Wayland), belum dipakai sehari-hari |
 
 ## Dokumentasi
 
