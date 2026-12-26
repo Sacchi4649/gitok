@@ -5,28 +5,14 @@ use std::{
     time::Duration,
 };
 
-use gitok_core::{GitError, Ongoing, RepoStatus};
-use gpui_kit::{
-    AppContext as _, Context, Entity, SharedString, Subscription, Task, Window,
-    component::input::{InputEvent, InputState, TextareaState},
-};
+use gitok_core::{GitError, PushTarget};
+use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::input::InputState};
 
 use crate::{
     app::Gitok,
-    queue::{self, Action, Ending, Job, Kind, LaneKey, Outcome},
+    queue::{Action, Ending, Job, Kind, LaneKey, Outcome},
+    rules,
 };
-
-/// Pesan commit yang sedang ditulis. Disimpan per repo, jadi berpindah ke
-/// submodule lain tidak menghilangkan atau mencampur isinya.
-pub(crate) struct Draft {
-    pub(crate) input: Entity<TextareaState>,
-    _subscription: Subscription,
-}
-
-/// Alasan sebuah tindakan belum bisa dilakukan.
-pub(crate) const NOTHING_STAGED: &str = "Stage a change first";
-pub(crate) const NO_MESSAGE: &str = "Write a commit message first";
-pub(crate) const NOTHING_TO_PUSH: &str = "Every commit is already on the remote";
 
 const PULL_CONFLICTS: &str = "Some files changed both here and on the remote. Fix them in your \
                               editor, mark them as resolved, then commit to finish the pull.";
@@ -35,16 +21,30 @@ const STASH_CONFLICTS: &str = "Some files in this stash also changed on this bra
                                still here; delete it when you no longer need it.";
 
 impl Gitok {
-    /// Alasan `kind` belum bisa dilakukan di `repo`, menurut yang sedang
-    /// berjalan dan keadaan repo yang terakhir dibaca. Dipakai oleh tombol,
-    /// pintasan keyboard, dan [`Self::act`].
+    /// Alasan semua tindakan golongan `kind` belum bisa dilakukan di `repo`,
+    /// menurut yang sedang berjalan dan keadaan repo yang terakhir dibaca.
     pub(crate) fn refusal(&self, repo: &Path, kind: Kind) -> Option<&'static str> {
         self.operations.refusal(repo, kind).or_else(|| {
-            let status = self.workspace.as_ref()?.find(repo)?.status()?;
-            queue::blocked(status, kind)
+            let status = self.project.workspace()?.find(repo)?.status()?;
+            rules::blocked(status, kind)
         })
     }
 
+    /// Alasan `action` ini belum bisa dilakukan di `repo`. Dipakai oleh tombol,
+    /// pintasan keyboard, dan [`Self::act`], supaya ketiganya selalu sama.
+    pub(crate) fn refusal_of(&self, repo: &Path, action: &Action) -> Option<&'static str> {
+        self.refusal(repo, action.kind()).or_else(|| {
+            let status = self.project.workspace()?.find(repo)?.status()?;
+            let is_shown = self.navigation.repo().is_some_and(|shown| shown == repo);
+            let listing = self.navigation.tab.listing.as_ref();
+            let listing = listing
+                .filter(|_| is_shown)
+                .and_then(|all| all.as_ref().ok());
+            rules::incomplete(status, listing, action)
+        })
+    }
+
+    /// Terima `action`, atau jelaskan mengapa belum bisa.
     pub(crate) fn act(
         &mut self,
         repo: PathBuf,
@@ -52,7 +52,7 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(reason) = self.refusal(&repo, action.kind()) {
+        if let Some(reason) = self.refusal_of(&repo, &action) {
             // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
             if !self.operations.is_doing(&repo, action.kind()) {
                 self.report(&repo, format!("{reason}."));
@@ -62,6 +62,19 @@ impl Gitok {
         }
         self.error = None;
         self.start(repo, action, window, cx);
+    }
+
+    /// Seperti [`Self::act`], di repo yang sedang ditampilkan. `None` berarti
+    /// isi tabnya belum selesai dibaca.
+    pub(crate) fn act_here(
+        &mut self,
+        action: Option<Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(repo), Some(action)) = (self.navigation.repo().cloned(), action) {
+            self.act(repo, action, window, cx);
+        }
     }
 
     /// Kerjakan `action` yang sudah diizinkan, sekarang atau setelah gilirannya.
@@ -107,7 +120,7 @@ impl Gitok {
         let repo = &job.repo;
         let finished = self.operations.finish(lane, Ending::from(&result));
         if finished.is_idle {
-            self.refresh(cx);
+            self.refresh(window, cx);
         }
         let problem = match result {
             Ok(Outcome::Done | Outcome::Pulled(_)) => {
@@ -116,10 +129,8 @@ impl Gitok {
             }
             Ok(Outcome::StashConflicts) => Some(STASH_CONFLICTS.to_owned()),
             Ok(Outcome::PullConflicts(message)) => {
-                let input = self.draft(repo, window, cx);
-                if input.read(cx).value().trim().is_empty() {
-                    input.update(cx, |input, cx| input.set_value(message, window, cx));
-                }
+                self.draft(repo, window, cx);
+                self.drafts.suggest(repo, &message, window, cx);
                 Some(PULL_CONFLICTS.to_owned())
             }
             Err(error) => Some(error.to_string()),
@@ -162,13 +173,7 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) {
         match action {
-            Action::Commit { .. } => {
-                if let Some(draft) = self.drafts.get(repo) {
-                    draft
-                        .input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                }
-            }
+            Action::Commit { message, .. } => self.drafts.committed(repo, message, window, cx),
             Action::CreateBranch(name) => clear(&self.branch_name, name, window, cx),
             Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
             Action::Stash(message) => clear(&self.stash_message, message, window, cx),
@@ -179,15 +184,17 @@ impl Gitok {
 
     /// Tampilkan masalah di `repo`, yang belum tentu repo yang sedang dilihat.
     fn report(&mut self, repo: &Path, text: String) {
-        self.error = Some(if self.selected.as_deref() == Some(repo) {
-            text.into()
-        } else {
-            format!("{}: {text}", self.repo_name(repo)).into()
-        });
+        self.error = Some(
+            if self.navigation.repo().is_some_and(|shown| shown == repo) {
+                text.into()
+            } else {
+                format!("{}: {text}", self.repo_name(repo)).into()
+            },
+        );
     }
 
     pub(crate) fn repo_name(&self, repo: &Path) -> String {
-        match self.workspace.as_ref().and_then(|all| all.find(repo)) {
+        match self.project.workspace().and_then(|all| all.find(repo)) {
             Some(repo) => repo.name(),
             // Proyek lain sudah dibuka selagi menunggu.
             None => repo.file_name().unwrap_or_default().display().to_string(),
@@ -199,17 +206,34 @@ impl Gitok {
         self.operations.is_doing(repo, Kind::Commit)
     }
 
+    /// Yang akan dikirim oleh Push All, sesuai urutannya.
+    pub(crate) fn push_all_targets(&self) -> Vec<(PathBuf, PushTarget)> {
+        let targets = self.project.workspace().map(|all| all.push_targets());
+        let targets = targets.unwrap_or_default().into_iter();
+        targets
+            .map(|(repo, target)| (repo.path.clone(), target))
+            .collect()
+    }
+
+    /// Repo pertama yang belum bisa dikirim, dan alasannya.
+    pub(crate) fn push_all_refusal<'a>(
+        &self,
+        targets: &'a [(PathBuf, PushTarget)],
+    ) -> Option<(&'a Path, &'static str)> {
+        targets.iter().find_map(|(repo, target)| {
+            let reason = self.refusal_of(repo, &Action::Push(target.clone()))?;
+            Some((repo.as_path(), reason))
+        })
+    }
+
     pub(crate) fn push_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = match &self.workspace {
-            Some(workspace) => workspace
-                .push_targets()
-                .into_iter()
-                .map(|(repo, target)| (repo.path.clone(), target))
-                .collect::<Vec<_>>(),
-            None => return,
-        };
-        let is_refused = |(repo, _): &(PathBuf, _)| self.refusal(repo, Kind::Push).is_some();
-        if targets.iter().any(is_refused) {
+        let targets = self.push_all_targets();
+        if let Some((repo, reason)) = self.push_all_refusal(&targets) {
+            // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
+            if self.operations.pushing_all().is_none() {
+                self.report(repo, format!("{reason}."));
+                cx.notify();
+            }
             return;
         }
         self.error = None;
@@ -218,77 +242,23 @@ impl Gitok {
         }
     }
 
-    pub(crate) fn draft(
-        &mut self,
-        repo: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<TextareaState> {
-        if let Some(draft) = self.drafts.get(repo) {
-            return draft.input.clone();
-        }
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(1, 6).placeholder(
-                if cfg!(target_os = "macos") {
-                    "Commit message (⌘↩ to commit)"
-                } else {
-                    "Commit message (Ctrl+Enter to commit)"
-                },
-            )
-        });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            match event {
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.commit(window, cx),
-                // Tombol Commit bergantung pada isinya.
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }
-        });
-        self.drafts.insert(
-            repo.to_owned(),
-            Draft {
-                input: input.clone(),
-                _subscription: subscription,
-            },
-        );
-        input
-    }
-
-    /// Pesan yang siap di-commit di repo terpilih, atau alasan belum bisa.
-    pub(crate) fn ready_to_commit(&self, cx: &Context<Self>) -> Result<SharedString, &'static str> {
-        let Some(status) = self.selected_repo().and_then(|repo| repo.status()) else {
-            return Err(NOTHING_STAGED);
-        };
-        if let Some(reason) = queue::blocked(status, Kind::Commit) {
-            return Err(reason);
-        }
-        if status.staged.is_empty() && !is_ready_without_changes(status) {
-            return Err(NOTHING_STAGED);
-        }
-        self.selected
-            .as_ref()
-            .and_then(|repo| self.drafts.get(repo))
-            .map(|draft| draft.input.read(cx).value())
-            .filter(|message| !message.trim().is_empty())
-            .ok_or(NO_MESSAGE)
+    /// Commit di repo yang sedang ditampilkan, menurut yang tertulis sekarang.
+    pub(crate) fn new_commit(&self, cx: &App) -> Option<Action> {
+        let repo = self.selected_repo()?;
+        Some(Action::Commit {
+            message: self.drafts.message(&repo.path, cx).to_string(),
+            during: repo.status()?.ongoing,
+        })
     }
 
     pub(crate) fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Ok(message), Some(repo)) = (self.ready_to_commit(cx), self.selected_repo()) {
-            let action = Action::Commit {
-                message: message.to_string(),
-                during: repo.status().and_then(|status| status.ongoing),
-            };
-            self.act(repo.path.clone(), action, window, cx);
-        }
+        self.act_here(self.new_commit(cx), window, cx);
     }
 }
 
-/// Merge tetap perlu di-commit walau hasilnya tidak mengubah apa pun.
-pub(crate) fn is_ready_without_changes(status: &RepoStatus) -> bool {
-    status.conflicts.is_empty() && status.ongoing == Some(Ongoing::Merge)
+/// Nama yang sedang ditulis di `input`.
+pub(crate) fn typed(input: &Entity<InputState>, cx: &App) -> String {
+    input.read(cx).value().trim().to_owned()
 }
 
 /// Perbarui lamanya setiap detik, selama ada yang cukup lama untuk disebut.
@@ -315,7 +285,7 @@ fn watch_time(cx: &mut Context<Gitok>) -> Task<()> {
 
 /// Kosongkan kotak nama setelah dipakai, kecuali isinya sudah diganti lagi.
 fn clear(input: &Entity<InputState>, name: &str, window: &mut Window, cx: &mut Context<Gitok>) {
-    if input.read(cx).value().trim() == name {
+    if typed(input, cx) == name {
         input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 }

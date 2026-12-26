@@ -5,12 +5,6 @@ use gpui_kit::{Context, Window};
 
 use crate::{app::Gitok, dialog::Question, queue::Action, trash};
 
-const MOVE_TO_TRASH: &str = if cfg!(windows) {
-    "Move to Recycle Bin"
-} else {
-    "Move to Trash"
-};
-
 impl Gitok {
     /// Buang perubahan satu file.
     pub(crate) fn discard_file(
@@ -19,7 +13,7 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.selected.clone() else {
+        let Some(repo) = self.navigation.repo().cloned() else {
             return;
         };
         let action = Action::Discard(vec![change.clone()]);
@@ -40,7 +34,7 @@ impl Gitok {
             .and_then(|repo| repo.status())
             .map(|status| discardable(&status.unstaged))
             .unwrap_or_default();
-        let (Some(repo), false) = (self.selected.clone(), changes.is_empty()) else {
+        let (Some(repo), false) = (self.navigation.repo().cloned(), changes.is_empty()) else {
             return;
         };
         let question = question(&changes, self.staged());
@@ -54,7 +48,7 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.selected.clone() else {
+        let Some(repo) = self.navigation.repo().cloned() else {
             return;
         };
         let count = |sign| {
@@ -115,7 +109,7 @@ fn question(changes: &[Change], staged: &[Change]) -> Question {
                      back from the {}.",
                     trash::NAME
                 ),
-                button: MOVE_TO_TRASH,
+                button: trash::MOVE,
             };
         }
         let version = if staged.iter().any(|other| other.path == change.path) {

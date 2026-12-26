@@ -1,0 +1,133 @@
+//! Alasan sebuah tindakan belum bisa dilakukan, menurut keadaan reponya dan isi
+//! tindakan itu sendiri. Tombol, pintasan keyboard, dan penerimaan tindakan
+//! memakai aturan yang sama lewat `Gitok::refusal_of`.
+//!
+//! Aturan tentang tindakan lain yang belum selesai ada di [`crate::queue`].
+
+use gitok_core::{Ongoing, RepoStatus, Worktree};
+
+use crate::{
+    listing::Listing,
+    queue::{Action, Kind},
+};
+
+const HAS_CONFLICTS: &str = "Resolve the conflicts first";
+const NOTHING_STAGED: &str = "Stage a change first";
+const NO_MESSAGE: &str = "Write a commit message first";
+const NOTHING_TO_PUSH: &str = "Every commit is already on the remote";
+const NO_BRANCH_NAME: &str = "Type a name for the new branch first";
+const BRANCH_EXISTS: &str = "This branch already exists. Switch to it instead";
+const NO_WORKTREE_BRANCH: &str = "Type a branch name first";
+const WORKTREE_NEEDS_COMMIT: &str = "Make a first commit before adding worktrees";
+const STASH_NEEDS_COMMIT: &str = "Make a first commit before stashing";
+const NOTHING_TO_STASH: &str = "There is nothing to stash";
+
+/// Alasan yang berlaku untuk semua tindakan golongan `kind` di repo ini.
+pub(crate) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
+    if !matches!(
+        kind,
+        Kind::Commit | Kind::Checkout | Kind::Pull | Kind::Stash
+    ) {
+        return None;
+    }
+    if !status.conflicts.is_empty() {
+        return Some(HAS_CONFLICTS);
+    }
+    let ongoing = status
+        .ongoing
+        .filter(|ongoing| kind != Kind::Commit || !ongoing.allows_commit())?;
+    Some(match ongoing {
+        Ongoing::Merge => "Commit to finish the merge first",
+        Ongoing::Rebase => "Finish the rebase in a terminal first",
+        Ongoing::Patches => "Finish applying the patches in a terminal first",
+        Ongoing::CherryPick { is_paused: false } => "Commit to finish the cherry-pick first",
+        Ongoing::CherryPick { is_paused: true } => "Finish the cherry-pick in a terminal first",
+        Ongoing::Revert { is_paused: false } => "Commit to finish the revert first",
+        Ongoing::Revert { is_paused: true } => "Finish the revert in a terminal first",
+    })
+}
+
+/// Alasan `action` sendiri belum lengkap atau tidak ada gunanya. `listing`
+/// adalah isi tab yang terbuka, bila milik repo ini.
+pub(crate) fn incomplete(
+    status: &RepoStatus,
+    listing: Option<&Listing>,
+    action: &Action,
+) -> Option<&'static str> {
+    let has_commits = status.branch.oid.is_some();
+    match action {
+        Action::Commit { message, .. } => first([
+            (
+                status.staged.is_empty() && !is_ready_without_changes(status),
+                NOTHING_STAGED,
+            ),
+            (message.trim().is_empty(), NO_MESSAGE),
+        ]),
+        Action::Push(_) => first([(
+            status.branch.upstream.is_some() && status.branch.ahead == 0,
+            NOTHING_TO_PUSH,
+        )]),
+        Action::CreateBranch(name) => {
+            let exists = match listing {
+                Some(Listing::Branches(all)) => all.iter().any(|other| other.local_name() == name),
+                _ => false,
+            };
+            first([(name.is_empty(), NO_BRANCH_NAME), (exists, BRANCH_EXISTS)])
+        }
+        Action::AddWorktree { branch, .. } => first([
+            (!has_commits, WORKTREE_NEEDS_COMMIT),
+            (branch.is_empty(), NO_WORKTREE_BRANCH),
+        ]),
+        Action::RemoveWorktree(path) => {
+            let found = match listing {
+                Some(Listing::Worktrees(all)) => all.entries.iter().find(|one| one.path == *path),
+                _ => None,
+            };
+            found.and_then(kept)
+        }
+        Action::Stash(_) => first([
+            (!has_commits, STASH_NEEDS_COMMIT),
+            (stashable(status) == 0, NOTHING_TO_STASH),
+        ]),
+        _ => None,
+    }
+}
+
+/// Alasan pertama yang berlaku.
+fn first<const N: usize>(reasons: [(bool, &'static str); N]) -> Option<&'static str> {
+    let (_, reason) = reasons.into_iter().find(|(applies, _)| *applies)?;
+    Some(reason)
+}
+
+/// Alasan `worktree` tidak bisa dihapus.
+pub(crate) fn kept(worktree: &Worktree) -> Option<&'static str> {
+    if worktree.is_main {
+        Some("The main folder of a repository cannot be removed")
+    } else if worktree.is_current {
+        Some("This worktree is open now")
+    } else if worktree.is_locked {
+        Some("This worktree is locked")
+    } else {
+        None
+    }
+}
+
+/// Merge tetap perlu di-commit walau hasilnya tidak mengubah apa pun.
+pub(crate) fn is_ready_without_changes(status: &RepoStatus) -> bool {
+    status.conflicts.is_empty() && status.ongoing == Some(Ongoing::Merge)
+}
+
+/// Jumlah perubahan yang akan disisihkan. Pointer submodule yang belum
+/// di-stage tidak ikut.
+pub(crate) fn stashable(status: &RepoStatus) -> usize {
+    let unstaged = status.unstaged.iter();
+    // File yang sebagian di-stage muncul di kedua daftar.
+    status.staged.len()
+        + unstaged
+            .filter(|change| !change.is_submodule)
+            .filter(|change| status.staged.iter().all(|other| other.path != change.path))
+            .count()
+}
+
+#[cfg(test)]
+mod tests;

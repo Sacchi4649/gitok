@@ -1,7 +1,5 @@
 //! Tab Stashes: perubahan yang disisihkan di repo terpilih.
 
-use std::path::Path;
-
 use gitok_core::{RepoNode, RepoStatus, Stash};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
@@ -18,20 +16,10 @@ use crate::{
     components::{Pressable as _, ROW, blank, button, counted, hint, icon_button, primary_button},
     dialog::Question,
     listing::Listing,
+    operations::typed,
     queue::{Action, Kind},
+    rules,
 };
-
-/// Jumlah perubahan yang akan disisihkan. Pointer submodule yang belum
-/// di-stage tidak ikut.
-fn stashable(status: &RepoStatus) -> usize {
-    let unstaged = status.unstaged.iter();
-    // File yang sebagian di-stage muncul di kedua daftar.
-    status.staged.len()
-        + unstaged
-            .filter(|change| !change.is_submodule)
-            .filter(|change| status.staged.iter().all(|other| other.path != change.path))
-            .count()
-}
 
 pub(crate) fn title(stash: &Stash) -> String {
     match &stash.message {
@@ -49,40 +37,16 @@ pub(crate) fn origin(stash: &Stash) -> String {
 }
 
 impl Gitok {
-    /// Alasan perubahan di repo ini belum bisa disisihkan.
-    fn stash_refusal(&self, repo: &Path, status: &RepoStatus) -> Option<&'static str> {
-        if let Some(reason) = self.refusal(repo, Kind::Stash) {
-            Some(reason)
-        } else if status.branch.oid.is_none() {
-            Some("Make a first commit before stashing")
-        } else if stashable(status) == 0 {
-            Some("There is nothing to stash")
-        } else {
-            None
-        }
+    fn new_stash(&self, cx: &App) -> Action {
+        Action::Stash(typed(&self.stash_message, cx))
     }
 
     pub(crate) fn create_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let message = self.stash_message.read(cx).value().trim().to_owned();
-        let Some(repo) = self.selected_repo() else {
-            return;
-        };
-        let refused = repo
-            .status()
-            .is_none_or(|status| self.stash_refusal(&repo.path, status).is_some());
-        if !refused {
-            self.act(repo.path.clone(), Action::Stash(message), window, cx);
-        }
-    }
-
-    fn use_stash(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(repo) = self.selected.clone() {
-            self.act(repo, action, window, cx);
-        }
+        self.act_here(Some(self.new_stash(cx)), window, cx);
     }
 
     fn confirm_drop(&mut self, stash: &Stash, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.selected.clone() else {
+        let Some(repo) = self.navigation.repo().cloned() else {
             return;
         };
         let name = match &stash.message {
@@ -100,44 +64,28 @@ impl Gitok {
         self.confirm(question, repo, action, window, cx);
     }
 
-    /// Hilangkan dari layar tanpa menunggu daftarnya dibaca ulang, supaya
-    /// tidak bisa dipakai lagi.
-    pub(crate) fn forget_stash(&mut self, stash: &Stash) {
-        if let Some(Ok(Listing::Stashes(all))) = &mut self.listing {
-            let left = all.iter().filter(|other| *other != stash).cloned();
-            *all = left.collect::<Vec<_>>().into();
-        }
-        if self
-            .commit
-            .as_ref()
-            .is_some_and(|opened| opened.stash.as_ref() == Some(stash))
-        {
-            self.commit = None;
-            self.opened = None;
-        }
-    }
-
     pub(crate) fn render_stashes(
         &self,
         repo: &RepoNode,
         status: &RepoStatus,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(opened) = &self.commit {
+        let tab = &self.navigation.tab;
+        if let Some(opened) = &tab.commit {
             return self.render_commit(opened, cx);
         }
-        let all = match &self.listing {
+        let all = match &tab.listing {
             Some(Ok(Listing::Stashes(all))) => all.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
             _ => return div().into_any_element(),
         };
-        let refusal = self.stash_refusal(&repo.path, status);
+        let refusal = self.refusal_of(&repo.path, &self.new_stash(cx));
         let enabled = refusal.is_none();
         let create = counted(
             primary_button("create", "Stash changes", enabled, cx).when(enabled, |this| {
                 this.on_click(cx.listener(|this, _, window, cx| this.create_stash(window, cx)))
             }),
-            stashable(status),
+            rules::stashable(status),
         );
         let blocked = self.refusal(&repo.path, Kind::Stash);
         let owner = cx.entity().downgrade();
@@ -160,9 +108,9 @@ impl Gitok {
                             .collect()
                     })
                     .size_full()
-                    .track_scroll(&self.listing_scroll),
+                    .track_scroll(&tab.listing_scroll),
                 )
-                .child(Scrollbar::vertical(&self.listing_scroll))
+                .child(Scrollbar::vertical(&tab.listing_scroll))
                 .into_any_element()
         };
         v_flex()
@@ -195,7 +143,7 @@ impl Gitok {
 
     /// Tombol untuk stash yang sedang dibuka.
     pub(crate) fn render_stash_buttons(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
-        let selected = self.selected.as_ref();
+        let selected = self.navigation.repo();
         let blocked = selected.and_then(|repo| self.refusal(repo, Kind::Stash));
         stash_buttons(stash, blocked, &cx.entity().downgrade(), cx)
     }
@@ -216,7 +164,7 @@ fn stash_buttons(
                     // Barisnya sendiri juga bisa ditekan.
                     cx.stop_propagation();
                     let _ = owner.update(cx, |this, cx| {
-                        this.use_stash(action(stash.clone()), window, cx);
+                        this.act_here(Some(action(stash.clone())), window, cx);
                     });
                 })
             });
@@ -304,38 +252,4 @@ fn render_row(
             let _ = opener.update(cx, |this, cx| this.open_stash(target.clone(), cx));
         })
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use gitok_core::{Branch, Change, ChangeKind, Head};
-
-    use super::*;
-
-    #[test]
-    fn a_partly_staged_file_counts_once() {
-        let change = |path: &str, is_submodule| Change {
-            path: path.into(),
-            kind: ChangeKind::Modified,
-            original: None,
-            is_submodule,
-            snapshot: Default::default(),
-        };
-        let status = RepoStatus {
-            branch: Branch {
-                head: Head::Detached,
-                oid: None,
-                upstream: None,
-                has_remote: false,
-                ahead: 0,
-                behind: 0,
-            },
-            conflicts: Vec::new(),
-            staged: vec![change("a", false), change("modul", true)],
-            unstaged: vec![change("a", false), change("b", false), change("lain", true)],
-            ongoing: None,
-            lock: None,
-        };
-        assert_eq!(stashable(&status), 3);
-    }
 }

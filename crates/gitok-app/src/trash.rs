@@ -12,6 +12,12 @@ pub(crate) const NAME: &str = if cfg!(windows) {
     "Trash"
 };
 
+pub(crate) const MOVE: &str = if cfg!(windows) {
+    "Move to Recycle Bin"
+} else {
+    "Move to Trash"
+};
+
 pub(crate) struct SystemTrash;
 
 impl gitok_core::Trash for SystemTrash {

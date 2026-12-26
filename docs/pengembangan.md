@@ -70,7 +70,16 @@ cargo run -p gitok-app -- --check-window /path/ke/proyek
 | `crates/gitok-app` | Jendela, interaksi, antrean, dan integrasi OS |
 | `scripts` | Pembuatan paket rilis |
 
-Alasan di balik susunan ini ada di [keputusan arsitektur](keputusan.md).
+Alasan di balik susunan ini ada di [keputusan arsitektur](keputusan.md). Beberapa
+hal hanya boleh ditulis di satu tempat:
+
+- Kode khusus OS di core: `paths.rs` untuk nama file dan `environment.rs` untuk
+  menjalankan proses. Di aplikasi: `window.rs`, `shortcuts.rs`, `termination.rs`,
+  dan `trash.rs`.
+- Alasan sebuah tindakan ditolak: `rules.rs` menurut keadaan repo, dan `queue.rs`
+  menurut tindakan lain yang belum selesai.
+- Repo dan tab yang sedang dilihat: `navigation.rs`. Isi tab ikut dibuang saat
+  berpindah, jadi simpan yang hanya berlaku di satu tab di dalam `Tab`.
 
 Teks antarmuka dan pesan galat ditulis dalam bahasa Inggris. Komentar kode dan
 dokumentasi ditulis dalam bahasa Indonesia.

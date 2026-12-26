@@ -15,6 +15,7 @@ use crate::{
     app::Gitok,
     components::{ROW, blank, button, hint, primary_button},
     listing::Listing,
+    operations::typed,
     queue::{Action, Kind},
 };
 
@@ -42,44 +43,25 @@ fn rows(all: &[BranchEntry], filter: &str) -> Vec<Row> {
     rows
 }
 
-/// Alasan branch `name` belum bisa dibuat.
-fn refusal(all: &[BranchEntry], name: &str) -> Option<&'static str> {
-    if name.is_empty() {
-        Some("Type a name for the new branch first")
-    } else if all.iter().any(|branch| branch.local_name() == name) {
-        Some("This branch already exists. Switch to it instead")
-    } else {
-        None
-    }
-}
-
 impl Gitok {
-    fn all_branches(&self) -> Option<&[BranchEntry]> {
-        match &self.listing {
-            Some(Ok(Listing::Branches(all))) => Some(all),
-            _ => None,
-        }
+    fn new_branch(&self, cx: &App) -> Action {
+        Action::CreateBranch(typed(&self.branch_name, cx))
     }
 
     pub(crate) fn create_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.branch_name.read(cx).value().trim().to_owned();
-        let (Some(repo), Some(all)) = (self.selected.clone(), self.all_branches()) else {
-            return;
-        };
-        if refusal(all, &name).is_none() {
-            self.act(repo, Action::CreateBranch(name), window, cx);
-        }
+        self.act_here(Some(self.new_branch(cx)), window, cx);
     }
 
     pub(crate) fn render_branches(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
-        let all = match &self.listing {
+        let tab = &self.navigation.tab;
+        let all = match &tab.listing {
             Some(Ok(Listing::Branches(all))) => all.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
             _ => return div().into_any_element(),
         };
-        let name = self.branch_name.read(cx).value().trim().to_owned();
+        let name = typed(&self.branch_name, cx);
         let blocked = self.refusal(&repo.path, Kind::Checkout);
-        let refusal = blocked.or_else(|| refusal(&all, &name));
+        let refusal = self.refusal_of(&repo.path, &self.new_branch(cx));
         let enabled = refusal.is_none();
         let create = primary_button("create", "Create branch", enabled, cx).when(enabled, |this| {
             this.on_click(cx.listener(|this, _, window, cx| this.create_branch(window, cx)))
@@ -105,9 +87,9 @@ impl Gitok {
                             .collect()
                     })
                     .size_full()
-                    .track_scroll(&self.listing_scroll),
+                    .track_scroll(&tab.listing_scroll),
                 )
-                .child(Scrollbar::vertical(&self.listing_scroll))
+                .child(Scrollbar::vertical(&tab.listing_scroll))
                 .into_any_element()
         };
         v_flex()
@@ -188,9 +170,7 @@ fn render_row(
         let switch = button("switch", "Switch", enabled, cx).when(enabled, |this| {
             this.on_click(move |_, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    if let Some(repo) = this.selected.clone() {
-                        this.act(repo, Action::Switch(target.clone()), window, cx);
-                    }
+                    this.act_here(Some(Action::Switch(target.clone())), window, cx);
                 });
             })
         });
@@ -262,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_filters_and_must_be_new() {
+    fn the_name_filters_the_list() {
         let all = [
             branch("main", false),
             branch("Fitur/a", false),
@@ -278,10 +258,5 @@ mod tests {
                 Row::Branch(all[2].clone()),
             ]
         );
-        assert!(refusal(&all, "").is_some());
-        assert!(refusal(&all, "main").is_some());
-        // Membuatnya dari commit ini akan bertabrakan dengan yang di remote.
-        assert!(refusal(&all, "fitur/b").is_some());
-        assert!(refusal(&all, "fitur").is_none());
     }
 }

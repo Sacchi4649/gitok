@@ -10,8 +10,8 @@ use std::{
 };
 
 use gitok_core::{
-    BranchEntry, Cancel, Change, GitError, Hunk, Ongoing, Pulled, PushTarget, RepoNode, RepoStatus,
-    Restored, Stash,
+    BranchEntry, Cancel, Change, GitError, Hunk, Ongoing, Pulled, PushTarget, RepoNode, Restored,
+    Stash,
 };
 
 use crate::trash::SystemTrash;
@@ -172,34 +172,8 @@ impl Kind {
     }
 }
 
-pub(crate) const HAS_CONFLICTS: &str = "Resolve the conflicts first";
 const IS_CLOSING: &str = "Gitok is about to quit";
 const IN_PUSH_ALL: &str = "Wait for Push all to finish";
-
-/// Alasan `kind` tidak bisa dilakukan pada repo dengan keadaan ini.
-pub(crate) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
-    if !matches!(
-        kind,
-        Kind::Commit | Kind::Checkout | Kind::Pull | Kind::Stash
-    ) {
-        return None;
-    }
-    if !status.conflicts.is_empty() {
-        return Some(HAS_CONFLICTS);
-    }
-    let ongoing = status
-        .ongoing
-        .filter(|ongoing| kind != Kind::Commit || !ongoing.allows_commit())?;
-    Some(match ongoing {
-        Ongoing::Merge => "Commit to finish the merge first",
-        Ongoing::Rebase => "Finish the rebase in a terminal first",
-        Ongoing::Patches => "Finish applying the patches in a terminal first",
-        Ongoing::CherryPick { is_paused: false } => "Commit to finish the cherry-pick first",
-        Ongoing::CherryPick { is_paused: true } => "Finish the cherry-pick in a terminal first",
-        Ongoing::Revert { is_paused: false } => "Commit to finish the revert first",
-        Ongoing::Revert { is_paused: true } => "Finish the revert in a terminal first",
-    })
-}
 
 impl Action {
     pub(crate) fn kind(&self) -> Kind {
@@ -224,11 +198,10 @@ impl Action {
         }
     }
 
-    /// Menghentikan yang lain bisa meninggalkan file setengah jadi. Commit di
-    /// Windows pun begitu: git di sana tidak sempat menghapus kuncinya.
+    /// Menghentikan yang lain bisa meninggalkan file setengah jadi.
     fn can_cancel(&self) -> bool {
         let kind = self.kind();
-        kind.uses_remote() || cfg!(unix) && kind == Kind::Commit
+        kind.uses_remote() || gitok_core::CAN_CANCEL_COMMIT && kind == Kind::Commit
     }
 
     fn run(&self, repo: &Path, cancel: &Cancel) -> Result<Outcome, GitError> {

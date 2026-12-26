@@ -19,8 +19,7 @@ use crate::{
     app::Gitok,
     channel,
     components::{Pressable as _, ROW, button, hint},
-    queue::Kind,
-    updates,
+    updates, window,
 };
 
 impl Gitok {
@@ -30,8 +29,7 @@ impl Gitok {
             .map(|version| updates::marker(version, cx).into_any_element());
         v_flex()
             .size_full()
-            // Ruang untuk tombol jendela macOS.
-            .pt(px(38.))
+            .pt(window::SIDEBAR_TOP)
             .pb_4()
             .px_2()
             .gap(px(2.))
@@ -85,27 +83,28 @@ impl Gitok {
                 ))
                 .into_any_element()
         } else {
-            let workspace = self.workspace.as_ref()?;
-            let targets = workspace.push_targets();
+            let workspace = self.project.workspace()?;
+            let targets = self.push_all_targets();
             if workspace.repos.len() < 2 || targets.is_empty() {
                 return None;
             }
-            let blocked = targets
-                .iter()
-                .find_map(|(repo, _)| self.refusal(&repo.path, Kind::Push));
+            let blocked = self.push_all_refusal(&targets);
             let label = format!("Push all ({})", targets.len());
-            let order = targets.iter().map(|(repo, _)| repo.name());
-            let tip = format!(
-                "Submodules first: {}",
-                order.collect::<Vec<_>>().join(", then ")
-            );
+            let order = targets.iter().map(|(repo, _)| self.repo_name(repo));
+            let tip = match blocked {
+                Some((repo, reason)) => format!("{}: {reason}", self.repo_name(repo)),
+                None => format!(
+                    "Submodules first: {}",
+                    order.collect::<Vec<_>>().join(", then ")
+                ),
+            };
             let button = outlined("push-all", label, blocked.is_none())
                 .truncate()
                 .text_center()
                 .when(blocked.is_none(), |this| {
                     this.on_click(cx.listener(|this, _, window, cx| this.push_all(window, cx)))
                 });
-            hint(button, blocked.map_or(tip, str::to_owned)).into_any_element()
+            hint(button, tip).into_any_element()
         };
         Some(
             div()
@@ -119,11 +118,11 @@ impl Gitok {
 
     fn render_repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let repos = self
-            .workspace
-            .as_ref()
+            .project
+            .workspace()
             .map(|workspace| workspace.repos.clone())
             .unwrap_or_default();
-        let selected = self.selected.clone();
+        let selected = self.navigation.repo().cloned();
         let owner = cx.entity().downgrade();
         let busy = repos
             .iter()
@@ -158,8 +157,8 @@ impl Gitok {
     /// Letak proyek dan versi aplikasi. Tingginya tetap selama memuat ulang.
     fn render_project(&self, cx: &App) -> impl IntoElement {
         let path = self
-            .workspace
-            .as_ref()
+            .project
+            .workspace()
             .map(|workspace| short_path(&workspace.root().path));
         v_flex()
             .flex_none()
@@ -173,7 +172,7 @@ impl Gitok {
                     path,
                 ))
             })
-            .child(if self.loading {
+            .child(if self.project.is_reading() {
                 "Refreshing..."
             } else {
                 concat!("Version ", env!("CARGO_PKG_VERSION"))

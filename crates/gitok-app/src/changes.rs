@@ -23,9 +23,9 @@ use crate::{
     components::{self, Pressable as _, ROW, blank, hint, icon_button, link, row_hint},
     diff::Source,
     discard::discardable,
-    operations::is_ready_without_changes,
     queue::Action,
     repositories::drift_label,
+    rules::is_ready_without_changes,
 };
 
 const DETACHED: &str = "HEAD is detached. Commits made here belong to no branch and are easy to \
@@ -199,10 +199,11 @@ impl Gitok {
         status: &RepoStatus,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = rows(repo, status, |path| self.workspace.as_ref()?.find(path));
+        let rows = rows(repo, status, |path| self.project.workspace()?.find(path));
         let owner = cx.entity().downgrade();
-        let opened = self
-            .opened
+        let tab = &self.navigation.tab;
+        let opened = tab
+            .file
             .as_ref()
             .map(|opened| (opened.source.clone(), opened.change.path.clone()));
         let list = div()
@@ -216,9 +217,9 @@ impl Gitok {
                         .collect()
                 })
                 .size_full()
-                .track_scroll(&self.changes_scroll),
+                .track_scroll(&tab.changes_scroll),
             )
-            .child(Scrollbar::vertical(&self.changes_scroll));
+            .child(Scrollbar::vertical(&tab.changes_scroll));
         self.render_files(list.into_any_element(), cx)
     }
 
@@ -229,7 +230,7 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(parent) = self.selected.clone() else {
+        let Some(parent) = self.navigation.repo().cloned() else {
             return;
         };
         for path in paths {
@@ -250,7 +251,7 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(repo) = self.selected.clone() {
+        if let Some(repo) = self.navigation.repo().cloned() {
             let action = match area {
                 Area::Staged => Action::Unstage(changes),
                 Area::Conflicts | Area::Unstaged => Action::Stage(changes),
@@ -395,8 +396,8 @@ fn render_row(
                     let _ = owner.update(cx, |this, cx| {
                         // Submodule yang dihapus tidak lagi punya node.
                         if this
-                            .workspace
-                            .as_ref()
+                            .project
+                            .workspace()
                             .is_some_and(|workspace| workspace.find(&repo).is_some())
                         {
                             this.select(repo.clone(), window, cx);

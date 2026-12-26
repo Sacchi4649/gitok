@@ -1,0 +1,100 @@
+//! Pesan commit yang sedang ditulis. Disimpan per repo, jadi berpindah ke
+//! submodule lain tidak menghilangkan atau mencampur isinya.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, SharedString, Subscription, Window,
+    component::input::{InputEvent, TextareaState},
+};
+
+use crate::{app::Gitok, shortcuts};
+
+#[derive(Default)]
+pub(crate) struct Drafts(HashMap<PathBuf, Draft>);
+
+struct Draft {
+    input: Entity<TextareaState>,
+    _subscription: Subscription,
+}
+
+impl Drafts {
+    /// Yang tertulis untuk `repo` saat ini.
+    pub(crate) fn message(&self, repo: &Path, cx: &App) -> SharedString {
+        let draft = self.0.get(repo);
+        draft.map_or_else(SharedString::default, |draft| draft.input.read(cx).value())
+    }
+
+    /// Kosongkan pesan yang baru saja di-commit di `repo`. Yang sudah diganti
+    /// dengan tulisan lain dibiarkan.
+    pub(crate) fn committed(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {
+        self.replace(repo, |written| written == message, "", window, cx);
+    }
+
+    /// Tawarkan pesan untuk `repo`, kecuali pengguna sudah menulis sendiri.
+    pub(crate) fn suggest(&self, repo: &Path, message: &str, window: &mut Window, cx: &mut App) {
+        self.replace(
+            repo,
+            |written| written.trim().is_empty(),
+            message,
+            window,
+            cx,
+        );
+    }
+
+    fn replace(
+        &self,
+        repo: &Path,
+        may: impl Fn(&str) -> bool,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(draft) = self.0.get(repo)
+            && may(&draft.input.read(cx).value())
+        {
+            let text = text.to_owned();
+            draft
+                .input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+    }
+}
+
+impl Gitok {
+    /// Kotak pesan milik `repo`, dibuat saat pertama kali dibutuhkan.
+    pub(crate) fn draft(
+        &mut self,
+        repo: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        if let Some(draft) = self.drafts.0.get(repo) {
+            return draft.input.clone();
+        }
+        let placeholder = format!(
+            "Commit message ({} to commit)",
+            shortcuts::label(shortcuts::COMMIT)
+        );
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .placeholder(placeholder)
+        });
+        let subscription = cx.subscribe(&input, |_, _, event, cx| {
+            // Tombol Commit bergantung pada isinya.
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        });
+        let draft = Draft {
+            input: input.clone(),
+            _subscription: subscription,
+        };
+        self.drafts.0.insert(repo.to_owned(), draft);
+        input
+    }
+}

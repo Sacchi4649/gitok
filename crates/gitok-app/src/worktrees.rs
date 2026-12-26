@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gitok_core::{RepoNode, RepoStatus, Worktree};
+use gitok_core::{RepoNode, Worktree};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
@@ -18,31 +18,33 @@ use crate::{
     components::{ROW, blank, button, hint, icon_button, primary_button},
     dialog::Question,
     listing::Listing,
+    operations::typed,
     queue::{Action, Kind},
     repositories::short_path,
+    rules,
 };
 
 impl Gitok {
-    pub(crate) fn create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let branch = self.worktree_name.read(cx).value().trim().to_owned();
-        let (Some(repo), Some(Ok(Listing::Worktrees(all)))) = (self.selected_repo(), &self.listing)
-        else {
-            return;
+    fn new_worktree(&self, cx: &App) -> Option<Action> {
+        let Some(Ok(Listing::Worktrees(all))) = &self.navigation.tab.listing else {
+            return None;
         };
-        let has_commits = repo
-            .status()
-            .is_some_and(|status| status.branch.oid.is_some());
-        if branch.is_empty() || !has_commits {
-            return;
-        }
-        let (repo, path) = (repo.path.clone(), all.path_for(&branch));
-        self.act(repo, Action::AddWorktree { path, branch }, window, cx);
+        let branch = typed(&self.worktree_name, cx);
+        Some(Action::AddWorktree {
+            path: all.path_for(&branch),
+            branch,
+        })
+    }
+
+    pub(crate) fn create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.act_here(self.new_worktree(cx), window, cx);
     }
 
     /// Buka worktree sebagai proyek. Bila itu sebuah submodule, yang dibuka
     /// adalah proyek yang memuatnya.
     fn open_worktree(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+        // Disimpan di tabnya: bila pengguna sudah berpindah, jangan dibuka lagi.
+        self.navigation.tab.opening = cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let project = cx
                 .background_spawn(async move { gitok_core::outermost(&target) })
@@ -50,8 +52,7 @@ impl Gitok {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.open(project, Some(path), window, cx)
             });
-        })
-        .detach();
+        });
     }
 
     /// Folder-nya benar-benar terhapus, jadi tanyakan dulu.
@@ -61,7 +62,7 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.selected.clone() else {
+        let Some(repo) = self.navigation.repo().cloned() else {
             return;
         };
         let folder = short_path(&worktree.path);
@@ -85,28 +86,18 @@ impl Gitok {
         self.confirm(question, repo, action, window, cx);
     }
 
-    pub(crate) fn render_worktrees(
-        &self,
-        repo: &RepoNode,
-        status: &RepoStatus,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let all = match &self.listing {
+    pub(crate) fn render_worktrees(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
+        let tab = &self.navigation.tab;
+        let all = match &tab.listing {
             Some(Ok(Listing::Worktrees(all))) => all.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
             _ => return div().into_any_element(),
         };
-        let branch = self.worktree_name.read(cx).value().trim().to_owned();
+        let branch = typed(&self.worktree_name, cx);
         let blocked = self.refusal(&repo.path, Kind::Worktree);
-        let refusal = if blocked.is_some() {
-            blocked
-        } else if status.branch.oid.is_none() {
-            Some("Make a first commit before adding worktrees")
-        } else if branch.is_empty() {
-            Some("Type a branch name first")
-        } else {
-            None
-        };
+        let refusal = self
+            .new_worktree(cx)
+            .and_then(|action| self.refusal_of(&repo.path, &action));
         let enabled = refusal.is_none();
         let create =
             primary_button("create", "Create worktree", enabled, cx).when(enabled, |this| {
@@ -165,9 +156,9 @@ impl Gitok {
                                 .collect()
                         })
                         .size_full()
-                        .track_scroll(&self.listing_scroll),
+                        .track_scroll(&tab.listing_scroll),
                     )
-                    .child(Scrollbar::vertical(&self.listing_scroll)),
+                    .child(Scrollbar::vertical(&tab.listing_scroll)),
             )
             .into_any_element()
     }
@@ -263,20 +254,17 @@ fn render_row(
                 }),
             )
         })
-        .when(
-            !worktree.is_main && !worktree.is_current && !worktree.is_locked && !busy,
-            |this| {
-                let (owner, target) = (owner.clone(), worktree.clone());
-                this.child(
-                    icon_button("remove", IconName::Trash, "Remove this worktree", cx).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                this.confirm_removal(&target, window, cx);
-                            });
-                        },
-                    ),
-                )
-            },
-        );
+        .when(rules::kept(worktree).is_none() && !busy, |this| {
+            let (owner, target) = (owner.clone(), worktree.clone());
+            this.child(
+                icon_button("remove", IconName::Trash, "Remove this worktree", cx).on_click(
+                    move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.confirm_removal(&target, window, cx);
+                        });
+                    },
+                ),
+            )
+        });
     hint(line, worktree.path.display().to_string()).into_any_element()
 }

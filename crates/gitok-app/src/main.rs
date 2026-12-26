@@ -11,27 +11,31 @@ mod components;
 mod dialog;
 mod diff;
 mod discard;
+mod drafts;
 mod history;
 mod listing;
+mod navigation;
 mod operations;
 mod page;
+mod project;
 mod queue;
 mod repositories;
+mod rules;
+mod shortcuts;
 mod stashes;
 mod termination;
 mod theme;
 mod trash;
 mod updates;
+mod window;
 mod worktrees;
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    App, AppContext as _, KeyBinding, Menu, MenuItem, QuitMode, TaskExt as _, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{App, AppContext as _, QuitMode, TaskExt as _, Window};
 
-use app::{Back, Gitok, OpenFolder, Quit, Refresh};
+use app::Gitok;
+use shortcuts::Quit;
 
 const USAGE: &str = "Usage: gitok [folder]";
 
@@ -72,7 +76,6 @@ fn main() {
 
     // Lebih awal dari jendela, karena bertanya pada shell butuh waktu.
     gitok_core::prepare_environment();
-    #[cfg(target_os = "macos")]
     termination::install();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -82,39 +85,8 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::init(cx);
-            let mac = cfg!(target_os = "macos");
-            cx.bind_keys([
-                KeyBinding::new(
-                    if mac { "cmd-o" } else { "ctrl-o" },
-                    OpenFolder,
-                    Some("Gitok"),
-                ),
-                KeyBinding::new(if mac { "cmd-r" } else { "ctrl-r" }, Refresh, Some("Gitok")),
-                KeyBinding::new("escape", Back, Some("Gitok")),
-                KeyBinding::new(if mac { "cmd-q" } else { "ctrl-q" }, Quit, None),
-                KeyBinding::new(if mac { "cmd-w" } else { "ctrl-w" }, Quit, None),
-            ]);
-            cx.set_menus([
-                Menu::new(channel::NAME)
-                    .items([MenuItem::action(format!("Quit {}", channel::NAME), Quit)]),
-                Menu::new("File").items([
-                    MenuItem::action("Open Folder…", OpenFolder),
-                    MenuItem::action("Refresh", Refresh),
-                ]),
-            ]);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(540.)), cx)),
-                window_min_size: Some(size(px(800.), px(480.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(channel::NAME.into()),
-                    // Sidebar mengisi sampai ke atas, di belakang tombol jendela.
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                app_id: Some(channel::BUNDLE_ID.into()),
-                ..Default::default()
-            };
-            let window = gpui_kit::open_window(options, cx, move |window, cx| {
+            shortcuts::install(cx);
+            let window = gpui_kit::open_window(window::options(cx), cx, move |window, cx| {
                 if checking {
                     check::watch(window);
                 }
@@ -130,7 +102,6 @@ fn main() {
                     let answer = handle.update(cx, |_, window, cx| may_close(window, cx));
                     answer.unwrap_or(true)
                 };
-                #[cfg(target_os = "macos")]
                 termination::ask_first(cx, may_quit.clone());
                 cx.on_action(move |_: &Quit, cx| {
                     let may_quit = may_quit.clone();

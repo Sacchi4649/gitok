@@ -24,6 +24,7 @@ use crate::{
     app::Gitok,
     components::{self, ROW, blank, icon_button, link},
     queue::Action,
+    shortcuts,
 };
 
 /// Asal perubahan yang diff-nya dibuka.
@@ -68,15 +69,16 @@ fn parse(patch: &Result<Patch, GitError>) -> Result<Vec<DiffFile>, String> {
 impl Gitok {
     /// Buka diff sebuah file, atau tutup bila sudah terbuka.
     pub(crate) fn toggle_file(&mut self, source: Source, change: Change, cx: &mut Context<Self>) {
-        if self
-            .opened
+        let tab = &mut self.navigation.tab;
+        if tab
+            .file
             .as_ref()
             .is_some_and(|opened| opened.source == source && opened.change.path == change.path)
         {
             self.close_file(cx);
             return;
         }
-        self.opened = Some(OpenedFile {
+        tab.file = Some(OpenedFile {
             source,
             change,
             view: cx.new(|cx| DiffState::new([], cx)),
@@ -91,7 +93,7 @@ impl Gitok {
     }
 
     pub(crate) fn close_file(&mut self, cx: &mut Context<Self>) {
-        if self.opened.take().is_some() {
+        if self.navigation.tab.file.take().is_some() {
             cx.notify();
         }
     }
@@ -99,7 +101,9 @@ impl Gitok {
     /// Cocokkan dengan status terbaru: ikuti file yang pindah antara Staged dan
     /// Changes, dan tutup bila perubahannya sudah tidak ada.
     pub(crate) fn follow_file(&mut self, cx: &mut Context<Self>) {
-        let Some(opened) = &self.opened else { return };
+        let Some(opened) = &self.navigation.tab.file else {
+            return;
+        };
         // Isi commit tidak pernah berubah.
         let Source::Area(area) = opened.source else {
             return;
@@ -118,7 +122,7 @@ impl Gitok {
                         Some((area, change.clone()))
                     })
             });
-        match (found, &mut self.opened) {
+        match (found, &mut self.navigation.tab.file) {
             (Some((area, change)), Some(opened)) => {
                 let source = Source::Area(area);
                 if opened.source != source {
@@ -129,12 +133,13 @@ impl Gitok {
                 opened.change = change;
                 self.load_file(cx);
             }
-            _ => self.opened = None,
+            _ => self.navigation.tab.file = None,
         }
     }
 
     fn load_file(&mut self, cx: &mut Context<Self>) {
-        let (Some(repo), Some(opened)) = (self.selected.clone(), &mut self.opened) else {
+        let repo = self.navigation.repo().cloned();
+        let (Some(repo), Some(opened)) = (repo, &mut self.navigation.tab.file) else {
             return;
         };
         let (source, change) = (opened.source.clone(), opened.change.clone());
@@ -156,7 +161,7 @@ impl Gitok {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(opened) = &mut this.opened {
+                if let Some(opened) = &mut this.navigation.tab.file {
                     opened.parts = parts.into_iter().map(Some).collect();
                     opened.show(patch, files, cx);
                     cx.notify();
@@ -215,7 +220,8 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(repo), Some(opened)) = (self.selected.clone(), &mut self.opened) else {
+        let repo = self.navigation.repo().cloned();
+        let (Some(repo), Some(opened)) = (repo, &mut self.navigation.tab.file) else {
             return;
         };
         let (Source::Area(area), Some(part)) = (&opened.source, opened.parts.get_mut(ix)) else {
@@ -298,7 +304,7 @@ impl Gitok {
 
     /// Daftar file, dan diff di sebelahnya bila ada yang dibuka.
     pub(crate) fn render_files(&self, list: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let Some(opened) = &self.opened else {
+        let Some(opened) = &self.navigation.tab.file else {
             return list;
         };
         h_resizable("file")
@@ -371,8 +377,13 @@ impl Gitok {
                             }),
                     )
                     .child(
-                        icon_button("close", IconName::X, "Close (Esc)", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
+                        icon_button(
+                            "close",
+                            IconName::X,
+                            shortcuts::with_key("Close", shortcuts::BACK),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
                     ),
             )
             .child(div().id("diff").flex_1().min_h_0().child(content))

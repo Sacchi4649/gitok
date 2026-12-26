@@ -23,6 +23,8 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Pertanyaan sebelum keluar saat masih ada yang dikerjakan.
 - Pemberitahuan saat merge, rebase, cherry-pick, atau revert belum selesai,
   beserta langkah berikutnya.
+- Pintasan untuk commit, membuka folder, dan memuat ulang. Bila belum bisa
+  commit, alasannya ditampilkan.
 - Riwayat commit, ganti dan buat branch, worktree, serta stash.
 - Penanda di sidebar saat ada versi baru.
 - Gitok Dev untuk build lokal, terpisah dari Gitok yang terpasang.

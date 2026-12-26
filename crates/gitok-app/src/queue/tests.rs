@@ -1,6 +1,6 @@
 use std::{fs, process::Command};
 
-use gitok_core::Workspace;
+use gitok_core::{RepoStatus, Workspace};
 use tempfile::TempDir;
 
 use super::*;
@@ -241,27 +241,6 @@ fn nothing_new_is_accepted_while_closing() {
 
     all.keep_open();
     assert_eq!(all.refusal("a".as_ref(), Kind::Edit), None);
-}
-
-#[test]
-fn an_unfinished_operation_blocks_what_would_break_it() {
-    let temp = repository();
-    let mut status = status(temp.path());
-    let mut check = |ongoing, commit, checkout| {
-        status.ongoing = ongoing;
-        assert_eq!(blocked(&status, Kind::Commit).is_none(), commit);
-        for kind in [Kind::Checkout, Kind::Pull, Kind::Stash] {
-            assert_eq!(blocked(&status, kind).is_none(), checkout, "{kind:?}");
-        }
-        for kind in [Kind::Edit, Kind::Fetch, Kind::Push, Kind::DropStash] {
-            assert_eq!(blocked(&status, kind), None);
-        }
-    };
-    check(None, true, true);
-    check(Some(Ongoing::Merge), true, false);
-    check(Some(Ongoing::Rebase), false, false);
-    check(Some(Ongoing::Patches), false, false);
-    check(Some(Ongoing::CherryPick { is_paused: true }), true, false);
 }
 
 // --- Dengan git sungguhan ---

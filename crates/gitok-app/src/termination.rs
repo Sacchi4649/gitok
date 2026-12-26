@@ -2,8 +2,17 @@
 //! Mac. macOS tidak mengirimnya sebagai aksi menu, dan GPUI tidak punya cara
 //! menolaknya, sehingga aplikasi akan mati di tengah pekerjaan.
 
-#[cfg(target_os = "macos")]
 pub(crate) use system::{ask_first, install};
+
+/// Di sistem lain, permintaan keluar sampai sebagai penutupan jendela.
+#[cfg(not(target_os = "macos"))]
+mod system {
+    use gpui_kit::App;
+
+    pub(crate) fn install() {}
+
+    pub(crate) fn ask_first(_: &App, _: impl Fn(&mut App) -> bool + 'static) {}
+}
 
 #[cfg(target_os = "macos")]
 mod system {
@@ -25,7 +34,12 @@ mod system {
 
     /// Dipanggil sebelum aplikasinya dibuat, karena macOS mencatat kemampuan
     /// delegate satu kali saja.
-    pub(crate) fn install() -> bool {
+    pub(crate) fn install() {
+        let installed = try_install();
+        debug_assert!(installed, "Quit dari Dock tidak bisa ditunda");
+    }
+
+    fn try_install() -> bool {
         type Method = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize;
         let Some(class) = AnyClass::get(DELEGATE) else {
             return false;
@@ -66,7 +80,7 @@ mod system {
         /// Nama kelasnya bisa berubah saat GPUI diperbarui.
         #[test]
         fn the_delegate_can_refuse_to_quit() {
-            assert!(install());
+            assert!(try_install());
             let class = AnyClass::get(DELEGATE).unwrap();
             assert!(class.responds_to(sel!(applicationShouldTerminate:)));
         }

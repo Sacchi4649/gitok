@@ -20,7 +20,7 @@ use crate::{
     components::{Pressable as _, ROW, blank, hint, icon_button, link},
     diff::Source,
     listing::{LOG_STEP, Listing},
-    stashes,
+    shortcuts, stashes,
 };
 
 /// Nama branch dan tag yang muat di satu baris; sisanya ada di tooltip.
@@ -66,7 +66,7 @@ impl Gitok {
     }
 
     fn open_details(&mut self, commit: Commit, stash: Option<Stash>, cx: &mut Context<Self>) {
-        let Some(repo) = self.selected.clone() else {
+        let Some(repo) = self.navigation.repo().cloned() else {
             return;
         };
         let (target, source) = (commit.clone(), stash.clone());
@@ -80,15 +80,16 @@ impl Gitok {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(opened) = &mut this.commit {
+                if let Some(opened) = &mut this.navigation.tab.commit {
                     opened.details = Some(details);
                     cx.notify();
                 }
             });
         });
-        self.opened = None;
-        self.commit_scroll = UniformListScrollHandle::new();
-        self.commit = Some(OpenedCommit {
+        let tab = &mut self.navigation.tab;
+        tab.file = None;
+        tab.commit_scroll = UniformListScrollHandle::new();
+        tab.commit = Some(OpenedCommit {
             commit,
             stash,
             details: None,
@@ -98,15 +99,16 @@ impl Gitok {
     }
 
     fn show_more_history(&mut self, cx: &mut Context<Self>) {
-        self.log_limit += LOG_STEP;
+        self.navigation.tab.log_limit += LOG_STEP;
         self.load_listing(cx);
     }
 
     pub(crate) fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(opened) = &self.commit {
+        let tab = &self.navigation.tab;
+        if let Some(opened) = &tab.commit {
             return self.render_commit(opened, cx);
         }
-        let rows = match &self.listing {
+        let rows = match &tab.listing {
             Some(Ok(Listing::History { rows, .. })) => rows.clone(),
             Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
             _ => return div().into_any_element(),
@@ -126,9 +128,9 @@ impl Gitok {
                         .collect()
                 })
                 .size_full()
-                .track_scroll(&self.listing_scroll),
+                .track_scroll(&tab.listing_scroll),
             )
-            .child(Scrollbar::vertical(&self.listing_scroll))
+            .child(Scrollbar::vertical(&tab.listing_scroll))
             .into_any_element()
     }
 
@@ -187,11 +189,13 @@ impl Gitok {
                     .pb_2()
                     .gap_2()
                     .child(
-                        icon_button("back", IconName::ArrowLeft, "Back to the list (Esc)", cx)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.opened = None;
-                                this.back(cx);
-                            })),
+                        icon_button(
+                            "back",
+                            IconName::ArrowLeft,
+                            shortcuts::with_key("Back to the list", shortcuts::BACK),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.close_commit(cx))),
                     )
                     .child(
                         v_flex()
@@ -243,10 +247,8 @@ impl Gitok {
     ) -> AnyElement {
         let changes = Arc::new(changes.to_vec());
         let source = Source::Commit(commit.clone());
-        let active = self
-            .opened
-            .as_ref()
-            .map(|opened| opened.change.path.clone());
+        let tab = &self.navigation.tab;
+        let active = tab.file.as_ref().map(|opened| opened.change.path.clone());
         let owner = cx.entity().downgrade();
         div()
             .relative()
@@ -277,9 +279,9 @@ impl Gitok {
                         .collect()
                 })
                 .size_full()
-                .track_scroll(&self.commit_scroll),
+                .track_scroll(&tab.commit_scroll),
             )
-            .child(Scrollbar::vertical(&self.commit_scroll))
+            .child(Scrollbar::vertical(&tab.commit_scroll))
             .into_any_element()
     }
 }

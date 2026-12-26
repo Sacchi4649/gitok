@@ -14,10 +14,10 @@ use gpui_kit::{
 use crate::{
     app::Gitok,
     components::{self, Pressable as _, blank, button, counted, hint, primary_button},
-    listing::Page,
-    operations::NOTHING_TO_PUSH,
+    navigation::Page,
     queue::{Action, Kind},
     repositories::{branch_label, drift_label},
+    shortcuts,
 };
 
 impl Gitok {
@@ -27,12 +27,14 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let draft = self
-            .selected
-            .clone()
+            .navigation
+            .repo()
+            .cloned()
             .map(|repo| self.draft(&repo, window, cx));
         let page = v_flex().size_full().min_w_0();
         let (Some(repo), Some(draft)) = (self.selected_repo(), draft) else {
-            if let Some(folder) = self.folder.as_ref().filter(|_| self.loading) {
+            let is_reading = self.project.is_reading();
+            if let Some(folder) = self.project.folder().filter(|_| is_reading) {
                 let name = folder.file_name().unwrap_or(folder.as_os_str());
                 return page
                     .child(heading(name.display().to_string()))
@@ -47,12 +49,12 @@ impl Gitok {
                 .into_any_element();
         };
         let content = match &repo.state {
-            RepoState::Ready(status) => match self.page {
+            RepoState::Ready(status) => match self.navigation.page() {
                 Page::Changes => self.render_changes(repo, status, &draft, cx),
                 Page::History => self.render_history(cx),
                 Page::Branches => self.render_branches(repo, cx),
                 Page::Stashes => self.render_stashes(repo, status, cx),
-                Page::Worktrees => self.render_worktrees(repo, status, cx),
+                Page::Worktrees => self.render_worktrees(repo, cx),
             },
             RepoState::Uninitialized => blank(
                 match &repo.kind {
@@ -92,7 +94,7 @@ impl Gitok {
             .ml(px(-8.))
             .gap(px(2.))
             .children(Page::ALL.map(|page| {
-                let active = self.page == page;
+                let active = self.navigation.page() == page;
                 div()
                     .id(page.title())
                     .px_2()
@@ -182,12 +184,8 @@ impl Gitok {
             _ => format!("{name} {arrow}{count}"),
         };
         let mut buttons = Vec::new();
-        let mut add = |id: &'static str,
-                       label: String,
-                       tip: &'static str,
-                       blocked: Option<&'static str>,
-                       action: Action| {
-            let blocked = self.refusal(&repo.path, action.kind()).or(blocked);
+        let mut add = |id: &'static str, label: String, tip: &'static str, action: Action| {
+            let blocked = self.refusal_of(&repo.path, &action);
             let path = repo.path.clone();
             let button = button(id, label, blocked.is_none(), cx).when(blocked.is_none(), |this| {
                 this.on_click(cx.listener(move |this, _, window, cx| {
@@ -201,7 +199,6 @@ impl Gitok {
                 "fetch",
                 "Fetch".into(),
                 "Check the remote for new commits without changing your files",
-                None,
                 Action::Fetch,
             );
         }
@@ -216,23 +213,20 @@ impl Gitok {
                     "pull",
                     label("Pull", '↓', branch.behind),
                     "Get new commits and merge them into this branch",
-                    None,
                     pull(false),
                 );
                 add(
                     "push",
                     label("Push", '↑', branch.ahead),
                     "Send your commits to the remote",
-                    (branch.ahead == 0).then_some(NOTHING_TO_PUSH),
                     Action::Push(target.clone()),
                 );
-                add("sync", "Sync".into(), "Pull, then push", None, pull(true));
+                add("sync", "Sync".into(), "Pull, then push", pull(true));
             } else if branch.has_remote {
                 add(
                     "publish",
                     label("Publish", '↑', branch.ahead),
                     "Create this branch on the remote and push its commits",
-                    None,
                     Action::Push(target.clone()),
                 );
             }
@@ -289,28 +283,35 @@ impl Gitok {
                 )))
             })
             .child(
-                button("open", "Open folder", true, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
+                hint(
+                    button("open", "Open folder", true, cx),
+                    shortcuts::with_key("Choose another project", shortcuts::OPEN_FOLDER),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             )
             .child(
-                button("refresh", "Refresh", true, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                hint(
+                    button("refresh", "Refresh", true, cx),
+                    shortcuts::with_key("Read every repository again", shortcuts::REFRESH),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
             )
             .when_some(
-                repo.status().filter(|_| self.page == Page::Changes),
+                repo.status()
+                    .filter(|_| self.navigation.page() == Page::Changes),
                 |this, status| {
-                    let ready = self.ready_to_commit(cx);
-                    let blocked = self.refusal(&repo.path, Kind::Commit).or(ready.err());
-                    let enabled = blocked.is_none();
+                    let blocked = self
+                        .new_commit(cx)
+                        .and_then(|action| self.refusal_of(&repo.path, &action));
                     let commit = counted(
-                        primary_button("commit", "Commit", enabled, cx),
+                        primary_button("commit", "Commit", blocked.is_none(), cx),
                         status.staged.len(),
                     );
-                    this.child(match blocked {
-                        None => commit
-                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
-                        Some(reason) => hint(commit, reason),
-                    })
+                    let commit = commit.when(blocked.is_none(), |this| {
+                        this.on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
+                    });
+                    let tip = shortcuts::with_key("Commit what is staged", shortcuts::COMMIT);
+                    this.child(hint(commit, blocked.map_or(tip, str::to_owned)))
                 },
             )
             .when(repo.state == RepoState::Uninitialized, |this| {
