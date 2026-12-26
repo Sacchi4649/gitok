@@ -22,5 +22,14 @@ gpui-kit.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { workspace = true, features = ["NSError", "NSFileManager", "NSString", "NSURL"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+trash.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

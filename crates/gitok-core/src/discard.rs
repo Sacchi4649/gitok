@@ -1,28 +1,40 @@
 //! Membuang perubahan yang belum di-stage.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    git::GitError,
+    git::{self, GitError},
     index::with_paths,
     status::{Change, ChangeKind, RepoStatus},
 };
 
+/// Tempat sampah milik sistem, yang isinya masih bisa diambil lagi.
+pub trait Trash {
+    /// Namanya di sistem ini, misalnya "Trash".
+    fn name(&self) -> &str;
+
+    /// Alasan `path` tidak akan bisa dipindahkan, bila sudah bisa diketahui.
+    /// Tidak boleh mengubah file itu.
+    fn check(&self, path: &Path) -> Result<(), String>;
+
+    /// Pindahkan `path`. Bila gagal, filenya harus tetap di tempatnya; jangan
+    /// pernah menghapusnya sebagai gantinya.
+    fn put(&self, path: &Path) -> Result<(), String>;
+}
+
 /// Kembalikan file ke versi yang di-stage, atau ke commit terakhir bila tidak
 /// ada yang di-stage. File yang belum dikenal git tidak punya versi lama, jadi
-/// diserahkan ke `trash` alih-alih dihapus.
+/// dipindahkan ke `trash` alih-alih dihapus.
 ///
 /// `changes` adalah yang disetujui pengguna. Bila salah satunya sudah berubah
-/// lagi sejak ditampilkan, tidak ada yang dibuang.
-pub fn discard(
-    repo: &Path,
-    changes: &[Change],
-    trash: impl Fn(&Path) -> Result<(), String>,
-) -> Result<(), GitError> {
+/// lagi sejak ditampilkan, atau ada hambatan yang sudah bisa diketahui, tidak
+/// ada yang dibuang. Bila gagal di tengah jalan, galatnya menyebut nasib setiap
+/// file.
+pub fn discard(repo: &Path, changes: &[Change], trash: &impl Trash) -> Result<(), GitError> {
     if let Some(change) = changes.iter().find(|change| !change.can_discard()) {
         return Err(GitError::Failed(format!(
             "{} cannot be discarded here.",
@@ -43,29 +55,121 @@ pub fn discard(
     }
     let (created, existing): (Vec<_>, Vec<_>) =
         changes.iter().cloned().partition(Change::is_created);
+    refuse_obstacles(repo, &created, &existing, trash)?;
+
     // Lebih dulu dari pemulihan, karena file baru bisa menempati tempat file
     // yang dihapus.
-    for change in &created {
-        trash(&repo.join(&change.path)).map_err(|reason| {
-            GitError::Failed(format!(
-                "{} could not be moved to the Trash, so it was left as it is. {reason}",
-                change.path.display()
-            ))
-        })?;
-    }
+    let failure = created.iter().enumerate().find_map(|(index, change)| {
+        let result = trash.put(&repo.join(&change.path));
+        result.err().map(|reason| (index, reason))
+    });
+    let moved = &created[..failure.as_ref().map_or(created.len(), |(index, _)| *index)];
     // `git add --intent-to-add` mencatat namanya di area stage.
-    let recorded = created
+    let recorded = moved
         .iter()
         .filter(|change| change.kind != ChangeKind::Untracked)
         .cloned()
         .collect::<Vec<_>>();
-    with_paths(repo, &["reset", "--quiet"], &recorded)?;
+    let cleaned = with_paths(repo, &["reset", "--quiet"], &recorded);
 
-    for change in existing
+    if let Some((index, reason)) = failure {
+        let (path, name) = (created[index].path.display(), trash.name());
+        if moved.is_empty() {
+            return Err(GitError::Failed(format!(
+                "{path} could not be moved to the {name}, so nothing was discarded. {reason}"
+            )));
+        }
+        let untouched = created[index + 1..].iter().chain(&existing);
+        return Err(GitError::Failed(outcome(
+            format!("{path} could not be moved to the {name}. {reason}"),
+            [
+                (format!("Already in the {name}"), moved.iter().collect()),
+                ("Not touched".into(), untouched.collect()),
+            ],
+        )));
+    }
+    let restored = cleaned
+        // Bisa saja baru muncul selagi file lain dipindahkan.
+        .and_then(|()| refuse_replacing(repo, &[], &existing))
+        .and_then(|()| with_paths(repo, &["restore", "--worktree"], &existing));
+    let Err(error) = restored else { return Ok(()) };
+    // Git mengerjakan file yang lain walau salah satunya gagal. Bila keadaannya
+    // tidak bisa dibaca, jangan mengaku sudah mengembalikan apa pun.
+    let after = RepoStatus::read(repo).map(|status| status.unstaged);
+    let (left, done): (Vec<_>, Vec<_>) = existing.iter().partition(|change| {
+        after.as_ref().map_or(true, |after| {
+            after.iter().any(|other| other.path == change.path)
+        })
+    });
+    Err(GitError::Failed(outcome(
+        error.to_string(),
+        [
+            (
+                format!("Already in the {}", trash.name()),
+                moved.iter().collect(),
+            ),
+            ("Restored".into(), done),
+            ("Not restored".into(), left),
+        ],
+    )))
+}
+
+/// Periksa semua yang bisa diketahui sebelum file pertama disentuh.
+fn refuse_obstacles(
+    repo: &Path,
+    created: &[Change],
+    existing: &[Change],
+    trash: &impl Trash,
+) -> Result<(), GitError> {
+    let lock = git::directory(repo).join("index.lock");
+    if lock.exists() {
+        return Err(GitError::Failed(format!(
+            "Another Git process is using this repository, so nothing was discarded. Retry when \
+             it is done. If none is running, delete {}.",
+            lock.display()
+        )));
+    }
+    refuse_replacing(repo, created, existing)?;
+    let folders = created
         .iter()
-        .filter(|change| change.kind == ChangeKind::Deleted)
+        .chain(existing)
+        .filter_map(|change| change.path.parent())
+        .collect::<BTreeSet<_>>();
+    if let Some(folder) = folders
+        .into_iter()
+        .find(|folder| is_read_only(&repo.join(folder)))
     {
-        if let Some(obstacle) = obstacle(repo, &change.path) {
+        return Err(GitError::Failed(format!(
+            "{} is read-only, so nothing was discarded.",
+            if folder.as_os_str().is_empty() {
+                repo.display()
+            } else {
+                folder.display()
+            }
+        )));
+    }
+    for change in created {
+        trash.check(&repo.join(&change.path)).map_err(|reason| {
+            GitError::Failed(format!(
+                "{} cannot be moved to the {}, so nothing was discarded. {reason}",
+                change.path.display(),
+                trash.name()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// Tolak bila mengembalikan file yang dihapus akan menghilangkan hal lain.
+/// File di `created` boleh menempati tempatnya, karena akan dipindahkan dulu.
+fn refuse_replacing(repo: &Path, created: &[Change], existing: &[Change]) -> Result<(), GitError> {
+    let deleted = existing
+        .iter()
+        .filter(|change| change.kind == ChangeKind::Deleted);
+    for change in deleted {
+        if let Some(obstacle) = obstacle(repo, &change.path)
+            && !created.iter().any(|created| created.path == obstacle)
+        {
             return Err(GitError::Failed(format!(
                 "{} cannot be brought back, because {} is in its place. Move that away first.",
                 change.path.display(),
@@ -73,7 +177,51 @@ pub fn discard(
             )));
         }
     }
-    with_paths(repo, &["restore", "--worktree"], &existing)
+    Ok(())
+}
+
+/// Folder yang sudah tidak ada dianggap bisa ditulisi: git akan membuatnya.
+#[cfg(unix)]
+fn is_read_only(folder: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    folder.is_dir() && access(folder, Access::WRITE_OK).is_err()
+}
+
+/// Di Windows, tanda "hanya baca" pada folder tidak mencegah isinya diubah.
+#[cfg(not(unix))]
+fn is_read_only(_: &Path) -> bool {
+    false
+}
+
+/// `problem`, diikuti daftar file untuk setiap nasib yang ada isinya.
+fn outcome<const N: usize>(problem: String, fates: [(String, Vec<&Change>); N]) -> String {
+    let fates = fates
+        .into_iter()
+        .filter(|(_, changes)| !changes.is_empty())
+        .map(|(label, changes)| {
+            let paths = changes.iter().map(|change| change.path.as_path());
+            format!("{label}: {}.", some_of(paths))
+        });
+    [problem]
+        .into_iter()
+        .chain(fates)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Beberapa yang pertama saja, karena jumlahnya bisa ribuan.
+pub(crate) fn some_of<'a>(paths: impl ExactSizeIterator<Item = &'a Path>) -> String {
+    const SHOWN: usize = 3;
+    let more = paths.len().saturating_sub(SHOWN);
+    let names = paths
+        .take(SHOWN)
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match more {
+        0 => names,
+        more => format!("{names}, and {more} more"),
+    }
 }
 
 /// Yang akan hilang tanpa peringatan bila git menulis file di `path`: sebuah

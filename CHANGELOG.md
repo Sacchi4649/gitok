@@ -14,12 +14,9 @@ Ini akan menjadi rilis pertama, v0.1.0.
 
 - Membuka proyek dan menampilkan semua submodule-nya, termasuk yang bertingkat.
 - Diff per file, stage dan unstage per file maupun per bagian, serta commit.
-- Discard dengan konfirmasi. File baru dipindah ke Trash, bukan dihapus.
+- Discard dengan konfirmasi. File baru dipindah ke Trash atau Recycle Bin, bukan
+  dihapus. Bila gagal di tengah jalan, Gitok menyebut nasib setiap file.
 - Fetch, pull, push, sync, dan push semua repo dengan submodule lebih dulu.
 - Riwayat commit, ganti dan buat branch, worktree, serta stash.
 - Penanda di sidebar saat ada versi baru.
 - Gitok Dev untuk build lokal, terpisah dari Gitok yang terpasang.
-
-### Diketahui belum berfungsi
-
-- Discard untuk file baru baru tersedia di macOS.

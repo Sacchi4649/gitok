@@ -83,6 +83,9 @@ jobs:
         run: |
           cargo test -p gitok-app --features production --test channel --locked
           cargo test -p gitok-app --locked
+      # Memindahkan file sungguhan, jadi tidak ikut dalam tes biasa.
+      - name: Test the system Trash
+        run: cargo test -p gitok-app --locked -- --ignored files_move_to_the_real_trash
       - name: Build
         run: cargo build -p gitok-app --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -108,7 +108,6 @@ fn main() {
                     traffic_light_position: None,
                 }),
                 app_id: Some(channel::BUNDLE_ID.into()),
-                focus: !checking,
                 ..Default::default()
             };
             let window = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -117,6 +116,8 @@ fn main() {
                 }
                 cx.new(|cx| Gitok::new(folder, window, cx))
             });
+            // Jendela yang tertutup penuh oleh aplikasi lain tidak digambar.
+            cx.activate(true);
             if checking {
                 cx.spawn(async move |_| {
                     if let Err(error) = window.await {
@@ -124,9 +125,8 @@ fn main() {
                     }
                 })
                 .detach();
-                return;
+            } else {
+                window.detach_and_log_err(cx);
             }
-            window.detach_and_log_err(cx);
-            cx.activate(true);
         });
 }

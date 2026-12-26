@@ -16,9 +16,13 @@ gitok-core = { path = "crates/gitok-core" }
 gpui-kit = "=1.1.0"
 # Sudah dipakai GPUI; di sini hanya untuk Trash.
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
-# Sudah dipakai GPUI; di sini hanya untuk melepaskan git dari terminal.
-rustix = { version = "1", default-features = false, features = ["process", "std"] }
+# Sudah dipakai GPUI; di sini untuk terminal, izin folder, dan Trash di Linux.
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 tempfile = "3"
+# Rilis terakhir dari crate ini. Alasan memakainya ada di docs/keputusan.md.
+trash = "=5.4.2"
+# Sudah dipakai GPUI; di sini hanya untuk mengenali disk jaringan.
+windows = "0.62"
 
 [profile.dev]
 debug = "line-tables-only"

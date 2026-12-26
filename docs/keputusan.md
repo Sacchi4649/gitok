@@ -70,3 +70,21 @@ pengguna.
 
 **Akibat.** Setiap operasi seperti ini butuh tes yang mengubah repo di antara
 persetujuan dan eksekusi.
+
+## 5. Crate `trash` untuk Windows dan Linux
+
+**Keputusan.** File baru yang dibuang dipindahkan dengan crate `trash`, dikunci di
+versi 5.4.2. Di macOS, Gitok memanggil Foundation langsung.
+
+**Alasan.** Cara yang umum di Windows, `IFileOperation::DeleteItem`, menghapus
+permanen tanpa bertanya bila filenya tidak bisa didaur ulang. Crate ini memakai
+`RecycleItem`, yang membiarkan file di tempatnya dan menyebut alasannya. Di Linux,
+ia mengikuti spesifikasi FreeDesktop, termasuk untuk disk lain.
+
+**Akibat.**
+
+- Versi 5.4.2 adalah rilis terakhirnya. Tidak akan ada perbaikan bug maupun
+  keamanan dari pembuatnya.
+- Hanya `crates/gitok-app/src/trash.rs` yang mengenal crate ini, jadi menggantinya
+  tidak menyentuh aturan discard di `gitok-core`.
+- Penggantinya wajib memenuhi syarat yang sama: gagal, bukan menghapus.

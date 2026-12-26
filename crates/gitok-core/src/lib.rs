@@ -22,7 +22,7 @@ mod worktree;
 
 pub use branches::{BranchEntry, branches, create_branch, switch};
 pub use diff::{Diff, commit_diff, diff};
-pub use discard::discard;
+pub use discard::{Trash, discard};
 pub use environment::prepare as prepare_environment;
 pub use git::GitError;
 pub use history::{Commit, CommitDetails, Log, Ref, RefKind, details, log};

@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    discard::obstacle,
+    discard::{obstacle, some_of},
     git::{self, GitError, path_from_bytes},
     history::{self, Commit, CommitDetails},
     status::{ChangeKind, RepoStatus},
@@ -118,7 +118,7 @@ pub fn apply_stash(repo: &Path, stash: &Stash) -> Result<Restored, GitError> {
         return Err(GitError::Failed(format!(
             "Nothing was changed, because this stash would overwrite what you have in {}. Stash \
              or move that first.",
-            some_of(&blocking)
+            some_of(blocking.iter().map(PathBuf::as_path))
         )));
     }
     let apply = |options: &[&str]| {
@@ -257,19 +257,4 @@ fn paths(repo: &Path, command: &[&str]) -> Result<BTreeSet<PathBuf>, GitError> {
         .filter(|path| !path.is_empty())
         .map(path_from_bytes)
         .collect())
-}
-
-/// Beberapa yang pertama saja, karena jumlahnya bisa ribuan.
-fn some_of(paths: &BTreeSet<PathBuf>) -> String {
-    const SHOWN: usize = 3;
-    let names = paths
-        .iter()
-        .take(SHOWN)
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    match paths.len().saturating_sub(SHOWN) {
-        0 => names,
-        more => format!("{names}, and {more} more"),
-    }
 }

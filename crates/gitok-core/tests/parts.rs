@@ -1,6 +1,6 @@
 //! Stage, unstage, dan buang sebagian perubahan terhadap repo sungguhan.
 
-use std::{cell::RefCell, fs, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 use gitok_core::{
     Area, Change, ChangeKind, Diff, GitError, Hunk, diff, discard, discard_hunk, hunks, stage,
@@ -8,7 +8,7 @@ use gitok_core::{
 };
 
 mod common;
-use common::{ODD_NAMES, Remotes, configure, git, repository, save, status, write};
+use common::{Bin, NoTrash, ODD_NAMES, Remotes, configure, git, repository, save, status, write};
 
 /// Isi file di area stage, byte demi byte.
 fn staged(dir: &Path, name: &str) -> Vec<u8> {
@@ -53,11 +53,6 @@ fn message<T: std::fmt::Debug>(result: Result<T, GitError>) -> String {
 
 fn numbered(count: usize) -> String {
     (1..=count).map(|line| format!("baris {line}\n")).collect()
-}
-
-/// Perubahan tidak boleh sampai ke Trash.
-fn no_trash(path: &Path) -> Result<(), String> {
-    panic!("{} dibuang ke Trash", path.display())
 }
 
 #[test]
@@ -301,7 +296,7 @@ fn a_conflict_has_no_parts_and_cannot_be_discarded() {
     let before = fs::read(dir.join("a.txt")).unwrap();
     let (file, hunks) = parts(dir, Area::Conflicts, "a.txt");
     assert!(hunks.is_empty());
-    message(discard(dir, &[file], no_trash));
+    message(discard(dir, &[file], &NoTrash));
     assert_eq!(fs::read(dir.join("a.txt")).unwrap(), before);
 }
 
@@ -329,7 +324,7 @@ fn discarding_goes_back_to_the_staged_version() {
         .filter(|change| change.path != Path::new("b.txt"))
         .collect::<Vec<_>>();
     assert_eq!(chosen.len(), 3 + ODD_NAMES.len());
-    discard(dir, &chosen, no_trash).unwrap();
+    discard(dir, &chosen, &NoTrash).unwrap();
 
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
     assert_eq!(read("a.txt"), "di-stage\n");
@@ -355,18 +350,9 @@ fn new_files_go_to_the_trash() {
     let changes = status(dir).unstaged;
     assert_eq!(changes.len(), 3);
 
-    // Yang gagal dibuang tetap ada, dan yang lain belum disentuh.
-    let reason = message(discard(dir, &changes, |_| Err("Volume is full.".into())));
-    assert!(reason.ends_with("Volume is full."), "{reason}");
-    assert_eq!(status(dir).unstaged, changes);
-
-    let trashed = RefCell::new(Vec::new());
-    discard(dir, &changes, |path| {
-        trashed.borrow_mut().push(path.to_owned());
-        fs::remove_file(path).map_err(|error| error.to_string())
-    })
-    .unwrap();
-    let mut trashed = trashed.into_inner();
+    let bin = Bin::default();
+    discard(dir, &changes, &bin).unwrap();
+    let mut trashed = bin.moved.into_inner();
     trashed.sort();
     assert_eq!(
         trashed,
@@ -374,6 +360,116 @@ fn new_files_go_to_the_trash() {
     );
     let after = status(dir);
     assert!(after.unstaged.is_empty() && after.staged.is_empty());
+}
+
+/// Isi folder kerja, urut dan tanpa `.git`.
+fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with(".git") {
+                continue;
+            } else if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_str().unwrap();
+                found.push((name.replace('\\', "/"), fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Tiga file baru, satu diubah, dan satu dihapus.
+fn mixed_changes() -> (tempfile::TempDir, Vec<Change>) {
+    let temp = repository(&[("lama.txt", b"awal\n"), ("hapus.txt", b"awal\n")]);
+    let dir = temp.path();
+    write(dir, "lama.txt", "ubah\n");
+    fs::remove_file(dir.join("hapus.txt")).unwrap();
+    for name in ["baru-1.txt", "baru-2.txt", "baru-3.txt"] {
+        write(dir, name, "baru\n");
+    }
+    // Dicatat di area stage tanpa isinya, jadi ikut perlu dibersihkan.
+    git(dir, &["add", "--intent-to-add", "baru-1.txt"]);
+    let mut changes = status(dir).unstaged;
+    changes.sort_by(|one, other| one.path.cmp(&other.path));
+    assert_eq!(changes.len(), 5);
+    (temp, changes)
+}
+
+#[test]
+fn a_file_that_cannot_be_trashed_stops_the_rest() {
+    let (temp, changes) = mixed_changes();
+    let dir = temp.path();
+    let bin = Bin {
+        broken: Some("baru-2.txt"),
+        ..Bin::default()
+    };
+    let reason = message(discard(dir, &changes, &bin));
+    assert_eq!(
+        reason,
+        "baru-2.txt could not be moved to the Trash. The disk is full.\n\
+         Already in the Trash: baru-1.txt.\n\
+         Not touched: baru-3.txt, hapus.txt, lama.txt."
+    );
+    let left = files(dir).into_iter().map(|(name, _)| name);
+    assert_eq!(
+        left.collect::<Vec<_>>(),
+        ["baru-2.txt", "baru-3.txt", "lama.txt"]
+    );
+    assert_eq!(fs::read(dir.join("lama.txt")).unwrap(), b"ubah\n");
+    // Yang sudah dipindahkan tidak muncul sebagai file yang terhapus.
+    let mut names = status(dir).unstaged;
+    names.sort_by(|one, other| one.path.cmp(&other.path));
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(!names.iter().any(|name| name.path.ends_with("baru-1.txt")));
+
+    // Setelah masalahnya hilang, sisanya bisa dibuang seperti biasa.
+    discard(dir, &names, &Bin::default()).unwrap();
+    assert!(status(dir).is_clean());
+}
+
+#[test]
+fn known_obstacles_are_found_before_anything_changes() {
+    let (temp, changes) = mixed_changes();
+    let dir = temp.path();
+    let before = files(dir);
+    let nothing_happens = |bin: &Bin, expected: &str| {
+        let reason = message(discard(dir, &changes, bin));
+        assert!(reason.contains(expected), "{reason}");
+        assert!(bin.moved.borrow().is_empty());
+        assert_eq!(files(dir), before);
+    };
+    let refused = Bin {
+        refused: Some("baru-3.txt"),
+        ..Bin::default()
+    };
+    nothing_happens(
+        &refused,
+        "so nothing was discarded. This disk has no Trash.",
+    );
+    let first = Bin {
+        broken: Some("baru-1.txt"),
+        ..Bin::default()
+    };
+    nothing_happens(&first, "so nothing was discarded. The disk is full.");
+
+    // Git lain sedang menulis area stage.
+    let lock = dir.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    nothing_happens(&Bin::default(), "Another Git process");
+    fs::remove_file(lock).unwrap();
+
+    // Folder di tempat file yang akan dikembalikan.
+    write(dir, "hapus.txt/penting", "belum disimpan\n");
+    let changes = status(dir).unstaged;
+    let bin = Bin::default();
+    let reason = message(discard(dir, &changes, &bin));
+    assert!(reason.contains("hapus.txt is in its place"), "{reason}");
+    assert!(bin.moved.borrow().is_empty());
 }
 
 #[test]
@@ -420,7 +516,7 @@ fn edits_made_after_it_was_shown_are_never_discarded() {
         let shown = show();
         act();
         let before = contents();
-        let reason = message(discard(dir, &shown, no_trash));
+        let reason = message(discard(dir, &shown, &NoTrash));
         assert!(
             reason.starts_with(&format!("{name} has changed since it was shown")),
             "{reason}"
@@ -428,10 +524,7 @@ fn edits_made_after_it_was_shown_are_never_discarded() {
         assert_eq!(contents(), before, "{name}");
     }
 
-    discard(dir, &show(), |path| {
-        fs::remove_file(path).map_err(|error| error.to_string())
-    })
-    .unwrap();
+    discard(dir, &show(), &Bin::default()).unwrap();
     assert!(status(dir).unstaged.is_empty());
 }
 
@@ -443,7 +536,7 @@ fn files_in_the_way_are_not_deleted() {
     fs::remove_file(dir.join("a")).unwrap();
     write(dir, "a/penting", "belum disimpan\n");
     let file = change(dir, Area::Unstaged, "a");
-    let reason = message(discard(dir, &[file], no_trash));
+    let reason = message(discard(dir, &[file], &NoTrash));
     assert!(reason.contains("a is in its place"), "{reason}");
     assert!(dir.join("a/penting").exists());
 
@@ -452,12 +545,9 @@ fn files_in_the_way_are_not_deleted() {
     fs::remove_dir_all(dir.join("d")).unwrap();
     write(dir, "d", "baru\n");
     let deleted = change(dir, Area::Unstaged, "d/isi");
-    message(discard(dir, &[deleted], no_trash));
+    message(discard(dir, &[deleted], &NoTrash));
     assert_eq!(fs::read(dir.join("d")).unwrap(), b"baru\n");
-    discard(dir, &status(dir).unstaged, |path| {
-        fs::remove_file(path).map_err(|error| error.to_string())
-    })
-    .unwrap();
+    discard(dir, &status(dir).unstaged, &Bin::default()).unwrap();
     assert_eq!(fs::read(dir.join("d/isi")).unwrap(), b"awal\n");
     assert!(status(dir).unstaged.is_empty());
 }
@@ -489,7 +579,7 @@ fn submodules_and_nested_repositories_are_never_discarded() {
     assert_eq!(changes.len(), 2, "{changes:?}");
     for change in changes {
         assert!(!change.can_discard(), "{change:?}");
-        message(discard(&induk, &[change], no_trash));
+        message(discard(&induk, &[change], &NoTrash));
     }
     assert_eq!(fs::read(submodule.join("a.txt")).unwrap(), b"baru\n");
     assert!(submodule.join("kerja.txt").exists());
@@ -526,9 +616,72 @@ mod unix {
 
         let (file, hunks) = parts(dir, Area::Unstaged, "tipe");
         assert!(hunks.is_empty());
-        discard(dir, &[file], no_trash).unwrap();
+        discard(dir, &[file], &NoTrash).unwrap();
         assert!(!dir.join("tipe").is_symlink());
         assert_eq!(fs::read(dir.join("tipe")).unwrap(), b"awal\n");
         assert!(status(dir).is_clean());
+    }
+
+    fn lock(folder: &Path, locked: bool) {
+        let mode = if locked { 0o555 } else { 0o755 };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_locked_folder_is_found_before_anything_changes() {
+        let temp = repository(&[("a.txt", b"awal\n"), ("kunci/k.txt", b"awal\n")]);
+        let dir = temp.path();
+        for name in ["a.txt", "kunci/k.txt", "baru.txt"] {
+            write(dir, name, "ubah\n");
+        }
+        let changes = status(dir).unstaged;
+        let before = files(dir);
+        lock(&dir.join("kunci"), true);
+        let bin = Bin::default();
+        let reason = message(discard(dir, &changes, &bin));
+        lock(&dir.join("kunci"), false);
+        assert!(reason.contains("kunci is read-only"), "{reason}");
+        assert!(bin.moved.borrow().is_empty());
+        assert_eq!(files(dir), before);
+    }
+
+    /// Folder yang terkunci setelah diperiksa, tepat saat file dipindahkan.
+    struct LateLock<'a>(&'a Path, Bin);
+
+    impl gitok_core::Trash for LateLock<'_> {
+        fn name(&self) -> &str {
+            "Trash"
+        }
+
+        fn check(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn put(&self, path: &Path) -> Result<(), String> {
+            lock(self.0, true);
+            self.1.put(path)
+        }
+    }
+
+    #[test]
+    fn a_failure_while_restoring_says_what_is_left() {
+        let temp = repository(&[("a.txt", b"awal\n"), ("kunci/k.txt", b"awal\n")]);
+        let dir = temp.path();
+        for name in ["a.txt", "kunci/k.txt", "baru.txt"] {
+            write(dir, name, "ubah\n");
+        }
+        let changes = status(dir).unstaged;
+        let folder = dir.join("kunci");
+        let result = discard(dir, &changes, &LateLock(&folder, Bin::default()));
+        lock(&folder, false);
+        let reason = message(result);
+        assert!(
+            reason.ends_with(
+                "Already in the Trash: baru.txt.\nRestored: a.txt.\nNot restored: kunci/k.txt."
+            ),
+            "{reason}"
+        );
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"awal\n");
+        assert_eq!(fs::read(dir.join("kunci/k.txt")).unwrap(), b"ubah\n");
     }
 }

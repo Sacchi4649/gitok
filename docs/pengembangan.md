@@ -53,8 +53,9 @@ Clippy dijalankan dua kali karena Gitok Dev dan Gitok production adalah varian
 yang berbeda. Jalankan kedua perintah tes berurutan: keduanya menulis program ke
 tempat yang sama, dan tes kanal akan gagal bila tertimpa varian lain.
 
-CI menjalankan pemeriksaan yang sama di macOS, Windows, dan Linux, lalu membuka
-jendela sungguhan di masing-masing OS. Untuk mencobanya sendiri:
+CI menjalankan pemeriksaan yang sama di macOS, Windows, dan Linux. CI juga
+memindahkan file ke Trash dan membuka jendela sungguhan di masing-masing OS. Untuk
+mencoba jendelanya sendiri:
 
 ```sh
 cargo run -p gitok-app -- --check-window /path/ke/proyek

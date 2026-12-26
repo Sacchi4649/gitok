@@ -2,12 +2,13 @@
 #![allow(dead_code)]
 
 use std::{
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use gitok_core::{RepoState, RepoStatus, Workspace, push};
+use gitok_core::{RepoState, RepoStatus, Trash, Workspace, push};
 use tempfile::TempDir;
 
 /// Nama yang akan salah bila dianggap pola, opsi, atau baris. Windows menolak
@@ -80,6 +81,54 @@ pub fn hook(path: &Path, script: &str) {
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Trash yang mencatat isinya, dan bermasalah untuk nama tertentu.
+#[derive(Default)]
+pub struct Bin {
+    pub moved: RefCell<Vec<PathBuf>>,
+    /// Sudah diketahui tidak bisa dipindahkan.
+    pub refused: Option<&'static str>,
+    /// Baru gagal saat dipindahkan.
+    pub broken: Option<&'static str>,
+}
+
+impl Trash for Bin {
+    fn name(&self) -> &str {
+        "Trash"
+    }
+
+    fn check(&self, path: &Path) -> Result<(), String> {
+        match self.refused {
+            Some(name) if path.ends_with(name) => Err("This disk has no Trash.".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn put(&self, path: &Path) -> Result<(), String> {
+        if self.broken.is_some_and(|name| path.ends_with(name)) {
+            return Err("The disk is full.".into());
+        }
+        self.moved.borrow_mut().push(path.to_owned());
+        fs::remove_file(path).map_err(|error| error.to_string())
+    }
+}
+
+/// Untuk perubahan yang tidak boleh sampai ke Trash.
+pub struct NoTrash;
+
+impl Trash for NoTrash {
+    fn name(&self) -> &str {
+        "Trash"
+    }
+
+    fn check(&self, path: &Path) -> Result<(), String> {
+        panic!("{} dibuang ke Trash", path.display())
+    }
+
+    fn put(&self, path: &Path) -> Result<(), String> {
+        self.check(path)
     }
 }
 

@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use common::{ODD_NAMES, Remotes, git, real, repository, save, status, write};
+use common::{NoTrash, ODD_NAMES, Remotes, git, real, repository, save, status, write};
 use gitok_core::{
     Area, Change, ChangeKind, Diff, Workspace, add_worktree, commit, details, diff, discard, log,
     remove_worktree, stage, unstage, worktrees,
@@ -68,7 +68,7 @@ fn unusual_names_survive_every_step() {
     for name in &names {
         write(dir, name, "dua\n");
     }
-    discard(dir, &status(dir).unstaged, |path| panic!("{path:?}")).unwrap();
+    discard(dir, &status(dir).unstaged, &NoTrash).unwrap();
     for name in &names {
         assert_eq!(fs::read(dir.join(name)).unwrap(), b"satu\n", "{name}");
     }

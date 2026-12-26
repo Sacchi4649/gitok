@@ -13,7 +13,7 @@ use gpui_kit::{
     component::input::{InputEvent, InputState, TextareaState},
 };
 
-use crate::{app::Gitok, trash};
+use crate::{app::Gitok, trash::SystemTrash};
 
 pub(crate) enum Action {
     Stage(Vec<Change>),
@@ -133,7 +133,7 @@ impl Action {
         match self {
             Self::Stage(changes) => gitok_core::stage(repo, changes),
             Self::Unstage(changes) => gitok_core::unstage(repo, changes),
-            Self::Discard(changes) => gitok_core::discard(repo, changes, trash::move_to_trash),
+            Self::Discard(changes) => gitok_core::discard(repo, changes, &SystemTrash),
             Self::StageHunk(change, hunk) => gitok_core::stage_hunk(repo, change, hunk),
             Self::UnstageHunk(change, hunk) => gitok_core::unstage_hunk(repo, change, hunk),
             Self::DiscardHunk(change, hunk) => gitok_core::discard_hunk(repo, change, hunk),

@@ -3,7 +3,13 @@
 use gitok_core::{Area, Change, ChangeKind, Hunk};
 use gpui_kit::{Context, Window};
 
-use crate::{app::Gitok, dialog::Question, operations::Action};
+use crate::{app::Gitok, dialog::Question, operations::Action, trash};
+
+const MOVE_TO_TRASH: &str = if cfg!(windows) {
+    "Move to Recycle Bin"
+} else {
+    "Move to Trash"
+};
 
 impl Gitok {
     /// Buang perubahan satu file.
@@ -103,12 +109,13 @@ fn question(changes: &[Change], staged: &[Change]) -> Question {
         let path = change.path.display();
         if change.is_created() {
             return Question {
-                title: "Move this file to the Trash?".into(),
+                title: format!("Move this file to the {}?", trash::NAME),
                 description: format!(
                     "{path} is new, so Git has no earlier version of it. You can still get it \
-                     back from the Trash."
+                     back from the {}.",
+                    trash::NAME
                 ),
-                button: "Move to Trash",
+                button: MOVE_TO_TRASH,
             };
         }
         let version = if staged.iter().any(|other| other.path == change.path) {
@@ -140,11 +147,12 @@ fn question(changes: &[Change], staged: &[Change]) -> Question {
     }
     if created > 0 {
         parts.push(format!(
-            "{} to the Trash.",
+            "{} to the {}.",
             match created {
                 1 => "1 new file moves".to_owned(),
                 _ => format!("{created} new files move"),
-            }
+            },
+            trash::NAME
         ));
     }
     if !staged.is_empty() {
@@ -190,14 +198,15 @@ mod tests {
         assert!(text.contains("the staged version"), "{text}");
         let text = ask(std::slice::from_ref(&created), &[]);
         assert!(
-            text.contains("from the Trash") && !text.contains("cannot"),
+            text.contains(&format!("from the {}", trash::NAME)) && !text.contains("cannot"),
             "{text}"
         );
         let text = ask(&[created.clone(), created.clone()], &[]);
-        assert_eq!(text, "2 new files move to the Trash.");
+        assert_eq!(text, format!("2 new files move to the {}.", trash::NAME));
         let text = ask(&[edited.clone(), created], &[edited]);
         assert!(text.contains("1 file goes back"), "{text}");
-        assert!(text.contains("1 new file moves to the Trash."), "{text}");
+        let moves = format!("1 new file moves to the {}.", trash::NAME);
+        assert!(text.contains(&moves), "{text}");
         assert!(text.ends_with("What you staged is kept."), "{text}");
     }
 }
