@@ -61,6 +61,14 @@ mencoba jendelanya sendiri:
 cargo run -p gitok-app -- --check-window /path/ke/proyek
 ```
 
+Jalankan alur kerja di aplikasi sungguhan, sekitar satu menit. Repo dan remote-nya
+sementara, dan konfigurasi Git Anda tidak dipakai. CI menjalankannya di macOS,
+Windows, serta Linux dengan X11 dan Wayland:
+
+```sh
+cargo test -p gitok-app --test flows -- run
+```
+
 ## Susunan kode
 
 | Folder | Isi |
@@ -68,6 +76,7 @@ cargo run -p gitok-app -- --check-window /path/ke/proyek
 | `crates/gitok-core` | Operasi Git, tanpa UI |
 | `crates/gitok-core/tests` | Tes terhadap repo Git sementara |
 | `crates/gitok-app/src/app` | Keadaan aplikasi, antrean, dan tampilan setiap halaman |
+| `crates/gitok-app/tests/flows.rs` | Alur kerja di aplikasi sungguhan; skenarionya di `src/app/flows.rs` |
 | `crates/gitok-app/src/platform` | Yang berbeda di setiap OS: jendela, pintasan, keluar, dan Trash |
 | `crates/gitok-app/src/components.rs` | Bagian tampilan yang tidak mengenal keadaan aplikasi |
 | `scripts` | Pembuatan paket rilis |

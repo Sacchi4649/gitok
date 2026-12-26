@@ -42,7 +42,12 @@ impl Gitok {
 
     /// Buka worktree sebagai proyek. Bila itu sebuah submodule, yang dibuka
     /// adalah proyek yang memuatnya.
-    fn open_worktree(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_worktree(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let opening = cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
             let project = cx

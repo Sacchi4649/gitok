@@ -1,0 +1,706 @@
+//! `gitok --check-flows <folder>`: jalankan alur kerja sungguhan di jendela
+//! sungguhan, lalu keluar. Hanya ada di build Dev.
+//!
+//! Proyek dan `git` yang bisa diperlambat disiapkan oleh `tests/flows.rs`.
+//! Skenarionya berurutan, dan yang belakangan memakai hasil yang sebelumnya.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{self, Command},
+    time::{Duration, Instant},
+};
+
+use gitok_core::{Area, Change, RepoStatus};
+use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
+
+use super::{
+    Gitok,
+    diff::{PartAction, Source},
+    history::HistoryRow,
+    listing::Listing,
+    navigation::Page,
+    queue::Action,
+};
+use crate::check;
+
+/// Berisi lama jeda dan potongan perintah git yang harus diperlambat.
+const SLOW_GIT: &str = "GITOK_SLOW_GIT";
+/// Cukup lama untuk berpindah selagi git berjalan, juga di komputer yang sibuk.
+const SLOW: Duration = Duration::from_secs(2);
+/// Yang lebih lama dari ini dianggap tidak akan pernah selesai.
+const PATIENCE: Duration = Duration::from_secs(40);
+const PAUSE: Duration = Duration::from_millis(50);
+
+pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
+    cx.spawn_in(window, async move |gitok, cx| {
+        let Some(slow) = env::var_os(SLOW_GIT) else {
+            check::fail(format_args!("{SLOW_GIT} is not set"));
+        };
+        let mut flow = Flow {
+            gitok,
+            cx,
+            slow: slow.into(),
+            failures: 0,
+        };
+        flow.idle().await;
+        let Some(root) = flow.with(|this, _, _| this.navigation.repo().cloned()) else {
+            check::fail("the project could not be opened");
+        };
+        let repos = Repos {
+            auth: root.join("libs/auth"),
+            inti: root.join("libs/inti"),
+            root,
+        };
+        part_of_a_file(&mut flow, &repos).await;
+        late_results(&mut flow, &repos).await;
+        drafts(&mut flow, &repos).await;
+        refusals(&mut flow, &repos).await;
+        failed_commits(&mut flow, &repos).await;
+        locked(&mut flow, &repos).await;
+        worktree(&mut flow, &repos).await;
+        sync(&mut flow, &repos).await;
+        sync_with_conflicts(&mut flow, &repos).await;
+        push_all(&mut flow, &repos).await;
+        trash(&mut flow, &repos).await;
+        println!("Flows finished, {} failed.", flow.failures);
+        process::exit(i32::from(flow.failures > 0));
+    })
+    .detach();
+}
+
+struct Repos {
+    root: PathBuf,
+    auth: PathBuf,
+    inti: PathBuf,
+}
+
+impl Repos {
+    /// Remote dan klon milik orang lain ada di sebelah proyeknya.
+    fn beside(&self, name: &str) -> PathBuf {
+        self.root.with_file_name(name)
+    }
+}
+
+/// Stage satu bagian dari sebuah file, lalu commit.
+async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
+    let file = Path::new("panjang.txt");
+    flow.open_file(file);
+    flow.until("both parts of the file", |this| {
+        let opened = this.navigation.tab().file.as_ref();
+        opened.is_some_and(|opened| opened.parts.iter().flatten().count() == 2)
+    })
+    .await;
+    flow.with(|this, window, cx| this.act_on_part(0, PartAction::Toggle, window, cx));
+    flow.idle().await;
+    let status = flow.status(&repos.root);
+    let has = |changes: &[Change]| changes.iter().any(|change| change.path == file);
+    flow.check(
+        "a staged part leaves the rest unstaged",
+        has(&status.staged) && has(&status.unstaged),
+        format_args!("{status:?}"),
+    );
+    flow.write(&repos.root, "Ubah bagian awal");
+    flow.commit().await;
+    let committed = git(&repos.root, &["show", "HEAD:panjang.txt"]);
+    let left = fs::read_to_string(repos.root.join(file)).unwrap_or_default();
+    let subject = git(&repos.root, &["log", "-1", "--format=%s"]);
+    flow.check(
+        "only the staged part is committed",
+        subject == "Ubah bagian awal"
+            && committed.contains("awal diubah")
+            && !committed.contains("akhir diubah")
+            && left.contains("akhir diubah"),
+        format_args!("{subject:?}: {committed:?}"),
+    );
+    let (message, error) = (flow.message(&repos.root), flow.error());
+    flow.check(
+        "the message is cleared after its commit",
+        message.is_empty() && error.is_empty(),
+        format_args!("{message:?}, error {error:?}"),
+    );
+}
+
+/// Yang selesai dibaca setelah pengguna berpindah tidak boleh muncul.
+async fn late_results(flow: &mut Flow<'_>, repos: &Repos) {
+    flow.slow_down(&["proyek ", " log "]);
+    flow.with(|this, _, cx| this.show_page(Page::History, cx));
+    flow.slow_started().await;
+    let before = flow.listing();
+    flow.select(&repos.auth);
+    flow.listed().await;
+    let shown = flow.listing();
+    flow.slow_finished().await;
+    let after = flow.listing();
+    flow.check(
+        "a late history does not replace another repository",
+        before == "unread" && shown.contains("Awal auth") && shown == after,
+        format_args!("{before} → {shown} → {after}"),
+    );
+
+    flow.slow_down(&["proyek ", " log "]);
+    flow.select(&repos.root);
+    flow.slow_started().await;
+    flow.with(|this, _, cx| this.show_page(Page::Branches, cx));
+    flow.listed().await;
+    let shown = flow.listing();
+    flow.slow_finished().await;
+    let after = flow.listing();
+    flow.check(
+        "a late history does not replace another tab",
+        shown.starts_with("branches: ") && shown == after,
+        format_args!("{shown} → {after}"),
+    );
+
+    flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
+    flow.slow_down(&["proyek ", " diff "]);
+    flow.open_file(Path::new("panjang.txt"));
+    flow.slow_started().await;
+    let is_open = |this: &mut Gitok| this.navigation.tab().file.is_some();
+    let before = flow.with(|this, _, _| is_open(this));
+    flow.select(&repos.auth);
+    flow.slow_finished().await;
+    let after = flow.with(|this, _, _| is_open(this));
+    flow.check(
+        "a late diff does not open in another repository",
+        before && !after,
+        format_args!("open: {before} → {after}"),
+    );
+
+    flow.with(|this, _, cx| this.show_page(Page::Worktrees, cx));
+    flow.slow_down(&["rev-parse"]);
+    let other = repos.inti.clone();
+    flow.with(|this, window, cx| this.open_worktree(other, window, cx));
+    flow.slow_started().await;
+    flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
+    flow.slow_finished().await;
+    let shown = flow.with(|this, _, _| this.navigation.repo().cloned());
+    flow.check(
+        "a worktree left behind is not opened",
+        shown.as_ref() == Some(&repos.auth),
+        format_args!("{shown:?}"),
+    );
+}
+
+async fn drafts(flow: &mut Flow<'_>, repos: &Repos) {
+    flow.write(&repos.root, "pesan induk");
+    flow.write(&repos.auth, "pesan auth");
+    for repo in [&repos.root, &repos.inti, &repos.auth, &repos.root] {
+        flow.select(repo);
+        flow.pause(PAUSE).await;
+    }
+    let all = [&repos.root, &repos.auth, &repos.inti].map(|repo| flow.message(repo));
+    flow.check(
+        "every repository keeps its own message",
+        all == ["pesan induk", "pesan auth", ""],
+        format_args!("{all:?}"),
+    );
+}
+
+/// Pintasan keyboard bisa ditekan walau tombolnya redup.
+async fn refusals(flow: &mut Flow<'_>, repos: &Repos) {
+    flow.with(|this, window, cx| this.commit(window, cx));
+    let error = flow.error();
+    flow.check(
+        "a commit without staged changes is explained",
+        error == "Stage a change first.",
+        &error,
+    );
+
+    flow.with(|this, _, cx| this.show_page(Page::Branches, cx));
+    flow.listed().await;
+    flow.with(|this, window, cx| {
+        this.branch_name
+            .update(cx, |input, cx| input.set_value("main", window, cx));
+        this.create_branch(window, cx);
+    });
+    let error = flow.error();
+    flow.check(
+        "an existing branch is explained",
+        error.starts_with("This branch already exists"),
+        &error,
+    );
+    flow.with(|this, window, cx| {
+        this.clear_names(window, cx);
+        this.show_page(Page::Changes, cx);
+    });
+    flow.select(&repos.root);
+}
+
+/// Pesan yang sudah ditulis tidak boleh hilang bila commit-nya tidak jadi.
+async fn failed_commits(flow: &mut Flow<'_>, repos: &Repos) {
+    let root = &repos.root;
+    let before = head(root);
+    hook(root, "pre-commit", "echo ditolak hook >&2; exit 1");
+    flow.stage(root).await;
+    flow.commit().await;
+    let (message, error) = (flow.message(root), flow.error());
+    flow.check(
+        "a refused commit keeps its message",
+        message == "pesan induk" && error.contains("ditolak hook") && head(root) == before,
+        format_args!("{message:?}, error {error:?}"),
+    );
+
+    if gitok_core::CAN_CANCEL_COMMIT {
+        hook(root, "pre-commit", "sleep 30");
+        flow.with(|this, window, cx| this.commit(window, cx));
+        flow.pause(Duration::from_secs(1)).await;
+        flow.with(|this, _, _| this.operations.cancel(root));
+        flow.idle().await;
+        let (message, staged) = (flow.message(root), flow.status(root).staged.len());
+        flow.check(
+            "a cancelled commit keeps its message",
+            message == "pesan induk" && staged > 0 && head(root) == before,
+            format_args!("{message:?}, {staged} staged"),
+        );
+    } else {
+        println!("skipped  a cancelled commit keeps its message (not offered here)");
+    }
+
+    // Berpindah dan menulis lagi selagi commit-nya berjalan.
+    hook(root, "pre-commit", "sleep 1");
+    flow.with(|this, window, cx| this.commit(window, cx));
+    flow.write(root, "pesan berikutnya");
+    flow.select(&repos.auth);
+    flow.idle().await;
+    let (next, other) = (flow.message(root), flow.message(&repos.auth));
+    flow.check(
+        "a commit leaves newer and other messages alone",
+        next == "pesan berikutnya" && other == "pesan auth" && head(root) != before,
+        format_args!("{next:?}, {other:?}"),
+    );
+    hook(root, "pre-commit", "exit 0");
+    flow.write(root, "");
+    flow.write(&repos.auth, "");
+}
+
+/// Git yang terhenti meninggalkan kunci; setelah dihapus, semuanya bisa lagi.
+async fn locked(flow: &mut Flow<'_>, repos: &Repos) {
+    let inti = &repos.inti;
+    flow.select(inti);
+    fs::write(inti.join("a.txt"), "satu\ndua\ntiga\nempat\n").expect("file uji");
+    flow.reload().await;
+    let lock = git_dir(inti).join("index.lock");
+    fs::write(&lock, "").expect("kunci uji");
+    flow.stage(inti).await;
+    let (error, staged) = (flow.error(), flow.status(inti).staged.len());
+    let is_reported = error.contains("index.lock") && staged == 0;
+    fs::remove_file(&lock).expect("kunci uji");
+    flow.reload().await;
+    flow.stage(inti).await;
+    flow.write(inti, "Tambah empat");
+    flow.commit().await;
+    let subject = git(inti, &["log", "-1", "--format=%s"]);
+    flow.check(
+        "work continues after a lock is removed",
+        is_reported && subject == "Tambah empat",
+        format_args!("{error:?}, then {subject:?}"),
+    );
+}
+
+async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
+    let root = &repos.root;
+    let before = head(root);
+    flow.select(root);
+    flow.with(|this, _, cx| this.show_page(Page::Worktrees, cx));
+    flow.listed().await;
+    flow.with(|this, window, cx| {
+        this.worktree_name
+            .update(cx, |input, cx| input.set_value("sampingan", window, cx));
+        this.create_worktree(window, cx);
+    });
+    flow.idle().await;
+    flow.until("both worktrees", |this| {
+        matches!(&this.navigation.tab().listing, Some(Ok(Listing::Worktrees(all))) if all.entries.len() == 2)
+    })
+    .await;
+    let path = flow.with(|this, _, _| match &this.navigation.tab().listing {
+        Some(Ok(Listing::Worktrees(all))) => {
+            let mut other = all.entries.iter().filter(|one| !one.is_current);
+            other.next().map(|one| one.path.clone())
+        }
+        _ => None,
+    });
+    let path = path.expect("worktree baru");
+    let target = path.clone();
+    flow.with(|this, window, cx| this.open_worktree(target, window, cx));
+    flow.until("the new worktree", |this| {
+        this.navigation.repo() == Some(&path) && this.selected_repo().is_some()
+    })
+    .await;
+    fs::write(path.join("sampingan.txt"), "isi\n").expect("file uji");
+    flow.reload().await;
+    flow.stage(&path).await;
+    flow.write(&path, "Dari worktree");
+    flow.commit().await;
+    let subject = git(&path, &["log", "-1", "--format=%s"]);
+    let branch = git(&path, &["branch", "--show-current"]);
+    flow.check(
+        "a new worktree has its own branch and commits",
+        subject == "Dari worktree" && branch == "sampingan" && head(root) == before,
+        format_args!("{subject:?} on {branch:?}"),
+    );
+    let folder = root.clone();
+    flow.with(|this, window, cx| this.open(folder, None, window, cx));
+    flow.idle().await;
+}
+
+/// Pull lalu push, sedangkan remote dan repo ini sama-sama punya commit baru.
+async fn sync(flow: &mut Flow<'_>, repos: &Repos) {
+    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    save(&friend, "teman.txt", "dari teman\n");
+    git(&friend, &["push", "--quiet"]);
+    save(auth, "sini.txt", "dari sini\n");
+    flow.reload().await;
+    flow.select(auth);
+    flow.sync().await;
+    let (error, remote) = (flow.error(), head(&repos.beside("auth.git")));
+    flow.check(
+        "Sync brings both sides together",
+        error.is_empty() && remote == head(auth) && auth.join("teman.txt").exists(),
+        format_args!("error {error:?}"),
+    );
+}
+
+async fn sync_with_conflicts(flow: &mut Flow<'_>, repos: &Repos) {
+    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    git(&friend, &["pull", "--quiet"]);
+    save(&friend, "a.txt", "versi teman\n");
+    git(&friend, &["push", "--quiet"]);
+    save(auth, "a.txt", "versi sini\n");
+    flow.reload().await;
+    let remote = head(&repos.beside("auth.git"));
+    flow.sync().await;
+    let (message, error) = (flow.message(auth), flow.error());
+    let conflicts = flow.status(auth).conflicts;
+    flow.check(
+        "a conflict stops Sync before anything is pushed",
+        conflicts.len() == 1
+            && message.starts_with("Merge")
+            && !error.is_empty()
+            && head(&repos.beside("auth.git")) == remote,
+        format_args!("{conflicts:?}, {message:?}, error {error:?}"),
+    );
+
+    fs::write(auth.join("a.txt"), "versi berdua\n").expect("file uji");
+    flow.with(|this, window, cx| this.act_here(Some(Action::Stage(conflicts)), window, cx));
+    flow.idle().await;
+    flow.commit().await;
+    let parents = git(auth, &["log", "-1", "--format=%p"]);
+    flow.sync().await;
+    let error = flow.error();
+    flow.check(
+        "resolving the conflict finishes the merge",
+        parents.split(' ').count() == 2
+            && error.is_empty()
+            && head(&repos.beside("auth.git")) == head(auth),
+        format_args!("parents {parents:?}, error {error:?}"),
+    );
+}
+
+/// Submodule dikirim lebih dulu, supaya induknya tidak menunjuk ke commit yang
+/// belum ada di remote.
+async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
+    let remotes = ["auth.git", "inti.git", "app.git"].map(|name| repos.beside(name));
+    let order = repos.beside("urutan");
+    for remote in &remotes {
+        let name = remote.file_name().unwrap_or_default().display();
+        let script = format!("echo {name} >> ../urutan");
+        write_hook(&remote.join("hooks/post-receive"), &script);
+    }
+    save(&repos.auth, "akhir.txt", "akhir\n");
+    git(&repos.root, &["add", "libs"]);
+    git(&repos.root, &["commit", "--quiet", "-m", "Catat submodule"]);
+    flow.reload().await;
+    flow.select(&repos.auth);
+
+    let before = remotes.each_ref().map(|remote| head(remote));
+    let refuse = remotes[0].join("hooks/pre-receive");
+    write_hook(&refuse, "sleep 1; echo ditolak remote >&2; exit 1");
+    flow.with(|this, window, cx| this.push_all(window, cx));
+    // Kegagalannya harus tetap menyebut repo yang gagal.
+    flow.select(&repos.root);
+    flow.idle().await;
+    let error = flow.error();
+    let sent = remotes.each_ref().map(|remote| head(remote));
+    flow.check(
+        "a refused push stops the repositories after it",
+        error.contains("auth")
+            && error.contains("ditolak remote")
+            && error.contains("Not pushed yet")
+            && before[2] == sent[2],
+        format_args!("error {error:?}"),
+    );
+
+    fs::remove_file(refuse).expect("hook uji");
+    flow.with(|this, window, cx| this.push_all(window, cx));
+    flow.idle().await;
+    let error = flow.error();
+    let sent = remotes.each_ref().map(|remote| head(remote));
+    let local = [&repos.auth, &repos.inti, &repos.root].map(|repo| head(repo));
+    let order = fs::read_to_string(order).unwrap_or_default();
+    flow.check(
+        "Push all sends every submodule before its parent",
+        sent == local && order.trim_end().ends_with("app.git") && error.is_empty(),
+        format_args!("order {order:?}, error {error:?}"),
+    );
+}
+
+/// File-nya benar-benar pindah ke Trash milik sistem, jadi hanya di CI.
+async fn trash(flow: &mut Flow<'_>, repos: &Repos) {
+    const NAME: &str = "an untracked file moves to the system Trash";
+    if env::var_os("CI").is_none() {
+        println!("skipped  {NAME} (only in CI)");
+        return;
+    }
+    let file = repos.root.join("buangan.txt");
+    fs::write(&file, "dibuang\n").expect("file uji");
+    flow.reload().await;
+    let status = flow.status(&repos.root);
+    let found = status
+        .unstaged
+        .iter()
+        .filter(|one| file.ends_with(&one.path));
+    let found = found.cloned().collect::<Vec<_>>();
+    let count = found.len();
+    flow.with(|this, window, cx| this.act_here(Some(Action::Discard(found)), window, cx));
+    flow.idle().await;
+    let error = flow.error();
+    flow.check(
+        NAME,
+        count == 1 && error.is_empty() && !file.exists(),
+        format_args!("error {error:?}"),
+    );
+}
+
+struct Flow<'a> {
+    gitok: WeakEntity<Gitok>,
+    cx: &'a mut AsyncWindowContext,
+    slow: PathBuf,
+    failures: usize,
+}
+
+impl Flow<'_> {
+    fn with<T>(&mut self, f: impl FnOnce(&mut Gitok, &mut Window, &mut Context<Gitok>) -> T) -> T {
+        match self.gitok.update_in(self.cx, f) {
+            Ok(value) => value,
+            Err(error) => check::fail(error),
+        }
+    }
+
+    fn check(&mut self, name: &str, holds: bool, detail: impl std::fmt::Display) {
+        if holds {
+            println!("ok       {name}");
+        } else {
+            self.failures += 1;
+            println!("FAILED   {name}: {detail}");
+        }
+    }
+
+    async fn pause(&mut self, time: Duration) {
+        self.cx.background_executor().timer(time).await;
+    }
+
+    async fn until(&mut self, what: &str, mut ready: impl FnMut(&mut Gitok) -> bool) {
+        let started = Instant::now();
+        while !self.with(|this, _, _| ready(this)) {
+            if started.elapsed() > PATIENCE {
+                check::fail(format_args!("{what} did not appear in {PATIENCE:?}"));
+            }
+            self.pause(PAUSE).await;
+        }
+    }
+
+    /// Sampai semua tindakan dan pembacaan sesudahnya selesai.
+    async fn idle(&mut self) {
+        self.until("the end of the work", |this| {
+            this.operations.is_idle() && !this.project.is_reading()
+        })
+        .await;
+    }
+
+    async fn reload(&mut self) {
+        self.with(|this, window, cx| this.reload(window, cx));
+        self.idle().await;
+    }
+
+    fn select(&mut self, repo: &Path) {
+        let repo = repo.to_owned();
+        self.with(|this, window, cx| this.select(repo, window, cx));
+    }
+
+    fn status(&mut self, repo: &Path) -> RepoStatus {
+        let status = self.with(|this, _, _| {
+            let repo = this.project.workspace()?.find(repo)?;
+            repo.status().cloned()
+        });
+        status.unwrap_or_else(|| check::fail(format_args!("{} is unreadable", repo.display())))
+    }
+
+    fn open_file(&mut self, path: &Path) {
+        self.with(|this, _, cx| {
+            let status = this.selected_repo().and_then(|repo| repo.status());
+            let change = status
+                .and_then(|status| status.unstaged.iter().find(|one| one.path == path))
+                .cloned();
+            if let Some(change) = change {
+                this.toggle_file(Source::Area(Area::Unstaged), change, cx);
+            }
+        });
+    }
+
+    async fn stage(&mut self, repo: &Path) {
+        let changes = self.status(repo).unstaged;
+        self.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
+        self.idle().await;
+    }
+
+    async fn commit(&mut self) {
+        self.with(|this, window, cx| this.commit(window, cx));
+        self.idle().await;
+    }
+
+    async fn sync(&mut self) {
+        let action = Action::Pull {
+            branch: "main".into(),
+            then_push: true,
+        };
+        self.with(|this, window, cx| this.act_here(Some(action), window, cx));
+        self.idle().await;
+    }
+
+    fn write(&mut self, repo: &Path, message: &'static str) {
+        self.with(|this, window, cx| {
+            this.draft(repo, window, cx)
+                .update(cx, |input, cx| input.set_value(message, window, cx));
+        });
+    }
+
+    fn message(&mut self, repo: &Path) -> String {
+        self.with(|this, _, cx| this.drafts.message(repo, cx).to_string())
+    }
+
+    fn error(&mut self) -> String {
+        self.with(|this, _, _| this.error.clone().unwrap_or_default().to_string())
+    }
+
+    /// Sampai isi tab ini terbaca.
+    async fn listed(&mut self) {
+        self.until("the content of the tab", |this| {
+            this.navigation.tab().listing.is_some()
+        })
+        .await;
+    }
+
+    /// Isi tab yang tampil, dalam satu baris.
+    fn listing(&mut self) -> String {
+        self.with(|this, _, _| match &this.navigation.tab().listing {
+            None => "unread".into(),
+            Some(Err(error)) => format!("error: {error}"),
+            Some(Ok(Listing::History { rows, .. })) => {
+                let subjects = rows.iter().filter_map(|row| match row {
+                    HistoryRow::Commit(commit) => Some(commit.subject.as_str()),
+                    _ => None,
+                });
+                format!("history: {}", subjects.collect::<Vec<_>>().join(", "))
+            }
+            Some(Ok(Listing::Branches(all))) => {
+                let names = all.iter().map(|branch| branch.name.as_str());
+                format!("branches: {}", names.collect::<Vec<_>>().join(", "))
+            }
+            Some(Ok(Listing::Stashes(all))) => format!("{} stashes", all.len()),
+            Some(Ok(Listing::Worktrees(all))) => format!("{} worktrees", all.entries.len()),
+        })
+    }
+
+    /// Perlambat perintah git yang memuat semua `parts`.
+    fn slow_down(&mut self, parts: &[&str]) {
+        let _ = fs::remove_file(self.slow_log());
+        let rule = format!("{}\t{}", SLOW.as_millis(), parts.join("\t"));
+        fs::write(&self.slow, rule).expect("aturan git lambat");
+    }
+
+    fn slow_log(&self) -> PathBuf {
+        self.slow.with_extension("log")
+    }
+
+    /// Jumlah perintah lambat yang sudah mulai dan yang sudah selesai.
+    fn slow_counts(&self) -> (usize, usize) {
+        let log = fs::read_to_string(self.slow_log()).unwrap_or_default();
+        let count = |word| log.lines().filter(|line| *line == word).count();
+        (count("started"), count("finished"))
+    }
+
+    async fn slow_started(&mut self) {
+        let started = Instant::now();
+        while self.slow_counts().0 == 0 {
+            if started.elapsed() > PATIENCE {
+                check::fail("the slow git command never started");
+            }
+            self.pause(PAUSE).await;
+        }
+    }
+
+    /// Sampai semua perintah lambat selesai dan hasilnya sempat diterima, lalu
+    /// kembalikan git ke kecepatan biasa.
+    async fn slow_finished(&mut self) {
+        const SETTLED: Duration = Duration::from_millis(700);
+        let started = Instant::now();
+        let mut quiet = Instant::now();
+        while quiet.elapsed() < SETTLED {
+            let (begun, ended) = self.slow_counts();
+            if begun > ended {
+                quiet = Instant::now();
+            }
+            if started.elapsed() > PATIENCE {
+                check::fail("the slow git command never finished");
+            }
+            self.pause(PAUSE).await;
+        }
+        let _ = fs::remove_file(&self.slow);
+        self.idle().await;
+    }
+}
+
+fn git(dir: &Path, arguments: &[&str]) -> String {
+    let mut command = Command::new("git");
+    let output = command.arg("-C").arg(dir).args(arguments).output();
+    let output = output.unwrap_or_else(|error| check::fail(error));
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        check::fail(format_args!("git {arguments:?}: {reason}"));
+    }
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn head(repo: &Path) -> String {
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+fn git_dir(repo: &Path) -> PathBuf {
+    git(repo, &["rev-parse", "--absolute-git-dir"]).into()
+}
+
+/// Tulis satu file lalu commit, seperti dari terminal.
+fn save(repo: &Path, name: &str, content: &str) {
+    fs::write(repo.join(name), content).expect("file uji");
+    git(repo, &["add", "--", name]);
+    git(repo, &["commit", "--quiet", "-m", &format!("Ubah {name}")]);
+}
+
+fn hook(repo: &Path, name: &str, script: &str) {
+    write_hook(&git_dir(repo).join("hooks").join(name), script);
+}
+
+/// Git for Windows menjalankannya tanpa izin eksekusi.
+fn write_hook(path: &Path, script: &str) {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).expect("folder hook");
+    }
+    fs::write(path, format!("#!/bin/sh\n{script}\n")).expect("hook uji");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("izin hook");
+    }
+}

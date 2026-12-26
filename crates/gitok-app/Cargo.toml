@@ -15,6 +15,11 @@ path = "src/main.rs"
 # Identitas aplikasi yang dirilis. Tanpa fitur ini hasilnya selalu Gitok Dev.
 production = []
 
+# Punya `main` sendiri, karena juga menyamar sebagai git.
+[[test]]
+name = "flows"
+harness = false
+
 [dependencies]
 gitok-core.workspace = true
 gpui-kit.workspace = true

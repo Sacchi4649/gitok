@@ -1,27 +1,50 @@
 //! `gitok --check-window`: buka jendela sungguhan, tunggu sampai isinya benar-
 //! benar tergambar, lalu keluar. Dipakai CI untuk membuktikan bahwa tampilan
 //! berjalan di tiap OS, yang tidak terlihat dari kompilasi.
+//!
+//! `gitok --check-flows` juga menjalankan alur kerja di jendela itu.
 
-use std::{process, thread, time::Duration};
+use std::{ffi::OsStr, process, thread, time::Duration};
 
 use gpui_kit::Window;
 
-pub(crate) const ARGUMENT: &str = "--check-window";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    Window,
+    /// Hanya ada di build Dev.
+    #[cfg(not(feature = "production"))]
+    Flows,
+}
 
 /// Frame pertama bisa selesai sebelum font dan ikon dimuat.
 const FRAMES: usize = 5;
-const TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Jendela yang tidak pernah tergambar tidak memberi galat, jadi dibatasi.
-pub(crate) fn start() {
-    thread::spawn(|| {
-        thread::sleep(TIMEOUT);
-        fail(format_args!("nothing was drawn in {TIMEOUT:?}"));
-    });
+impl Check {
+    pub(crate) fn named(argument: &OsStr) -> Option<Self> {
+        match argument.to_str()? {
+            "--check-window" => Some(Self::Window),
+            #[cfg(not(feature = "production"))]
+            "--check-flows" => Some(Self::Flows),
+            _ => None,
+        }
+    }
+
+    /// Jendela yang tidak pernah tergambar tidak memberi galat, jadi dibatasi.
+    pub(crate) fn start(self) {
+        let timeout = Duration::from_secs(match self {
+            Self::Window => 60,
+            #[cfg(not(feature = "production"))]
+            Self::Flows => 5 * 60,
+        });
+        thread::spawn(move || {
+            thread::sleep(timeout);
+            fail(format_args!("not finished in {timeout:?}"));
+        });
+    }
 }
 
 pub(crate) fn fail(reason: impl std::fmt::Display) -> ! {
-    eprintln!("Window check failed: {reason}");
+    eprintln!("Check failed: {reason}");
     process::exit(1);
 }
 

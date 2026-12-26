@@ -92,7 +92,11 @@ jobs:
       # Jendelanya tetap diuji walau ada tes yang gagal.
       - name: Build
         if: ${{ !cancelled() }}
-        run: cargo build -p gitok-app --locked
+        run: |
+          cargo build -p gitok-app --locked
+          flows=$(cargo test -p gitok-app --locked --test flows --no-run --message-format=json |
+            jq --raw-output 'select(.target.name? == "flows") | .executable // empty')
+          cp "$flows" "target/debug/flows${{ runner.os == 'Windows' && '.exe' || '' }}"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -100,6 +104,8 @@ jobs:
           path: |
             target/debug/gitok
             target/debug/gitok.exe
+            target/debug/flows
+            target/debug/flows.exe
           if-no-files-found: error
           retention-days: 3
 
@@ -109,7 +115,7 @@ jobs:
     # Platform yang berhasil dibangun tetap diuji walau yang lain gagal.
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -133,18 +139,22 @@ jobs:
           dpkg-query --show xvfb weston mesa-vulkan-drivers
       - name: Prepare
         run: |
-          chmod +x "program/${{ matrix.program }}"
+          chmod +x program/*
           "program/${{ matrix.program }}" --version
-      - name: Open a window
+          git --version
+      - name: Open a window and run the flows
         if: runner.os != 'Linux'
-        run: '"program/${{ matrix.program }}" --check-window .'
-      - name: Open a window on X11
+        run: |
+          "program/${{ matrix.program }}" --check-window .
+          program/flows run "program/${{ matrix.program }}"
+      - name: Open a window and run the flows on X11
         if: matrix.display == 'X11'
         run: |
           env -u WAYLAND_DISPLAY xvfb-run --auto-servernum \
             program/gitok --check-window . | tee result.txt
           grep --quiet X11 result.txt
-      - name: Open a window on Wayland
+          env -u WAYLAND_DISPLAY xvfb-run --auto-servernum program/flows run program/gitok
+      - name: Open a window and run the flows on Wayland
         if: matrix.display == 'Wayland'
         run: |
           XDG_RUNTIME_DIR=$(mktemp -d)
@@ -159,3 +169,4 @@ jobs:
           done
           env -u DISPLAY program/gitok --check-window . | tee result.txt
           grep --quiet Wayland result.txt
+          env -u DISPLAY program/flows run program/gitok

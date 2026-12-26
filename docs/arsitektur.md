@@ -90,3 +90,5 @@ Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
    Yang tidak bisa dibatalkan harus lewat `confirm`.
 6. **Setelah berhasil.** Bila ada masukan yang perlu dikosongkan, tambahkan ke
    `settle` di [operations.rs](../crates/gitok-app/src/app/operations.rs).
+7. **Alur.** Bila hasilnya bergantung pada urutan klik atau pada repo yang sedang
+   dilihat, tambahkan skenario di [flows.rs](../crates/gitok-app/src/app/flows.rs).

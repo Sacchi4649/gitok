@@ -1,0 +1,210 @@
+//! Alur kerja sungguhan di aplikasi sungguhan, di repo sementara.
+//!
+//! ```sh
+//! cargo test -p gitok-app --test flows -- run
+//! ```
+//!
+//! Butuh layar dan sekitar satu menit, jadi hanya berjalan bila diminta.
+//! Skenarionya ada di `src/app/flows.rs`. Program ini menyiapkan proyeknya, lalu
+//! menyamar sebagai `git` yang bisa diperlambat, supaya berpindah selagi git
+//! berjalan bisa diuji di semua OS. Program Gitok yang lain bisa disebut setelah
+//! `run`.
+
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, OpenOptions},
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    thread,
+    time::Duration,
+};
+
+const REAL_GIT: &str = "GITOK_REAL_GIT";
+const SLOW_GIT: &str = "GITOK_SLOW_GIT";
+
+const CONFIG: &str = "\
+[user]
+	name = Uji
+	email = uji@example.com
+[init]
+	defaultBranch = main
+[core]
+	autocrlf = false
+[commit]
+	gpgsign = false
+[pull]
+	rebase = false
+[push]
+	default = simple
+[protocol \"file\"]
+	allow = always
+";
+
+fn main() -> ExitCode {
+    let program = env::current_exe().unwrap();
+    if program.file_stem().is_some_and(|name| name == "git") {
+        return pretend_to_be_git();
+    }
+    if env::args_os()
+        .nth(1)
+        .is_none_or(|argument| argument != "run")
+    {
+        println!("dilewati; jalankan dengan `cargo test --test flows -- run`");
+        return ExitCode::SUCCESS;
+    }
+    let gitok = env::args_os()
+        .nth(2)
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_gitok")), PathBuf::from);
+    assert!(gitok.is_file(), "{} tidak ada", gitok.display());
+    let gitok = real(&gitok);
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = real(temp.path());
+    let git = find_git();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy(&program, bin.join(git.file_name().unwrap())).unwrap();
+    fs::write(root.join("gitconfig"), CONFIG).unwrap();
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path))).unwrap();
+    let environment: [(&str, OsString); 6] = [
+        // Tidak bergantung pada konfigurasi git di komputer ini.
+        ("GIT_CONFIG_GLOBAL", root.join("gitconfig").into()),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        (REAL_GIT, git.into()),
+        (SLOW_GIT, root.join("lambat").into()),
+        ("PATH", path),
+        // Seperti dibuka dari terminal, supaya PATH di atas yang dipakai.
+        ("TERM", "dumb".into()),
+    ];
+    prepare(&root, &environment);
+    let status = Command::new(gitok)
+        .arg("--check-flows")
+        .arg(root.join("proyek"))
+        .envs(environment)
+        .status()
+        .unwrap();
+    if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("Gitok berakhir dengan {status}");
+        ExitCode::FAILURE
+    }
+}
+
+/// Teruskan ke git yang asli, setelah menunggu bila perintahnya cocok.
+fn pretend_to_be_git() -> ExitCode {
+    let arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    let mut command = Command::new(env::var_os(REAL_GIT).unwrap());
+    command.args(&arguments);
+    let slow = PathBuf::from(env::var_os(SLOW_GIT).unwrap());
+    let is_slow = fs::read_to_string(&slow).is_ok_and(|rule| {
+        let (time, parts) = rule.split_once('\t').unwrap();
+        let line = arguments.join(" ".as_ref());
+        let line = line.to_string_lossy();
+        let matches = parts.split('\t').all(|part| line.contains(part));
+        if matches {
+            log(&slow, "started");
+            thread::sleep(Duration::from_millis(time.parse().unwrap()));
+        }
+        matches
+    });
+    #[cfg(unix)]
+    if !is_slow {
+        use std::os::unix::process::CommandExt as _;
+        // Tanpa proses tambahan, supaya pembatalan sampai langsung ke git.
+        panic!("git tidak bisa dijalankan: {}", command.exec());
+    }
+    let status = command.status().unwrap();
+    if is_slow {
+        log(&slow, "finished");
+    }
+    ExitCode::from(status.code().map_or(1, |code| code as u8))
+}
+
+fn log(slow: &Path, word: &str) {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(slow.with_extension("log"));
+    writeln!(file.unwrap(), "{word}").unwrap();
+}
+
+fn find_git() -> PathBuf {
+    let name = format!("git{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|folder| folder.join(&name))
+        .find(|file| file.is_file())
+        .expect("git harus ada di PATH")
+}
+
+/// Folder sementara di macOS adalah symlink, dan di Windows bisa disingkat.
+fn real(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => plain.into(),
+        None => real,
+    }
+}
+
+/// `proyek` dengan submodule `libs/auth` dan `libs/inti`, remote-nya masing-
+/// masing, dan `teman`: klon lain dari auth.
+fn prepare(root: &Path, environment: &[(&str, OsString)]) {
+    let git = |dir: &Path, arguments: &[&str]| {
+        let output = Command::new(&environment[2].1)
+            .arg("-C")
+            .arg(dir)
+            .args(arguments)
+            .envs(environment.iter().map(|(name, value)| (name, value)))
+            .output()
+            .unwrap();
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {arguments:?}: {reason}");
+    };
+    let long = |first: &str, last: &str| {
+        let middle = (2..30).map(|line| format!("baris {line}\n"));
+        format!("{first}\n{}{last}\n", middle.collect::<String>())
+    };
+    for name in ["auth", "inti", "app"] {
+        let (remote, seed) = (format!("{name}.git"), root.join(format!("awal-{name}")));
+        git(root, &["init", "--quiet", "--bare", &remote]);
+        git(root, &["clone", "--quiet", &remote, seed.to_str().unwrap()]);
+        fs::write(seed.join("a.txt"), "satu\ndua\ntiga\n").unwrap();
+        fs::write(seed.join("panjang.txt"), long("awal", "akhir")).unwrap();
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "--quiet", "-m", &format!("Awal {name}")]);
+        if name == "app" {
+            for sub in ["auth", "inti"] {
+                // Garis miring terbalik punya arti lain di .gitmodules.
+                let url = root.join(format!("{sub}.git")).display().to_string();
+                let url = url.replace('\\', "/");
+                let path = format!("libs/{sub}");
+                git(&seed, &["submodule", "--quiet", "add", &url, &path]);
+            }
+            git(&seed, &["commit", "--quiet", "-m", "Tambah submodule"]);
+        }
+        git(
+            &seed,
+            &["push", "--quiet", "--set-upstream", "origin", "main"],
+        );
+    }
+    git(root, &["clone", "--quiet", "auth.git", "teman"]);
+    git(
+        root,
+        &[
+            "clone",
+            "--quiet",
+            "--recurse-submodules",
+            "app.git",
+            "proyek",
+        ],
+    );
+    let project = root.join("proyek");
+    for sub in ["libs/auth", "libs/inti"] {
+        git(&project.join(sub), &["switch", "--quiet", "main"]);
+    }
+    let changed = long("awal diubah", "akhir diubah");
+    fs::write(project.join("panjang.txt"), changed).unwrap();
+}

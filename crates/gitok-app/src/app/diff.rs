@@ -44,7 +44,7 @@ pub(super) struct OpenedFile {
     shown: Option<Result<Patch, GitError>>,
     /// Bagian yang bisa di-stage atau dibuang satu per satu. `None` untuk yang
     /// baru saja ditekan, sampai isinya dibaca ulang.
-    parts: Vec<Option<Hunk>>,
+    pub(super) parts: Vec<Option<Hunk>>,
     /// Alasan tidak ada diff yang bisa ditampilkan.
     note: Option<SharedString>,
     load: Task<()>,
@@ -204,14 +204,14 @@ impl OpenedFile {
 
 /// Tindakan untuk satu bagian diff.
 #[derive(Clone, Copy)]
-enum PartAction {
+pub(super) enum PartAction {
     /// Pindahkan ke sisi lain area stage.
     Toggle,
     Discard,
 }
 
 impl Gitok {
-    fn act_on_part(
+    pub(super) fn act_on_part(
         &mut self,
         ix: usize,
         action: PartAction,

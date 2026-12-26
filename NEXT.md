@@ -111,7 +111,7 @@ Setiap skenario direproduksi dulu pada repo sementara, lalu diperbaiki bersama t
 ### REF-P3 — Dokumentasi dan pemeriksaan akhir
 
 - [x] `REF-P3.01` Dokumentasikan batas kedua crate, kepemilikan state, aturan antrean, serta cara menambah operasi beserta tesnya. **Selesai 26 Desember 2026** — ada di [arsitektur](docs/arsitektur.md).
-- [ ] `REF-P3.02` Jalankan seluruh pemeriksaan berikut dari root workspace dan pastikan semuanya lulus.
+- [x] `REF-P3.02` Jalankan seluruh pemeriksaan berikut dari root workspace dan pastikan semuanya lulus. **Selesai 26 Desember 2026** — keempatnya lulus di macOS. `--all-features` hanya memeriksa varian production, jadi varian Dev diperiksa sekali lagi tanpa fitur itu, juga di CI.
 
   ```sh
   cargo fmt --all -- --check

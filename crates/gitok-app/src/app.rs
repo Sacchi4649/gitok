@@ -8,6 +8,8 @@ mod dialog;
 mod diff;
 mod discard;
 mod drafts;
+#[cfg(not(feature = "production"))]
+pub(crate) mod flows;
 mod history;
 mod listing;
 mod navigation;

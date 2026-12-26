@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use gpui_kit::{App, AppContext as _, QuitMode, TaskExt as _, Window};
 
 use app::Gitok;
+use check::Check;
 use platform::{
     shortcuts::{self, Quit},
     termination, window,
@@ -22,11 +23,10 @@ const USAGE: &str = "Usage: gitok [folder]";
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1).peekable();
-    let checking = arguments
-        .next_if(|argument| argument == check::ARGUMENT)
-        .is_some();
-    if checking {
-        check::start();
+    let check = arguments.peek().and_then(|argument| Check::named(argument));
+    if let Some(check) = check {
+        arguments.next();
+        check.start();
     }
     let folder = arguments.next();
     match folder.as_ref().and_then(|argument| argument.to_str()) {
@@ -68,10 +68,14 @@ fn main() {
             theme::init(cx);
             shortcuts::install(cx);
             let window = gpui_kit::open_window(window::options(cx), cx, move |window, cx| {
-                if checking {
+                if check == Some(Check::Window) {
                     check::watch(window);
                 }
                 let gitok = cx.new(|cx| Gitok::new(folder, window, cx));
+                #[cfg(not(feature = "production"))]
+                if check == Some(Check::Flows) {
+                    gitok.update(cx, |_, cx| app::flows::start(window, cx));
+                }
                 let owner = gitok.downgrade();
                 let may_close = move |window: &mut Window, cx: &mut App| {
                     let answer = owner.update(cx, |this, cx| this.may_close(window, cx));
@@ -97,7 +101,7 @@ fn main() {
             });
             // Jendela yang tertutup penuh oleh aplikasi lain tidak digambar.
             cx.activate(true);
-            if checking {
+            if check.is_some() {
                 cx.spawn(async move |_| {
                     if let Err(error) = window.await {
                         check::fail(error);
