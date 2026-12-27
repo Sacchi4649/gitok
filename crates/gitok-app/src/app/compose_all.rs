@@ -112,6 +112,7 @@ impl ComposeAll {
     }
 
     /// Berapa repo dalam pratinjau, dan berapa yang terpilih.
+    #[cfg(not(feature = "production"))]
     pub(super) fn preview(&self) -> (usize, usize) {
         (self.rows.len(), self.selected.len())
     }
