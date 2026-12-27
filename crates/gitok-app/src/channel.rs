@@ -2,7 +2,7 @@
 //!
 //! Ditentukan saat kompilasi, bukan dari nama atau letak file, jadi memindahkan
 //! aplikasi tidak mengubahnya. Build biasa, termasuk `--release`, selalu Dev;
-//! hanya `scripts/package-macos.sh` yang menyalakan fitur `production`.
+//! hanya skrip paket di `scripts/` yang menyalakan fitur `production`.
 
 pub(crate) const PRODUCTION: bool = cfg!(feature = "production");
 

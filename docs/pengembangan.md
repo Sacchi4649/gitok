@@ -87,7 +87,7 @@ cargo test -p gitok-core --test agents -- --ignored --nocapture
 | `crates/gitok-core/tests` | Tes terhadap repo Git sementara |
 | `crates/gitok-app/src/app` | Keadaan aplikasi, antrean, dan tampilan setiap halaman |
 | `crates/gitok-app/tests/flows.rs` | Alur kerja di aplikasi sungguhan; skenarionya di `src/app/flows.rs` |
-| `crates/gitok-app/src/platform` | Yang berbeda di setiap OS: jendela, pintasan, folder pengaturan, keluar, dan Trash |
+| `crates/gitok-app/src/platform` | Yang berbeda di setiap OS: jendela, pintasan, folder pengaturan, konsol, keluar, dan Trash |
 | `crates/gitok-app/src/components.rs` | Bagian tampilan yang tidak mengenal keadaan aplikasi |
 | `crates/gitok-app/src/theme.rs` | Ukuran teks, jarak, dan arti setiap warna. Tesnya memeriksa kontras di kedua tema |
 | `crates/gitok-app/src/motion.rs` | Durasi gerak, dan latar untuk yang ditunjuk, ditekan, atau dipilih |
@@ -141,7 +141,7 @@ menambah atau mengubah teks.
 ## Dev dan production
 
 Build biasa, termasuk `--release`, selalu menjadi **Gitok Dev**. Hanya
-`scripts/package-macos.sh` yang menyalakan fitur `production`. Periksa varian
+skrip paket di `scripts/` yang menyalakan fitur `production`. Periksa varian
 sebuah program dengan:
 
 ```sh
