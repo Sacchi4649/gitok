@@ -119,6 +119,25 @@ memeriksa kedua crate secara lokal. Tes ini mendeteksi enam istilah yang
 ditemukan saat audit pada nama dalam kode Rust. Komentar dan isi string
 dilewati. Periksa istilah baru, skrip, serta pesan saat meninjau perubahan.
 
+## Copywriting
+
+Dokumentasi, komentar, roadmap, dan catatan rilis ditulis dalam bahasa
+Indonesia yang natural: singkat, langsung, dan tidak terdengar seperti
+terjemahan atau buatan mesin. Aturan berikut wajib dipakai setiap kali
+menambah atau mengubah teks.
+
+- Jangan memakai em dash atau en dash. Gunakan koma, titik, titik dua, atau
+  tanda hubung (-) sesuai konteks. Rentang angka memakai tanda hubung,
+  misalnya `80-100 ms`.
+- Hindari kalimat yang kaku atau berlebihan. Utamakan kalimat pendek yang
+  mudah dipahami, dan jangan ulang informasi yang sudah jelas.
+- Pertahankan istilah yang sudah dipakai. Kata "usulan" tetap dipakai untuk
+  saran yang bisa ditolak pengguna, bukan "saran" atau padanan lain.
+- Jangan mengubah makna, alur bisnis, atau maksud teks asli saat merapikan
+  kalimat.
+- Gaya teks antarmuka tetap mengikuti bagian [Bahasa dan penamaan](#bahasa-dan-penamaan):
+  berbahasa Inggris, sedangkan penjelasan di sekitarnya berbahasa Indonesia.
+
 ## Dev dan production
 
 Build biasa, termasuk `--release`, selalu menjadi **Gitok Dev**. Hanya

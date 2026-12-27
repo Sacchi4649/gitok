@@ -185,12 +185,12 @@ sudah dibagikan dengan tim.
 
 ## Dokumentasi
 
-- [Panduan development](docs/pengembangan.md) — persiapan, tes, dan masalah umum
-- [Arsitektur](docs/arsitektur.md) — pemilik keadaan, aturan antrean, dan cara menambah operasi
-- [Keputusan arsitektur](docs/keputusan.md) — pilihan utama beserta alasannya
-- [Prosedur rilis](docs/rilis.md) — versi, paket, dan publikasi
+- [Panduan development](docs/pengembangan.md): persiapan, tes, dan masalah umum
+- [Arsitektur](docs/arsitektur.md): pemilik keadaan, aturan antrean, dan cara menambah operasi
+- [Keputusan arsitektur](docs/keputusan.md): pilihan utama beserta alasannya
+- [Prosedur rilis](docs/rilis.md): versi, paket, dan publikasi
 - [Perubahan](CHANGELOG.md)
-- [Roadmap](NEXT.md) — yang sedang dan akan dikerjakan
+- [Roadmap](NEXT.md): yang sedang dan akan dikerjakan
 
 ## Lisensi
 
