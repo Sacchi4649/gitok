@@ -1,12 +1,15 @@
-# Rilis dibuat setelah CI di main lulus, hanya bila versi di Cargo.toml belum
-# punya GitHub Release. Commit biasa tidak menerbitkan apa pun. Tag dibuat
-# bersama rilisnya, jangan di-push sendiri.
+# Rilis dibuat setelah CI di main lulus, bila versi di Cargo.toml belum punya
+# paket macOS dan Windows. Rilis yang terbit tanpa paket itu dilengkapi, tanpa
+# mengganti berkas yang sudah ada. Tag dibuat bersama rilisnya, jangan di-push
+# sendiri.
 name: Release
 
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -32,6 +35,7 @@ jobs:
     name: Prepare
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'release' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
@@ -45,8 +49,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-      - name: Check whether this version still needs a release
+          ref: >-
+            ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha
+             || github.event_name == 'release' && github.event.release.tag_name
+             || github.sha }}
+          fetch-depth: 0
+      - name: Check whether this version still needs packages
         id: release
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -54,16 +62,53 @@ jobs:
             echo "Version must be X.Y.Z, got: $version" >&2
             exit 1
           fi
+          if [ "${{ github.event_name }}" = release ] &&
+             [ "${{ github.event.release.tag_name }}" != "v$version" ]; then
+            echo "Release tag ${{ github.event.release.tag_name }} does not match Cargo.toml $version." >&2
+            exit 1
+          fi
+
           sha=$(git rev-parse HEAD)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          if gh release view "v$version" >/dev/null 2>&1; then
-            echo "v$version already exists; skip packaging."
-            echo "needed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "v$version is new; pack and publish."
-            echo "needed=true" >> "$GITHUB_OUTPUT"
+
+          macos="Gitok-$version-macos-universal.zip"
+          windows="Gitok-$version-windows-x64.zip"
+          assets=""
+          if gh release view "v$version" --json assets --jq '.assets[].name' > assets.txt 2>/dev/null; then
+            assets=$(cat assets.txt)
           fi
+          has_macos=false
+          has_windows=false
+          if printf '%s\n' "$assets" | grep -Fxq "$macos"; then
+            has_macos=true
+          fi
+          if printf '%s\n' "$assets" | grep -Fxq "$windows"; then
+            has_windows=true
+          fi
+
+          if [ "$has_macos" = true ] && [ "$has_windows" = true ]; then
+            echo "v$version already has both packages; skip packaging."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$has_macos" = true ] || [ "$has_windows" = true ]; then
+            echo "v$version already has a package. Do not replace published release contents." >&2
+            exit 1
+          fi
+
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            tag_sha=$(git rev-list -n 1 "v$version")
+            if [ "$tag_sha" != "$sha" ]; then
+              echo "Tag v$version points at $tag_sha, not $sha." >&2
+              echo "Delete the empty release and tag, then publish again from this commit." >&2
+              exit 1
+            fi
+          fi
+
+          echo "v$version still needs macOS and Windows packages."
+          echo "needed=true" >> "$GITHUB_OUTPUT"
 
   macos:
     name: macOS
@@ -124,7 +169,7 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Create the GitHub release
+      - name: Publish the GitHub release packages
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -133,5 +178,9 @@ jobs:
           windows="dist/Gitok-$VERSION-windows-x64.zip"
           test -f "$macos"
           test -f "$windows"
-          gh release create "v$VERSION" "$macos" "$windows" \
-            --title "v$VERSION" --target "$SHA"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "$macos" "$windows"
+          else
+            gh release create "v$VERSION" "$macos" "$windows" \
+              --title "v$VERSION" --target "$SHA"
+          fi

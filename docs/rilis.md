@@ -36,11 +36,14 @@ tidak membuka halaman kosong.
    ```
 
    Setelah CI di `main` lulus, [workflow rilis](../.github/workflows/release.yml)
-   berjalan. Bila `vX.Y.Z` belum ada, ia membuat
-   `Gitok-X.Y.Z-macos-universal.zip` dan `Gitok-X.Y.Z-windows-x64.zip`, lalu
-   menerbitkan rilis beserta tag-nya. Commit yang tidak menaikkan versi tidak
-   membuat rilis baru. Bila workflow gagal sebelum rilis terbit, jalankan ulang
-   dari halaman Actions.
+   berjalan. Bila `vX.Y.Z` belum punya
+   `Gitok-X.Y.Z-macos-universal.zip` dan `Gitok-X.Y.Z-windows-x64.zip`, ia
+   membuat kedua paket itu, lalu menerbitkan rilis beserta tag-nya. Commit yang
+   tidak menaikkan versi tidak membuat rilis baru. Jangan buat rilis dari
+   halaman GitHub: tag `vX.Y.Z` harus menunjuk commit yang versinya sama, dan
+   paketnya diunggah workflow. Bila rilis sudah terbit tanpa kedua paket itu,
+   workflow mengunggahnya ke rilis yang sama. Bila workflow gagal, jalankan
+   ulang dari halaman Actions.
 6. Buka Gitok versi sebelumnya dan pastikan penanda update muncul serta mengarah
    ke halaman rilis yang benar.
 
@@ -68,7 +71,10 @@ akan tahu bahwa paketnya berbeda.
 
 - **Belum sempat diunduh orang.** Hapus rilis dan tag-nya di GitHub. Penanda update
   hilang saat Gitok mengecek lagi, paling lambat sehari kemudian atau setelah
-  aplikasi dibuka ulang.
+  aplikasi dibuka ulang. Hapus juga bila tag menunjuk commit yang versi
+  `Cargo.toml`-nya berbeda.
+- **Rilis terbit tanpa paket, dan tag-nya sudah benar.** Jalankan ulang workflow
+  rilis. Ia mengunggah zip macOS dan Windows ke rilis yang sama.
 - **Sudah beredar.** Tulis peringatan di halaman rilisnya, perbaiki, lalu terbitkan
   versi berikutnya, misalnya `v0.2.1` setelah `v0.2.0`.
 - **Perbaikannya lama.** Kembalikan kode ke versi yang baik terakhir, lalu
