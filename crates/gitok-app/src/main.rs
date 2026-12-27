@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 // Makro GPUI menyebut crate `gpui`, yang di sini disediakan oleh gpui-kit.
 extern crate gpui_kit as gpui;
 
@@ -19,6 +21,7 @@ use gpui_kit::{App, AppContext as _, QuitMode, TaskExt as _, Window};
 use app::Gitok;
 use check::Check;
 use platform::{
+    console,
     shortcuts::{self, Quit},
     termination, window,
 };
@@ -26,6 +29,7 @@ use platform::{
 const USAGE: &str = "Usage: gitok [folder]";
 
 fn main() {
+    console::attach_parent();
     let mut arguments = std::env::args_os().skip(1).peekable();
     let check = arguments.peek().and_then(|argument| Check::named(argument));
     if let Some(check) = check {
