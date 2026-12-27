@@ -36,7 +36,7 @@ mod system {
     /// delegate satu kali saja.
     pub(crate) fn install() {
         let installed = try_install();
-        debug_assert!(installed, "Quit dari Dock tidak bisa ditunda");
+        debug_assert!(installed, "Could not defer Quit from the Dock");
     }
 
     fn try_install() -> bool {

@@ -41,30 +41,30 @@ fn merge(dir: &Path, branch: &str) {
 #[test]
 fn everything_comes_back_as_it_was() {
     let temp = repository(&[
-        ("a.txt", b"awal\n"),
-        ("hapus.txt", b"awal\n"),
+        ("a.txt", b"initial\n"),
+        ("remove.txt", b"initial\n"),
         (".gitignore", b"*.log\n"),
     ]);
     let dir = temp.path();
-    write(dir, "a.txt", "di-stage\n");
-    write(dir, "baru-stage.txt", "di-stage\n");
-    git(dir, &["add", "a.txt", "baru-stage.txt"]);
-    write(dir, "a.txt", "di-stage\nbelum\n");
-    fs::remove_file(dir.join("hapus.txt")).unwrap();
-    write(dir, "folder/é baru.txt", "baru\n");
-    write(dir, "catatan.log", "diabaikan\n");
+    write(dir, "a.txt", "staged\n");
+    write(dir, "new-stage.txt", "staged\n");
+    git(dir, &["add", "a.txt", "new-stage.txt"]);
+    write(dir, "a.txt", "staged\npending\n");
+    fs::remove_file(dir.join("remove.txt")).unwrap();
+    write(dir, "folder/é new.txt", "new\n");
+    write(dir, "notes.log", "ignored\n");
     let before = status(dir);
 
     assert!(stashes(dir).unwrap().is_empty());
-    stash(dir, "  Coba: cara lain  ").unwrap();
+    stash(dir, "  Try another approach  ").unwrap();
     let clean = status(dir);
     assert!(clean.staged.is_empty() && clean.unstaged.is_empty());
-    assert_eq!(read(dir, "a.txt"), "awal\n");
-    assert_eq!(read(dir, "catatan.log"), "diabaikan\n");
+    assert_eq!(read(dir, "a.txt"), "initial\n");
+    assert_eq!(read(dir, "notes.log"), "ignored\n");
 
     let saved = only(dir);
     assert_eq!(saved.branch.as_deref(), Some("main"));
-    assert_eq!(saved.message.as_deref(), Some("Coba: cara lain"));
+    assert_eq!(saved.message.as_deref(), Some("Try another approach"));
     let mut changes = stash_details(dir, &saved).unwrap().changes;
     changes.sort_by(|left, right| left.path.cmp(&right.path));
     let listed = changes
@@ -75,17 +75,17 @@ fn everything_comes_back_as_it_was() {
         listed,
         [
             ("a.txt", ChangeKind::Modified),
-            ("baru-stage.txt", ChangeKind::Added),
-            ("folder/é baru.txt", ChangeKind::Untracked),
-            ("hapus.txt", ChangeKind::Deleted),
+            ("folder/é new.txt", ChangeKind::Untracked),
+            ("new-stage.txt", ChangeKind::Added),
+            ("remove.txt", ChangeKind::Deleted),
         ]
     );
     for (change, line) in changes
         .iter()
-        .zip(["+belum", "+di-stage", "+baru", "-awal"])
+        .zip(["+pending", "+new", "+staged", "-initial"])
     {
         let Diff::Patch(patch) = commit_diff(dir, &saved.commit, change).unwrap() else {
-            panic!("terlalu besar");
+            panic!("too large");
         };
         assert_eq!(patch.matches("diff --git ").count(), 1, "{patch}");
         assert!(patch.lines().any(|found| found == line), "{patch}");
@@ -100,54 +100,54 @@ fn everything_comes_back_as_it_was() {
     };
     assert_eq!(listed(&after.staged), listed(&before.staged));
     assert_eq!(listed(&after.unstaged), listed(&before.unstaged));
-    assert_eq!(read(dir, "a.txt"), "di-stage\nbelum\n");
-    assert_eq!(read(dir, "folder/é baru.txt"), "baru\n");
+    assert_eq!(read(dir, "a.txt"), "staged\npending\n");
+    assert_eq!(read(dir, "folder/é new.txt"), "new\n");
     assert!(stashes(dir).unwrap().is_empty());
 }
 
 #[test]
 fn a_stash_is_found_by_its_content_not_its_number() {
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let dir = temp.path();
-    for name in ["satu", "dua", "tiga"] {
+    for name in ["one", "two", "three"] {
         write(dir, &format!("{name}.txt"), name);
         stash(dir, name).unwrap();
     }
-    write(dir, "a.txt", "tanpa pesan\n");
+    write(dir, "a.txt", "no message\n");
     stash(dir, "").unwrap();
     let all = stashes(dir).unwrap();
     let messages = all
         .iter()
         .map(|stash| stash.message.as_deref())
         .collect::<Vec<_>>();
-    assert_eq!(messages, [None, Some("tiga"), Some("dua"), Some("satu")]);
+    assert_eq!(messages, [None, Some("three"), Some("two"), Some("one")]);
 
     // Nomornya sudah bergeser sejak daftar itu dibaca.
     drop_stash(dir, &all[1]).unwrap();
     assert_eq!(pop_stash(dir, &all[3]).unwrap(), Restored::Done);
-    assert!(dir.join("satu.txt").exists() && !dir.join("tiga.txt").exists());
+    assert!(dir.join("one.txt").exists() && !dir.join("three.txt").exists());
     let left = stashes(dir).unwrap();
     assert_eq!(left, [all[0].clone(), all[2].clone()]);
 
     let reason = "This stash is no longer in the list.";
     assert_eq!(message(pop_stash(dir, &all[1])), reason);
     assert_eq!(message(drop_stash(dir, &all[1])), reason);
-    assert!(!dir.join("tiga.txt").exists());
+    assert!(!dir.join("three.txt").exists());
     assert_eq!(stashes(dir).unwrap(), left);
 }
 
 #[test]
 fn applying_keeps_the_stash_and_popping_waits_for_conflicts() {
-    let temp = repository(&[("a.txt", b"awal\n"), ("b.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n"), ("b.txt", b"initial\n")]);
     let dir = temp.path();
     write(dir, "b.txt", "stash\n");
     stash(dir, "").unwrap();
     let saved = only(dir);
     // Perubahan pada file lain tidak menghalangi.
-    write(dir, "a.txt", "lokal\n");
+    write(dir, "a.txt", "local\n");
     assert_eq!(apply_stash(dir, &saved).unwrap(), Restored::Done);
     assert_eq!(read(dir, "b.txt"), "stash\n");
-    assert_eq!(read(dir, "a.txt"), "lokal\n");
+    assert_eq!(read(dir, "a.txt"), "local\n");
     assert_eq!(stashes(dir).unwrap().len(), 1);
 
     git(dir, &["reset", "-q", "--hard"]);
@@ -163,29 +163,29 @@ fn applying_keeps_the_stash_and_popping_waits_for_conflicts() {
 
 #[test]
 fn restoring_never_overwrites_work() {
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let dir = temp.path();
     write(dir, "a.txt", "stash\n");
-    write(dir, "baru.txt", "stash\n");
-    write(dir, "folder/isi.txt", "stash\n");
+    write(dir, "new.txt", "stash\n");
+    write(dir, "folder/content.txt", "stash\n");
     stash(dir, "").unwrap();
     let saved = only(dir);
 
-    write(dir, "baru.txt", "lokal\n");
-    write(dir, "folder", "sekarang file\n");
+    write(dir, "new.txt", "local\n");
+    write(dir, "folder", "now a file\n");
     let reason = message(pop_stash(dir, &saved));
-    assert!(reason.contains("in baru.txt, folder."), "{reason}");
-    assert_eq!(read(dir, "a.txt"), "awal\n");
-    assert_eq!(read(dir, "baru.txt"), "lokal\n");
-    assert_eq!(read(dir, "folder"), "sekarang file\n");
+    assert!(reason.contains("in folder, new.txt."), "{reason}");
+    assert_eq!(read(dir, "a.txt"), "initial\n");
+    assert_eq!(read(dir, "new.txt"), "local\n");
+    assert_eq!(read(dir, "folder"), "now a file\n");
 
-    fs::remove_file(dir.join("baru.txt")).unwrap();
+    fs::remove_file(dir.join("new.txt")).unwrap();
     fs::remove_file(dir.join("folder")).unwrap();
-    write(dir, "a.txt", "lokal\n");
+    write(dir, "a.txt", "local\n");
     let reason = message(pop_stash(dir, &saved));
     assert!(reason.contains("a.txt"), "{reason}");
-    assert_eq!(read(dir, "a.txt"), "lokal\n");
-    assert!(!dir.join("baru.txt").exists());
+    assert_eq!(read(dir, "a.txt"), "local\n");
+    assert!(!dir.join("new.txt").exists());
     assert_eq!(stashes(dir).unwrap().len(), 1);
 }
 
@@ -195,57 +195,57 @@ fn everything_in_the_way_is_noticed_before_anything_changes() {
     type Step = fn(&Path);
     let cases: [(&str, Step, Step); 7] = [
         (
-            "file baru di-stage, lokal belum dilacak",
+            "new staged file, untracked locally",
             |dir| {
                 write(dir, "n", "stash\n");
                 git(dir, &["add", "n"]);
             },
-            |dir| write(dir, "n", "lokal\n"),
+            |dir| write(dir, "n", "local\n"),
         ),
         (
-            "file baru di-stage, lokal diabaikan",
+            "new staged file, ignored locally",
             |dir| {
                 write(dir, "n", "stash\n");
                 git(dir, &["add", "n"]);
             },
             |dir| {
                 write(dir, ".git/info/exclude", "n\n");
-                write(dir, "n", "lokal\n");
+                write(dir, "n", "local\n");
             },
         ),
         (
-            "file baru, sekarang sudah di-commit",
+            "new file, now committed",
             |dir| write(dir, "n", "stash\n"),
-            |dir| save(dir, "n", "lokal\n"),
+            |dir| save(dir, "n", "local\n"),
         ),
         (
-            "dihapus, lokal diubah",
+            "deleted, locally modified",
             |dir| fs::remove_file(dir.join("b")).unwrap(),
-            |dir| write(dir, "b", "lokal\n"),
+            |dir| write(dir, "b", "local\n"),
         ),
         (
-            "diganti namanya, lokal diubah",
+            "renamed, locally modified",
             |dir| {
                 git(dir, &["mv", "b", "z"]);
             },
-            |dir| write(dir, "b", "lokal\n"),
+            |dir| write(dir, "b", "local\n"),
         ),
         (
-            "file baru, lokal folder kosong",
+            "new file, empty local directory",
             |dir| write(dir, "n", "stash\n"),
             |dir| fs::create_dir(dir.join("n")).unwrap(),
         ),
         (
-            "diubah, lokal menjadi folder",
+            "modified file, replaced locally by a directory",
             |dir| write(dir, "b", "stash\n"),
             |dir| {
                 fs::remove_file(dir.join("b")).unwrap();
-                write(dir, "b/penting", "lokal\n");
+                write(dir, "b/important", "local\n");
             },
         ),
     ];
     for (name, saved, obstacle) in cases {
-        let temp = repository(&[("a.txt", b"awal\n"), ("b", b"awal\n")]);
+        let temp = repository(&[("a.txt", b"initial\n"), ("b", b"initial\n")]);
         let dir = temp.path();
         write(dir, "a.txt", "stash\n");
         write(dir, "u.txt", "stash\n");
@@ -262,9 +262,9 @@ fn everything_in_the_way_is_noticed_before_anything_changes() {
         let after = status(dir);
         assert_eq!(after.unstaged, before.unstaged, "{name}");
         assert_eq!(after.staged, before.staged, "{name}");
-        assert_eq!(read(dir, "a.txt"), "awal\n", "{name}");
+        assert_eq!(read(dir, "a.txt"), "initial\n", "{name}");
         assert!(!dir.join("u.txt").exists(), "{name}");
-        for path in ["n", "b", "b/penting"] {
+        for path in ["n", "b", "b/important"] {
             if let Ok(content) = fs::read_to_string(dir.join(path)) {
                 assert_ne!(content, "stash\n", "{name}");
             }
@@ -290,18 +290,18 @@ fn staged_changes_come_back_unstaged_when_the_stage_moved_on() {
 
 #[test]
 fn stashing_is_refused_when_something_would_be_lost() {
-    let temp = repository(&[("a.txt", b"awal\n"), ("b", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n"), ("b", b"initial\n")]);
     let dir = temp.path();
-    let reason = message(stash(dir, "kosong"));
+    let reason = message(stash(dir, "empty"));
     assert!(reason.starts_with("There is nothing to stash."), "{reason}");
     assert!(stashes(dir).unwrap().is_empty());
 
     // Merge yang tinggal di-commit.
-    git(dir, &["switch", "-qc", "lain"]);
-    save(dir, "lain.txt", "lain\n");
+    git(dir, &["switch", "-qc", "other"]);
+    save(dir, "other.txt", "other\n");
     git(dir, &["switch", "-q", "main"]);
     save(dir, "main.txt", "main\n");
-    merge(dir, "lain");
+    merge(dir, "other");
     let reason = message(stash(dir, ""));
     assert!(
         reason.starts_with("A merge is not finished yet"),
@@ -312,14 +312,14 @@ fn stashing_is_refused_when_something_would_be_lost() {
 
     // Git akan menghapus isi folder ini tanpa menyimpannya.
     fs::remove_file(dir.join("b")).unwrap();
-    write(dir, "b/penting", "belum disimpan\n");
+    write(dir, "b/important", "unsaved\n");
     let reason = message(stash(dir, ""));
     assert!(reason.starts_with("b is a folder now"), "{reason}");
-    assert_eq!(read(dir, "b/penting"), "belum disimpan\n");
+    assert_eq!(read(dir, "b/important"), "unsaved\n");
     assert!(stashes(dir).unwrap().is_empty());
 
     fs::remove_dir_all(dir.join("b")).unwrap();
-    write(dir, "c", "belum disimpan\n");
+    write(dir, "c", "unsaved\n");
     git(dir, &["add", "--intent-to-add", "c"]);
     let reason = message(stash(dir, ""));
     assert!(reason.starts_with("c is only marked"), "{reason}");
@@ -327,53 +327,59 @@ fn stashing_is_refused_when_something_would_be_lost() {
 
     // Folder yang terlihat oleh git tersimpan utuh.
     git(dir, &["rm", "-q", "--cached", "b"]);
-    write(dir, "b/penting", "belum disimpan\n");
+    write(dir, "b/important", "unsaved\n");
     stash(dir, "").unwrap();
-    assert_eq!(read(dir, "b"), "awal\n");
+    assert_eq!(read(dir, "b"), "initial\n");
     assert!(!dir.join("c").exists());
     let kept = stash_details(dir, &only(dir)).unwrap().changes;
     assert!(
         kept.iter()
-            .any(|change| change.path == Path::new("b/penting"))
+            .any(|change| change.path == Path::new("b/important"))
     );
 }
 
 #[test]
 fn submodules_have_their_own_stashes() {
-    let remotes = Remotes::new(&["modul"]);
-    let (modul, _) = remotes.pair("modul");
-    let induk = remotes.path().join("induk");
-    fs::create_dir(&induk).unwrap();
-    git(&induk, &["init", "-qb", "main"]);
-    configure(&induk);
+    let remotes = Remotes::new(&["module"]);
+    let (module_repo, _) = remotes.pair("module");
+    let parent_repo = remotes.path().join("parent");
+    fs::create_dir(&parent_repo).unwrap();
+    git(&parent_repo, &["init", "-qb", "main"]);
+    configure(&parent_repo);
     git(
-        &induk,
-        &["submodule", "-q", "add", modul.to_str().unwrap(), "modul"],
+        &parent_repo,
+        &[
+            "submodule",
+            "-q",
+            "add",
+            module_repo.to_str().unwrap(),
+            "module",
+        ],
     );
-    git(&induk, &["commit", "-qm", "awal"]);
-    let submodule = induk.join("modul");
+    git(&parent_repo, &["commit", "-qm", "initial"]);
+    let submodule = parent_repo.join("module");
     configure(&submodule);
-    save(&submodule, "a.txt", "commit baru\n");
+    save(&submodule, "a.txt", "new commit\n");
     git(&submodule, &["switch", "-q", "--detach"]);
-    write(&submodule, "a.txt", "kerja\n");
-    write(&submodule, "baru.txt", "kerja\n");
+    write(&submodule, "a.txt", "work\n");
+    write(&submodule, "new.txt", "work\n");
 
     // Dari induk tidak ada yang bisa disisihkan, dan submodule tidak disentuh.
-    let reason = message(stash(&induk, ""));
+    let reason = message(stash(&parent_repo, ""));
     assert!(reason.contains("from that submodule"), "{reason}");
-    write(&induk, "catatan.txt", "induk\n");
-    stash(&induk, "").unwrap();
-    assert_eq!(status(&induk).unstaged.len(), 1);
-    assert_eq!(read(&submodule, "a.txt"), "kerja\n");
+    write(&parent_repo, "notes.txt", "parent\n");
+    stash(&parent_repo, "").unwrap();
+    assert_eq!(status(&parent_repo).unstaged.len(), 1);
+    assert_eq!(read(&submodule, "a.txt"), "work\n");
     assert!(stashes(&submodule).unwrap().is_empty());
 
-    stash(&submodule, "dari modul").unwrap();
+    stash(&submodule, "from module").unwrap();
     let saved = only(&submodule);
     assert_eq!(saved.branch, None);
-    assert_eq!(saved.message.as_deref(), Some("dari modul"));
-    assert_eq!(stashes(&induk).unwrap().len(), 1);
+    assert_eq!(saved.message.as_deref(), Some("from module"));
+    assert_eq!(stashes(&parent_repo).unwrap().len(), 1);
     assert_eq!(pop_stash(&submodule, &saved).unwrap(), Restored::Done);
-    assert_eq!(read(&submodule, "baru.txt"), "kerja\n");
+    assert_eq!(read(&submodule, "new.txt"), "work\n");
 }
 
 #[test]
@@ -381,8 +387,8 @@ fn a_repository_without_commits_cannot_stash() {
     let temp = tempfile::TempDir::new().unwrap();
     git(temp.path(), &["init", "-qb", "main"]);
     configure(temp.path());
-    write(temp.path(), "a.txt", "baru\n");
+    write(temp.path(), "a.txt", "new\n");
     assert!(stashes(temp.path()).unwrap().is_empty());
     message(stash(temp.path(), ""));
-    assert_eq!(read(temp.path(), "a.txt"), "baru\n");
+    assert_eq!(read(temp.path(), "a.txt"), "new\n");
 }

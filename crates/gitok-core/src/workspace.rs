@@ -1,5 +1,6 @@
 use std::{
     cmp::Reverse,
+    collections::HashSet,
     path::{Path, PathBuf},
     thread,
 };
@@ -79,25 +80,35 @@ impl RepoNode {
     }
 }
 
-/// Repo utama beserta seluruh submodule-nya, termasuk yang bersarang.
+/// Satu atau beberapa repo utama beserta seluruh submodule yang bersarang.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
-    /// Induk selalu tepat sebelum submodule-nya; indeks 0 adalah repo utama.
+    /// Induk selalu tepat sebelum submodule-nya; indeks 0 adalah akar pertama.
     pub repos: Vec<RepoNode>,
+}
+
+/// Cari akar worktree tanpa membaca status atau submodule.
+pub fn repository_root(folder: &Path) -> Result<PathBuf, GitError> {
+    let output =
+        git::read(folder, ["rev-parse", "--show-toplevel"]).map_err(|error| match error {
+            GitError::Failed(message) if message.contains("not a git repository") => {
+                GitError::NotARepository(folder.to_owned())
+            }
+            GitError::Failed(_) if !folder.is_dir() => GitError::NoFolder(folder.to_owned()),
+            error => error,
+        })?;
+    Ok(path_from_bytes(
+        output.strip_suffix(b"\n").unwrap_or(&output),
+    ))
 }
 
 impl Workspace {
     /// Buka proyek dari folder mana pun di dalam repo.
     pub fn open(folder: &Path) -> Result<Self, GitError> {
-        let output =
-            git::read(folder, ["rev-parse", "--show-toplevel"]).map_err(|error| match error {
-                GitError::Failed(message) if message.contains("not a git repository") => {
-                    GitError::NotARepository(folder.to_owned())
-                }
-                GitError::Failed(_) if !folder.is_dir() => GitError::NoFolder(folder.to_owned()),
-                error => error,
-            })?;
-        let root = path_from_bytes(output.strip_suffix(b"\n").unwrap_or(&output));
+        Self::open_root(repository_root(folder)?)
+    }
+
+    fn open_root(root: PathBuf) -> Result<Self, GitError> {
         let mut repos = Vec::new();
         // Galat repo utama adalah galat seluruh proyek; galat submodule cukup
         // ditampilkan pada submodule tersebut.
@@ -113,6 +124,62 @@ impl Workspace {
             &mut repos,
         );
         Ok(Self { repos })
+    }
+
+    /// Baca akar yang sudah disimpan. Dahulukan induk saat membaca agar
+    /// submodule yang juga dipilih sendiri cukup dibaca satu kali.
+    pub fn open_many(roots: &[PathBuf]) -> Result<Self, GitError> {
+        if roots.is_empty() {
+            return Err(GitError::Failed("Choose at least one repository.".into()));
+        }
+        let mut order = roots.iter().enumerate().collect::<Vec<_>>();
+        order.sort_by_key(|(_, path)| path.components().count());
+        let mut seen = HashSet::new();
+        let mut groups = Vec::new();
+        for (index, path) in order {
+            if seen.contains(path) {
+                continue;
+            }
+            // Bila .git dihapus, jangan sampai Git naik ke repo induk dan
+            // menjalankan tindakan di tempat yang tidak dipilih.
+            let result = if !path.is_absolute() || !path.is_dir() {
+                Err(GitError::NoFolder(path.clone()))
+            } else if !path.join(".git").exists() {
+                Err(GitError::NotARepository(path.clone()))
+            } else {
+                repository_root(path).and_then(|root| {
+                    if root == *path {
+                        Self::open_root(root).map(|group| group.repos)
+                    } else {
+                        Err(GitError::Failed(format!("{} now points to a different repository. Add it again to confirm its location.", path.display())))
+                    }
+                })
+            };
+            let mut repos = result.unwrap_or_else(|error| {
+                vec![RepoNode {
+                    path: path.clone(),
+                    kind: RepoKind::Root,
+                    depth: 0,
+                    state: RepoState::Failed(error),
+                    drift: None,
+                }]
+            });
+            repos.retain(|repo| seen.insert(repo.path.clone()));
+            groups.push((index, repos));
+        }
+        groups.sort_by_key(|(index, _)| *index);
+        Ok(Self {
+            repos: groups.into_iter().flat_map(|(_, repos)| repos).collect(),
+        })
+    }
+
+    /// Akar proyek pemilik repo ini, juga untuk submodule yang bersarang.
+    pub fn root_for(&self, path: &Path) -> Option<&Path> {
+        let index = self.repos.iter().position(|repo| repo.path == path)?;
+        let root = self.repos[..=index]
+            .iter()
+            .rfind(|repo| repo.kind == RepoKind::Root)?;
+        Some(&root.path)
     }
 
     pub fn root(&self) -> &RepoNode {
@@ -141,7 +208,7 @@ impl Workspace {
     /// Letak semua repo yang sudah punya isi, dimulai dari repo utama.
     pub fn folders(&self) -> Vec<PathBuf> {
         let repos = self.repos.iter();
-        let repos = repos.filter(|repo| repo.state != RepoState::Uninitialized);
+        let repos = repos.filter(|repo| matches!(repo.state, RepoState::Ready(_)));
         repos.map(|repo| repo.path.clone()).collect()
     }
 
@@ -199,7 +266,7 @@ fn scan(mut node: RepoNode, repos: &mut Vec<RepoNode>) {
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
-                .map(|thread| thread.join().expect("pemindaian submodule panic"))
+                .map(|thread| thread.join().expect("submodule scan panicked"))
                 .collect::<Vec<_>>()
         });
         repos.extend(scanned.into_iter().flatten());

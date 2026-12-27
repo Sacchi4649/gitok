@@ -59,9 +59,131 @@ fn fetch_or(repo: &Path, cancel: &Cancel, cancelled: &'static str) -> Result<(),
     git::write_until(repo, ["fetch", "--quiet"], Vec::new(), cancel, cancelled)
 }
 
+/// Cara menggabungkan commit remote ke branch saat menarik.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullStrategy {
+    /// Gabungkan tanpa rebase, termasuk bila git diatur untuk rebase.
+    Merge,
+    /// Memutar commit lokal di atas commit remote.
+    Rebase,
+    /// Hanya maju lurus; berhenti bila riwayat bercabang.
+    FastForward,
+}
+
+/// Satu remote yang terdaftar di repo, beserta alamat yang dipakai git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteEntry {
+    pub name: String,
+    /// Alamat untuk fetch, dan untuk push bila tidak ada alamat push sendiri.
+    pub fetch: String,
+    /// Tujuan push, satu per baris. Kosong bila hanya ada alamat fetch.
+    pub push: Option<String>,
+}
+
+/// Baca alamat efektif tanpa menghubungi remote. Partial clone menambahkan
+/// keterangan seperti `[blob:none]` sesudah penanda fetch.
+pub fn remotes(repo: &Path) -> Result<Vec<RemoteEntry>, GitError> {
+    let output = git::read(repo, ["remote", "-v"])?;
+    let text = std::str::from_utf8(&output).map_err(|_| {
+        GitError::Failed("A remote name or address could not be read as UTF-8.".into())
+    })?;
+    let mut entries: Vec<RemoteEntry> = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        if let Some(url) = rest.strip_suffix(" (push)") {
+            if let Some(entry) = entries.last_mut().filter(|entry| entry.name == name) {
+                match &mut entry.push {
+                    Some(push) => {
+                        push.push('\n');
+                        push.push_str(url);
+                    }
+                    None => entry.push = Some(url.to_owned()),
+                }
+            }
+        } else if let Some((url, _)) = rest.rsplit_once(" (fetch)") {
+            entries.push(RemoteEntry {
+                name: name.to_owned(),
+                fetch: url.to_owned(),
+                push: None,
+            });
+        }
+    }
+    for entry in &mut entries {
+        if entry.push.as_ref() == Some(&entry.fetch) {
+            entry.push = None;
+        }
+    }
+    Ok(entries)
+}
+
+/// Tambah remote bernama `name` dengan alamat `url`.
+pub fn add_remote(repo: &Path, name: &str, url: &str) -> Result<(), GitError> {
+    let url = crate::repository_url(url)?;
+    check_name(repo, name)?;
+    if remotes(repo)?.iter().any(|remote| remote.name == name) {
+        return Err(GitError::Failed(format!(
+            "A remote named {name} already exists."
+        )));
+    }
+    git::write(repo, ["remote", "add", "--", name, url], Vec::new())
+}
+
+/// Ganti alamat fetch. Alamat push yang diatur terpisah tidak berubah.
+pub fn set_remote_url(repo: &Path, remote: &RemoteEntry, url: &str) -> Result<(), GitError> {
+    let url = crate::repository_url(url)?;
+    verify_remote(repo, remote)?;
+    let name = &remote.name;
+    if remote.fetch == url {
+        return Err(GitError::Failed(format!(
+            "That is already the URL of {name}."
+        )));
+    }
+    git::write(repo, ["remote", "set-url", "--", name, url], Vec::new())
+}
+
+/// Hapus remote, beserta catatan branch remote dan upstream yang
+/// menunjuk kepadanya. Branch dan file lokal tetap utuh.
+pub fn remove_remote(repo: &Path, remote: &RemoteEntry) -> Result<(), GitError> {
+    verify_remote(repo, remote)?;
+    git::write(repo, ["remote", "remove", "--", &remote.name], Vec::new())
+}
+
+/// Git menolak nama remote yang tidak bisa jadi nama ref. `check-ref-format`
+/// pada `refs/remotes/<name>/HEAD` memakai aturan yang sama persis.
+fn check_name(repo: &Path, name: &str) -> Result<(), GitError> {
+    let refname = format!("refs/remotes/{name}/HEAD");
+    if !name.starts_with('-') && git::read(repo, ["check-ref-format", &refname]).is_ok() {
+        return Ok(());
+    }
+    Err(GitError::Failed(format!(
+        "{name} is not a valid remote name. Use a name without spaces."
+    )))
+}
+
+fn verify_remote(repo: &Path, expected: &RemoteEntry) -> Result<(), GitError> {
+    let name = &expected.name;
+    let current = remotes(repo)?
+        .into_iter()
+        .find(|remote| remote.name == *name)
+        .ok_or_else(|| GitError::Failed(format!("There is no remote named {name}.")))?;
+    if &current != expected {
+        return Err(GitError::Failed(format!(
+            "The address of {name} changed. Review the remote again before continuing."
+        )));
+    }
+    Ok(())
+}
+
 /// Ambil commit baru dan gabungkan ke `branch`, yang harus masih branch saat
 /// ini. Hanya bisa dibatalkan sebelum penggabungannya dimulai.
-pub fn pull(repo: &Path, branch: &str, cancel: &Cancel) -> Result<Pulled, GitError> {
+pub fn pull(
+    repo: &Path,
+    branch: &str,
+    strategy: Option<PullStrategy>,
+    cancel: &Cancel,
+) -> Result<Pulled, GitError> {
     // Mengambil dan menggabungkan dipisah, karena menghentikan git yang sedang
     // mengganti file akan meninggalkannya setengah jadi.
     if ready_to_pull(repo, branch)?.upstream.is_some() {
@@ -73,7 +195,7 @@ pub fn pull(repo: &Path, branch: &str, cancel: &Cancel) -> Result<Pulled, GitErr
     // Bisa sudah lama sejak pemeriksaan yang pertama.
     let now = ready_to_pull(repo, branch)?;
     if (now.upstream.is_none() || now.behind > 0)
-        && let Some(conflicts) = merge_upstream(repo, branch)?
+        && let Some(conflicts) = merge_upstream(repo, branch, strategy)?
     {
         return Ok(conflicts);
     }
@@ -99,16 +221,28 @@ fn ready_to_pull(repo: &Path, branch: &str) -> Result<Branch, GitError> {
 
 /// Gabungkan isi remote dengan cara yang dipilih pengguna. `None` bila selesai
 /// tanpa bentrok.
-fn merge_upstream(repo: &Path, branch: &str) -> Result<Option<Pulled>, GitError> {
+fn merge_upstream(
+    repo: &Path,
+    branch: &str,
+    strategy: Option<PullStrategy>,
+) -> Result<Option<Pulled>, GitError> {
     // Bentrok yang sudah ada sebelumnya bukan akibat pull ini.
     let conflicted = git::has_conflicts(repo);
     let mut arguments = vec!["pull", "--quiet", "--no-edit"];
-    // Tanpa pilihan dari pengguna, git menolak bila kedua sisi punya commit
-    // baru. Merge dipilih karena tidak mengubah commit yang sudah ada.
-    let chosen = ["pull.rebase", "pull.ff"].map(str::to_owned);
-    let own = format!("branch.{branch}.rebase");
-    if !chosen.iter().chain([&own]).any(|key| is_set(repo, key)) {
-        arguments.push("--no-rebase");
+    match strategy {
+        Some(PullStrategy::Merge) => arguments.extend(["--no-rebase", "--ff"]),
+        Some(PullStrategy::Rebase) => arguments.extend(["--rebase", "--ff"]),
+        Some(PullStrategy::FastForward) => arguments.push("--ff-only"),
+        None => {
+            // Tanpa pilihan dari pengguna, git menolak bila kedua sisi punya
+            // commit baru. Merge dipilih karena tidak mengubah commit yang
+            // sudah ada.
+            let chosen = ["pull.rebase", "pull.ff"].map(str::to_owned);
+            let own = format!("branch.{branch}.rebase");
+            if !chosen.iter().chain([&own]).any(|key| is_set(repo, key)) {
+                arguments.push("--no-rebase");
+            }
+        }
     }
     let Err(error) = git::write(repo, arguments, Vec::new()) else {
         return Ok(None);

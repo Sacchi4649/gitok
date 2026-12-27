@@ -13,7 +13,7 @@ fn folder_error(path: &Path, error: std::io::Error) -> GitError {
 
 /// Git menyimpan URL apa adanya di origin. Hindari kredensial dalam URL
 /// maupun pesan galat. Terima juga bentuk SSH seperti git@host:org/repo.git.
-fn source(url: &str) -> Result<&str, GitError> {
+pub fn repository_url(url: &str) -> Result<&str, GitError> {
     let url = url.trim();
     let invalid = || GitError::Failed("Enter a Git URL or an absolute repository path.".into());
     if url.is_empty() || url.starts_with('-') || url.contains(['\n', '\r', '\0']) {
@@ -56,7 +56,7 @@ fn source(url: &str) -> Result<&str, GitError> {
 /// Git memeriksa lagi bahwa tujuan kosong saat clone dimulai. Jangan
 /// membersihkan sendiri folder pengguna bila jaringan gagal atau dibatalkan.
 pub fn clone_repository(url: &str, destination: &Path, cancel: &Cancel) -> Result<(), GitError> {
-    let url = source(url)?;
+    let url = repository_url(url)?;
     if cancel.is_requested() {
         return Err(GitError::Cancelled(CANCELLED));
     }

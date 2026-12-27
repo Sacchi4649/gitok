@@ -1,8 +1,12 @@
 //! Pilihan pengguna, disimpan di `settings.json` dan berlaku antar-sesi.
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use gitok_core::Agent;
+use gitok_core::{Agent, PullStrategy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -71,9 +75,34 @@ struct Content {
     /// Pengenal programnya. `None` berarti yang pertama ditemukan.
     terminal: Option<String>,
     editor: Option<String>,
+    /// [`Pull`] sebagai teks; nilai lain berarti [`Pull::Git`].
+    pull: Option<String>,
+    /// Program git pilihan pengguna; `None` berarti yang pertama di PATH.
+    git: Option<String>,
     /// Milik versi Gitok lain. Disimpan kembali apa adanya.
     #[serde(flatten)]
     others: Map<String, Value>,
+}
+
+/// Cara pull menggabungkan commit remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pull {
+    /// Ikuti pengaturan git di repo itu.
+    Git,
+    Merge,
+    Rebase,
+    FastForward,
+}
+
+impl Pull {
+    pub(crate) fn strategy(self) -> Option<PullStrategy> {
+        match self {
+            Self::Git => None,
+            Self::Merge => Some(PullStrategy::Merge),
+            Self::Rebase => Some(PullStrategy::Rebase),
+            Self::FastForward => Some(PullStrategy::FastForward),
+        }
+    }
 }
 
 pub(crate) struct Settings {
@@ -210,6 +239,53 @@ impl Settings {
         self.save(content)
     }
 
+    /// Cara pull menggabungkan commit remote.
+    pub(crate) fn pull(&self) -> Pull {
+        match self.content.pull.as_deref() {
+            Some("merge") => Pull::Merge,
+            Some("rebase") => Pull::Rebase,
+            Some("fastforward") => Pull::FastForward,
+            _ => Pull::Git,
+        }
+    }
+
+    pub(crate) fn set_pull(&mut self, pull: Pull) -> Result<(), String> {
+        let pull = match pull {
+            Pull::Git => None,
+            Pull::Merge => Some("merge"),
+            Pull::Rebase => Some("rebase"),
+            Pull::FastForward => Some("fastforward"),
+        };
+        self.save(Content {
+            pull: pull.map(str::to_owned),
+            ..self.content.clone()
+        })
+    }
+
+    /// Program git pilihan pengguna; `None` berarti `git` di PATH.
+    pub(crate) fn git_program(&self) -> Option<PathBuf> {
+        self.content
+            .git
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
+
+    pub(crate) fn set_git_program(&mut self, program: Option<&Path>) -> Result<(), String> {
+        let git = program
+            .map(|path| {
+                path.to_str()
+                    .filter(|_| path.is_absolute())
+                    .map(str::to_owned)
+                    .ok_or("Choose an absolute UTF-8 path to Git.")
+            })
+            .transpose()?;
+        self.save(Content {
+            git,
+            ..self.content.clone()
+        })
+    }
+
     /// Yang gagal disimpan tidak berlaku, supaya tidak berubah lagi sendiri
     /// saat Gitok dibuka kembali.
     fn save(&mut self, content: Content) -> Result<(), String> {
@@ -265,7 +341,7 @@ mod tests {
     #[test]
     fn the_choice_is_still_there_next_time() {
         let temp = tempfile::TempDir::new().unwrap();
-        let folder = temp.path().join("belum ada");
+        let folder = temp.path().join("not created yet");
         let (mut settings, problem) = load(&folder);
         assert_eq!((settings.agent(), problem), (None, None));
         for agent in Agent::ALL.map(Some).into_iter().chain([None]) {
@@ -278,9 +354,13 @@ mod tests {
             settings.set_reduce_motion(reduce).unwrap();
             let saved = load(&folder).0;
             assert_eq!(saved.reduces_motion(), reduce);
-            assert_eq!(saved.agent(), Some(Agent::Claude), "tidak ikut berubah");
+            assert_eq!(
+                saved.agent(),
+                Some(Agent::Claude),
+                "should remain unchanged"
+            );
         }
-        assert!(settings.reopens_last(), "bawaannya");
+        assert!(settings.reopens_last(), "default");
         for reopens_last in [false, true] {
             settings.set_reopen_last(reopens_last).unwrap();
             assert_eq!(load(&folder).0.reopens_last(), reopens_last);
@@ -292,12 +372,27 @@ mod tests {
         let saved = load(&folder).0;
         assert_eq!(saved.program(Kind::Terminal), Some("kitty"));
         assert_eq!(saved.program(Kind::Editor), Some("zed"));
-        assert_eq!(settings.auto_fetch(), None, "tidak pernah menyala sendiri");
+        assert_eq!(
+            settings.auto_fetch(),
+            None,
+            "must not turn on automatically"
+        );
         for minutes in AUTO_FETCH.map(Some).into_iter().chain([None]) {
             settings.set_auto_fetch(minutes).unwrap();
             let expected = minutes.map(|minutes| Duration::from_secs(minutes * 60));
             assert_eq!(load(&folder).0.auto_fetch(), expected);
         }
+        assert_eq!(settings.pull(), Pull::Git, "default");
+        for pull in [Pull::Merge, Pull::Rebase, Pull::FastForward, Pull::Git] {
+            settings.set_pull(pull).unwrap();
+            assert_eq!(load(&folder).0.pull(), pull);
+        }
+        let custom = folder.join("git bin").join("git");
+        settings.set_git_program(Some(&custom)).unwrap();
+        assert!(settings.set_git_program(Some(Path::new("./git"))).is_err());
+        assert_eq!(load(&folder).0.git_program(), Some(custom));
+        settings.set_git_program(None).unwrap();
+        assert_eq!(load(&folder).0.git_program(), None);
         // Tidak ada file sementara yang tertinggal.
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
@@ -313,7 +408,7 @@ mod tests {
             assert!(problem.unwrap().contains("could not be read"), "{broken}");
             assert_eq!(fs::read_to_string(&file).unwrap(), broken);
         }
-        fs::write(&file, r#"{"agent": "masa depan"}"#).unwrap();
+        fs::write(&file, r#"{"agent": "future"}"#).unwrap();
         let (settings, problem) = load(temp.path());
         assert_eq!((settings.agent(), problem), (None, None));
         // Nol berarti tanpa jeda sama sekali.
@@ -328,11 +423,11 @@ mod tests {
     fn settings_from_another_version_are_kept() {
         let temp = tempfile::TempDir::new().unwrap();
         let file = temp.path().join(FILE);
-        fs::write(&file, r#"{"theme": {"name": "gelap"}, "agent": "claude"}"#).unwrap();
+        fs::write(&file, r#"{"theme": {"name": "dark"}, "agent": "claude"}"#).unwrap();
         load(temp.path()).0.set_agent(Some(Agent::Hermes)).unwrap();
         let text = fs::read_to_string(&file).unwrap();
         let saved: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(saved["theme"]["name"], "gelap");
+        assert_eq!(saved["theme"]["name"], "dark");
         assert_eq!(saved["agent"], "hermes");
     }
 
@@ -341,7 +436,7 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let blocked = temp.path().join("file");
         fs::write(&blocked, "").unwrap();
-        for folder in [None, Some(blocked.join("di dalam file"))] {
+        for folder in [None, Some(blocked.join("inside a file"))] {
             let (mut settings, _) = Settings::load(folder);
             let reason = settings.set_agent(Some(Agent::Claude)).unwrap_err();
             assert!(reason.contains("could not be saved"), "{reason}");

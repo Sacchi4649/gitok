@@ -57,7 +57,7 @@ pub(crate) fn init(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
     registry
         .load_themes_from_str(THEMES)
-        .expect("themes/gitok.json harus valid");
+        .expect("themes/gitok.json must be valid");
     let theme = |name: &str| Rc::clone(&registry.themes()[name]);
     let (light, dark) = (theme("Gitok Light"), theme("Gitok Dark"));
     Theme::update(cx, |theme| {
@@ -175,7 +175,7 @@ mod tests {
                     "ring",
                 ] {
                     let contrast = contrast(color(text), color(fill));
-                    assert!(contrast >= 4.5, "{name}: {text} di {fill}: {contrast}");
+                    assert!(contrast >= 4.5, "{name}: {text} on {fill}: {contrast}");
                 }
             }
             for button in ["primary", "button.danger"] {

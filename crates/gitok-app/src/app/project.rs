@@ -2,22 +2,27 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
 use gitok_core::{RepoNode, Workspace};
 use gpui_kit::{AppContext as _, Context, PathPromptOptions, ScrollStrategy, Task, Window};
 
+use super::repositories::{RepoSummary, summarize};
 use super::{
     Gitok, fetching::Fetching, navigation::Navigation, navigation::Page, operations::redraw_after,
     queue::QUIET, watching::Watching,
 };
+use crate::projects::SavedWorkspace;
 
 #[derive(Default)]
 pub(super) struct Project {
     /// Bisa berupa subfolder dari repo.
     folder: Option<PathBuf>,
+    pub(super) saved: Option<SavedWorkspace>,
     workspace: Option<Workspace>,
+    pub(super) summaries: Arc<[RepoSummary]>,
     reading: Option<Reading>,
     /// Saat pembacaan terakhir yang berhasil dimulai.
     read_at: Option<Instant>,
@@ -90,7 +95,35 @@ impl Gitok {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(root), Some(repo)) = (self.project.root(), self.navigation.repo()) {
+        self.open_target(folder, None, repo, window, cx);
+    }
+
+    pub(super) fn open_workspace(
+        &mut self,
+        saved: SavedWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = saved.roots.first().cloned() else {
+            self.notice = Some("Edit this workspace to add a repository.".to_owned().into());
+            cx.notify();
+            return;
+        };
+        let repo = self.navigation.repo().cloned();
+        self.open_target(first, Some(saved), repo, window, cx);
+    }
+
+    fn open_target(
+        &mut self,
+        folder: PathBuf,
+        saved: Option<SavedWorkspace>,
+        repo: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.saved.is_none()
+            && let (Some(root), Some(repo)) = (self.project.root(), self.navigation.repo())
+        {
             self.chooser
                 .selections
                 .insert(root.to_owned(), repo.clone());
@@ -98,6 +131,7 @@ impl Gitok {
         self.repositories_place = Default::default();
         self.project = Project {
             folder: Some(folder),
+            saved,
             ..Project::default()
         };
         self.navigation = Navigation::starting_at(repo);
@@ -131,13 +165,23 @@ impl Gitok {
         let Some(folder) = self.project.folder.clone() else {
             return;
         };
+        let roots = self.project.saved.as_ref().map(|saved| saved.roots.clone());
         let started = Instant::now();
         let asked = self.project.reading.as_ref();
         let asked = asked.filter(|reading| !reading.is_quiet && !is_quiet);
         let since = asked.map_or(started, |reading| reading.since);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { Workspace::open(&folder) })
+                .background_spawn(async move {
+                    let result = match roots {
+                        Some(roots) => Workspace::open_many(&roots),
+                        None => Workspace::open(&folder),
+                    };
+                    result.map(|workspace| {
+                        let summaries = summarize(&workspace);
+                        (workspace, summaries)
+                    })
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.project.reading = None;
@@ -147,9 +191,11 @@ impl Gitok {
                     return;
                 }
                 match result {
-                    Ok(workspace) => {
+                    Ok((workspace, summaries)) => {
                         this.project.read_at = Some(started);
-                        this.remember(&workspace);
+                        if this.project.saved.is_none() {
+                            this.remember(&workspace);
+                        }
                         let was_outdated = this
                             .operations
                             .has_been_read(started, |repo| workspace.find(repo).is_some());
@@ -162,6 +208,7 @@ impl Gitok {
                             }
                             return;
                         }
+                        this.project.summaries = summaries;
                         this.install(workspace, window, cx);
                     }
                     Err(_) if is_quiet => {
@@ -170,6 +217,7 @@ impl Gitok {
                     }
                     Err(error) => {
                         this.project.workspace = None;
+                        this.project.summaries = Arc::default();
                         this.project.watching = None;
                         this.project.fetching = Fetching::default();
                         this.navigation.reset();
@@ -218,7 +266,12 @@ impl Gitok {
         // Repo yang dipilih bisa hilang, misalnya submodule-nya dihapus.
         let selected = self.navigation.repo();
         if selected.is_none_or(|repo| workspace.find(repo).is_none()) {
-            self.navigation.go_to(workspace.root().path.clone());
+            let first = workspace
+                .repos
+                .iter()
+                .find(|repo| repo.status().is_some())
+                .unwrap_or_else(|| workspace.root());
+            self.navigation.go_to(first.path.clone());
             self.clear_names(window, cx);
         }
         if self.project.workspace().is_none()

@@ -182,11 +182,11 @@ mod tests {
         let file = |name: &str, line: &str, count: usize| {
             format!("diff --git a/{name} b/{name}\n{}", line.repeat(count))
         };
-        let small = file("kecil", "+diff --git a/x b/x\n", 2);
+        let small = file("small", "+diff --git a/x b/x\n", 2);
         let patch = [
-            &file("besar", "+é\n", 5000),
+            &file("big", "+é\n", 5000),
             &*small,
-            &file("sedang", "+b\n", 200),
+            &file("medium", "+b\n", 200),
         ]
         .concat();
 
@@ -194,7 +194,7 @@ mod tests {
         let text = cut(&patch, 1000, 600);
         assert!(text.contains(&small), "{text}");
         assert!(
-            text.contains("b/besar") && text.contains("b/sedang"),
+            text.contains("b/big") && text.contains("b/medium"),
             "{text}"
         );
         assert_eq!(

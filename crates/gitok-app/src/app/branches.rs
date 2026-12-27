@@ -412,12 +412,12 @@ mod tests {
     fn the_name_filters_the_list() {
         let all = [
             branch("main", false),
-            branch("Fitur/a", false),
-            branch("origin/fitur/b", true),
+            branch("Feature/a", false),
+            branch("origin/feature/b", true),
         ];
         assert_eq!(rows(&all, "").len(), 5);
         assert_eq!(
-            rows(&all, "fitur"),
+            rows(&all, "feature"),
             [
                 Row::Group("Local", 1),
                 Row::Branch(all[1].clone()),

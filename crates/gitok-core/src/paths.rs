@@ -91,7 +91,7 @@ mod tests {
         for name in ["con", "NUL", "aux.fix", "com1", "LPT9.txt"] {
             assert!(is_device(name), "{name}");
         }
-        for name in ["connect", "com", "com0", "com10", "fitur-nul", "main"] {
+        for name in ["connect", "com", "com0", "com10", "feature-nul", "main"] {
             assert!(!is_device(name), "{name}");
         }
     }

@@ -24,6 +24,8 @@ notify = { version = "9.0.1", default-features = false, features = ["macos_fseve
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+# Tes penamaan membaca token Rust agar komentar dan isi string tetap bebas.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 # Sudah dipakai GPUI; di sini untuk terminal, izin folder, dan Trash di Linux.
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 # Sudah dipakai GPUI; di sini untuk file pengaturan.

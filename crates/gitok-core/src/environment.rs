@@ -318,10 +318,10 @@ mod tests {
     #[test]
     fn path_is_found_between_shell_noise() {
         // Argumen keempat adalah perintahnya, seperti pada `sh -l -i -c`.
-        let (_temp, shell) = shell("echo Selamat datang; PATH=/khusus:/usr/bin:/bin; eval \"$4\"");
+        let (_temp, shell) = shell("echo Welcome; PATH=/custom:/usr/bin:/bin; eval \"$4\"");
         assert_eq!(
             login_path(&shell, TIMEOUT),
-            Some("/khusus:/usr/bin:/bin".into())
+            Some("/custom:/usr/bin:/bin".into())
         );
     }
 
@@ -331,7 +331,7 @@ mod tests {
         let start = Instant::now();
         assert_eq!(login_path(&shell, Duration::from_millis(200)), None);
         assert!(start.elapsed() < Duration::from_secs(5));
-        assert_eq!(login_path("/tidak/ada".as_ref(), TIMEOUT), None);
+        assert_eq!(login_path("/does/not/exist".as_ref(), TIMEOUT), None);
     }
 
     #[test]
@@ -339,19 +339,19 @@ mod tests {
         let (_temp, program) = shell("exit 3");
         let error = launch(Command::new(program)).unwrap_err();
         assert!(error.to_string().contains("exit status: 3"), "{error}");
-        assert!(launch(Command::new("/tidak/ada")).is_err());
+        assert!(launch(Command::new("/does/not/exist")).is_err());
     }
 
     #[test]
     fn a_program_that_keeps_running_is_left_alone() {
         let temp = tempfile::TempDir::new().unwrap();
-        let (_temp, program) = shell("sleep 3; pwd > selesai");
+        let (_temp, program) = shell("sleep 3; pwd > finished");
         let mut command = Command::new(program);
         command.current_dir(temp.path());
         let start = Instant::now();
         launch(command).unwrap();
         assert!(start.elapsed() < Duration::from_millis(2900));
-        let done = temp.path().join("selesai");
+        let done = temp.path().join("finished");
         while !done.exists() {
             assert!(start.elapsed() < Duration::from_secs(20));
             thread::sleep(Duration::from_millis(50));
@@ -360,10 +360,10 @@ mod tests {
 
     #[test]
     fn a_background_program_does_not_hide_the_path() {
-        let (_temp, shell) = shell("sleep 8 & PATH=/khusus:/usr/bin:/bin; eval \"$4\"");
+        let (_temp, shell) = shell("sleep 8 & PATH=/custom:/usr/bin:/bin; eval \"$4\"");
         assert_eq!(
             login_path(&shell, TIMEOUT),
-            Some("/khusus:/usr/bin:/bin".into())
+            Some("/custom:/usr/bin:/bin".into())
         );
     }
 }

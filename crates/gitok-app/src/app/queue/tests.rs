@@ -7,20 +7,20 @@ use super::*;
 
 impl Operations {
     fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
-        self.enqueue(Job::new(Path::new("proyek"), repo, action))
+        self.enqueue(Job::new(Path::new("project"), repo, action))
     }
 }
 
 fn target(branch: &str) -> PushTarget {
     PushTarget {
         branch: branch.into(),
-        commit: format!("commit di {branch}"),
+        commit: format!("commit on {branch}"),
     }
 }
 
 fn commit() -> Action {
     Action::Commit {
-        message: "pesan".into(),
+        message: "message".into(),
         during: None,
     }
 }
@@ -29,6 +29,7 @@ fn pull(then_push: bool) -> Action {
     Action::Pull {
         branch: "main".into(),
         then_push,
+        strategy: None,
     }
 }
 
@@ -38,7 +39,9 @@ fn stage() -> Action {
 
 /// Tambahkan dan kembalikan jalurnya, yang harus belum dipakai.
 fn begin(all: &mut Operations, repo: &str, action: Action) -> LaneKey {
-    let lane = all.add(repo.into(), action).expect("jalurnya kosong");
+    let lane = all
+        .add(repo.into(), action)
+        .expect("the lane should be empty");
     all.next(&lane).unwrap();
     lane
 }
@@ -46,7 +49,9 @@ fn begin(all: &mut Operations, repo: &str, action: Action) -> LaneKey {
 /// Seolah-olah pengguna memintanya lebih lama lagi.
 fn age(all: &mut Operations, lane: &LaneKey, by: Duration) {
     let job = all.lanes.get_mut(lane).and_then(VecDeque::front_mut);
-    let job = job.and_then(Arc::get_mut).expect("tidak sedang dipakai");
+    let job = job
+        .and_then(Arc::get_mut)
+        .expect("job should have no other owners");
     job.asked -= by;
 }
 
@@ -109,11 +114,13 @@ fn every_action_knows_what_it_has_to_wait_for() {
     const ALL: [Kind; 11] = [
         Edit, Compose, Commit, Checkout, Initialize, Stash, DropStash, Pull, Fetch, Push, Worktree,
     ];
-    for kind in ALL.into_iter().chain([Rewrite, Create]) {
+    for kind in ALL.into_iter().chain([Rewrite, Create, Config]) {
         assert!(kind.excludes(Rewrite));
         assert!(Rewrite.excludes(kind));
         assert!(kind.excludes(Create));
         assert!(Create.excludes(kind));
+        assert!(kind.excludes(Config));
+        assert!(Config.excludes(kind));
     }
     let moving = [Compose, Commit, Checkout, Initialize, Pull, Fetch, Push];
     // Yang tidak boleh menyusul selama yang di kiri belum selesai.
@@ -134,7 +141,7 @@ fn every_action_knows_what_it_has_to_wait_for() {
             .into_iter()
             .filter(|new| active.excludes(*new))
             .collect::<Vec<_>>();
-        assert_eq!(found, refused, "selama {active:?}");
+        assert_eq!(found, refused, "while {active:?} is active");
     }
 }
 
@@ -143,19 +150,22 @@ fn creating_a_repository_reserves_only_its_destination() {
     let mut all = Operations::default();
     let lane = begin(
         &mut all,
-        "baru",
+        "new",
         Action::Clone("https://example.org/repo".into()),
     );
-    assert!(all.refusal("baru".as_ref(), Kind::Create).is_some());
-    assert_eq!(all.refusal("lain".as_ref(), Kind::Create), None);
+    assert!(all.refusal("new".as_ref(), Kind::Create).is_some());
+    assert_eq!(all.refusal("other".as_ref(), Kind::Create), None);
     assert!(all.next(&lane).unwrap().can_cancel());
-    all.cancel("baru".as_ref());
+    all.cancel("new".as_ref());
     assert!(all.next(&lane).unwrap().cancel.is_requested());
     all.finish(&lane, Ending::Stopped);
-    let lane = begin(&mut all, "baru", Action::Init);
+    let lane = begin(&mut all, "new", Action::Init);
     assert!(!all.next(&lane).unwrap().can_cancel());
     all.close();
-    assert_eq!(all.refusal("lain".as_ref(), Kind::Create), Some(IS_CLOSING));
+    assert_eq!(
+        all.refusal("other".as_ref(), Kind::Create),
+        Some(IS_CLOSING)
+    );
     all.finish(&lane, Ending::Done);
     assert!(all.is_idle());
 }
@@ -218,7 +228,7 @@ fn quick_actions_never_mention_their_progress() {
 #[test]
 fn success_is_told_in_the_words_of_the_request() {
     let told =
-        |action, outcome| Job::new(Path::new("proyek"), "a".into(), action).success(&outcome);
+        |action, outcome| Job::new(Path::new("project"), "a".into(), action).success(&outcome);
     let sent = || Action::Push(target("main"));
     let committed = Outcome::Committed(Some("1a2b3c4".into()));
     assert_eq!(told(commit(), committed).unwrap(), "Committed 1a2b3c4");
@@ -254,7 +264,7 @@ fn auto_commit_only_writes_and_lets_staging_continue() {
     let temp = repository();
     let dir = temp.path();
     let repo = dir.to_str().unwrap();
-    fs::write(dir.join("a.txt"), "ubah\n").unwrap();
+    fs::write(dir.join("a.txt"), "edit\n").unwrap();
     let everything = || {
         let files = git(dir, &["ls-files", "--stage"]);
         (files, git(dir, &["log", "--format=%H"]))
@@ -288,7 +298,7 @@ fn auto_commit_only_writes_and_lets_staging_continue() {
 fn auto_commit_only_reads_the_changes_that_were_shown() {
     let temp = repository();
     let dir = temp.path();
-    fs::write(dir.join("a.txt"), "ubah\n").unwrap();
+    fs::write(dir.join("a.txt"), "edit\n").unwrap();
     let mut all = Operations::default();
     let lane = begin(&mut all, dir.to_str().unwrap(), auto_commit(None));
     let job = all.next(&lane).unwrap();
@@ -296,7 +306,7 @@ fn auto_commit_only_reads_the_changes_that_were_shown() {
     git(dir, &["add", "a.txt"]);
     let result = job.run();
     let Err(GitError::Failed(reason)) = result else {
-        panic!("seharusnya ditolak");
+        panic!("expected a refusal");
     };
     assert!(reason.contains("has changed"), "{reason}");
 
@@ -315,7 +325,7 @@ fn sync_only_pushes_what_was_pulled() {
     };
     let then = end(true, pulled()).unwrap();
     let Action::Push(sent) = &then.action else {
-        panic!("Sync harus dilanjutkan dengan push");
+        panic!("Sync should push after pulling");
     };
     assert_eq!(
         (then.repo.as_path(), sent),
@@ -328,17 +338,17 @@ fn sync_only_pushes_what_was_pulled() {
 #[test]
 fn push_all_goes_one_by_one_and_stops_at_a_failure() {
     let mut all = Operations::default();
-    let targets = ["inti", "libs", "app"].map(|repo| (repo.into(), target(repo)));
+    let targets = ["core", "libs", "app"].map(|repo| (repo.into(), target(repo)));
     let (repo, action) = all.push_all(targets.to_vec()).unwrap();
-    assert_eq!(repo, Path::new("inti"));
+    assert_eq!(repo, Path::new("core"));
     let first = all.add(repo, action).unwrap();
     let turn = |all: &Operations| {
         let (repo, turn) = all.pushing_all()?;
         Some(format!("{} {turn}", repo.display()))
     };
-    assert_eq!(turn(&all).unwrap(), "inti 1 of 3");
+    assert_eq!(turn(&all).unwrap(), "core 1 of 3");
     assert!(
-        all.push_all(vec![("lain".into(), target("lain"))])
+        all.push_all(vec![("other".into(), target("other"))])
             .is_none()
     );
     assert_eq!(all.waiting(), 2);
@@ -348,13 +358,14 @@ fn push_all_goes_one_by_one_and_stops_at_a_failure() {
         all.refusal("app".as_ref(), Kind::Rewrite),
         Some(IN_PUSH_ALL)
     );
+    assert_eq!(all.refusal("app".as_ref(), Kind::Config), Some(IN_PUSH_ALL));
     assert_eq!(all.refusal("app".as_ref(), Kind::Edit), None);
 
     let finished = all.finish(&first, Ending::Done);
     assert!(!finished.turn.unwrap().is_last());
     let then = finished.then.unwrap();
     assert_eq!(then.repo, Path::new("libs"));
-    assert_eq!(then.project, Path::new("proyek"));
+    assert_eq!(then.project, Path::new("project"));
     let second = all.enqueue(then).unwrap();
     assert_eq!(turn(&all).unwrap(), "libs 2 of 3");
     let finished = all.finish(&second, Ending::Stopped);
@@ -405,7 +416,7 @@ fn running_and_waiting_actions_are_cancelled_separately() {
     all.add("b".into(), stage());
     all.cancel("b".as_ref());
     let (job, _) = all.current("b".as_ref()).unwrap();
-    assert!(!job.can_cancel(), "sudah diminta");
+    assert!(!job.can_cancel(), "already requested");
     assert_eq!(job.progress(), "Cancelling...");
     // Yang menunggu ikut batal bila yang ini memang berhenti.
     assert_eq!(names(&all, &lane), ["pull", "stage"]);
@@ -456,8 +467,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 fn configure(dir: &Path) {
     for (key, value) in [
-        ("user.name", "Tes"),
-        ("user.email", "tes@example.com"),
+        ("user.name", "Test"),
+        ("user.email", "test@example.com"),
         ("commit.gpgsign", "false"),
         ("core.hooksPath", ".git/hooks"),
         ("core.autocrlf", "false"),
@@ -478,7 +489,7 @@ fn repository() -> TempDir {
     let temp = TempDir::new().unwrap();
     git(temp.path(), &["init", "-qb", "main"]);
     configure(temp.path());
-    save(temp.path(), "awal\n");
+    save(temp.path(), "initial\n");
     temp
 }
 
@@ -488,13 +499,17 @@ fn status(dir: &Path) -> RepoStatus {
 }
 
 #[test]
-fn rewrites_hold_auto_fetch_without_reporting_a_remote_connection() {
+fn rewrites_and_remote_changes_hold_auto_fetch_without_contacting_a_server() {
     let temp = repository();
     let repo = temp.path();
     let revision = Arc::new(Revision::read(repo, &status(repo).branch).unwrap());
     for action in [
         Action::Amend(revision.clone(), "new".into()),
         Action::UndoCommit(revision),
+        Action::AddRemote {
+            name: "origin".into(),
+            url: "https://example.org/app".into(),
+        },
     ] {
         let mut operations = Operations::default();
         assert!(!action.exchanges());
@@ -504,6 +519,7 @@ fn rewrites_hold_auto_fetch_without_reporting_a_remote_connection() {
         operations.finish(&lane, Ending::Done);
         assert!(!operations.blocks_auto_fetch(repo));
         assert_eq!(operations.refusal(repo, Kind::Rewrite), Some(OUTDATED));
+        assert_eq!(operations.refusal(repo, Kind::Push), Some(OUTDATED));
     }
 }
 
@@ -523,7 +539,7 @@ fn pair(temp: &TempDir, name: &str) -> (PathBuf, PathBuf) {
         path
     };
     let first = clone("-1");
-    save(&first, "awal\n");
+    save(&first, "initial\n");
     git(&first, &["push", "-q", "-u", "origin", "main"]);
     (first, clone("-2"))
 }
@@ -556,14 +572,14 @@ fn nothing_is_committed_when_staging_fails() {
     let temp = repository();
     let dir = temp.path();
     let before = git(dir, &["rev-parse", "HEAD"]);
-    git(dir, &["switch", "-qc", "lain"]);
-    save(dir, "dari lain\n");
+    git(dir, &["switch", "-qc", "other"]);
+    save(dir, "from other\n");
     git(dir, &["switch", "-q", "main"]);
-    save(dir, "dari main\n");
+    save(dir, "from main\n");
     let _ = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["merge", "-q", "lain"])
+        .args(["merge", "-q", "other"])
         .output();
     // Masih berisi penanda bentrok, jadi tidak boleh di-stage.
     let conflicts = status(dir).conflicts;
@@ -573,7 +589,7 @@ fn nothing_is_committed_when_staging_fails() {
     all.add(
         dir.into(),
         Action::Commit {
-            message: "tidak boleh jadi".into(),
+            message: "must not succeed".into(),
             during: Some(Ongoing::Merge),
         },
     );
@@ -597,7 +613,7 @@ fn sync_stops_before_pushing_when_the_pull_does_not_finish() {
     let remote = || git(&first, &["ls-remote", "origin", "main"])[..40].to_owned();
 
     // Berhasil: yang di-pull digabung lalu dikirim.
-    save(&first, "dari pertama\n");
+    save(&first, "from the first\n");
     git(&first, &["push", "-q"]);
     fs::write(second.join("b.txt"), "b\n").unwrap();
     git(&second, &["add", "b.txt"]);
@@ -607,16 +623,16 @@ fn sync_stops_before_pushing_when_the_pull_does_not_finish() {
 
     // Gagal: ada perubahan yang akan tertimpa.
     git(&first, &["pull", "-q"]);
-    save(&first, "lebih baru\n");
+    save(&first, "newer\n");
     git(&first, &["push", "-q"]);
     let published = remote();
-    fs::write(second.join("a.txt"), "belum di-commit\n").unwrap();
+    fs::write(second.join("a.txt"), "not committed\n").unwrap();
     let problems = sync(&second, &|_| {});
     assert!(problems[0].contains("a.txt"), "{problems:?}");
     assert_eq!(remote(), published);
 
     // Bentrok: menunggu diselesaikan, dan belum ada yang dikirim.
-    save(&second, "bentrok\n");
+    save(&second, "conflict\n");
     assert_eq!(sync(&second, &|_| {}), [""; 0]);
     assert_eq!(status(&second).ongoing, Some(Ongoing::Merge));
     assert_eq!(remote(), published);
@@ -629,11 +645,11 @@ fn sync_stops_before_pushing_when_the_pull_does_not_finish() {
     git(&second, &["commit", "-qm", "c"]);
     let problems = sync(&second, &|job| {
         if job.action.kind() == Kind::Push {
-            git(&second, &["switch", "-qc", "rahasia"]);
+            git(&second, &["switch", "-qc", "secret"]);
         }
     });
     assert!(
-        problems[0].contains("is on rahasia now, not main"),
+        problems[0].contains("is on secret now, not main"),
         "{problems:?}"
     );
     assert_eq!(remote(), published);
@@ -643,14 +659,14 @@ fn sync_stops_before_pushing_when_the_pull_does_not_finish() {
 fn push_all_stops_when_a_waiting_repository_changes() {
     for from_terminal in [false, true] {
         let temp = TempDir::new().unwrap();
-        let repos = ["satu", "dua", "tiga"].map(|name| pair(&temp, name).0);
+        let repos = ["one", "two", "three"].map(|name| pair(&temp, name).0);
         let mut targets = Vec::new();
         for repo in &repos {
-            save(repo, "baru\n");
+            save(repo, "new\n");
             let target = status(repo).branch.push_target().unwrap();
             targets.push((repo.clone(), target));
         }
-        git(&repos[1], &["branch", "rahasia"]);
+        git(&repos[1], &["branch", "secret"]);
         let mut all = Operations::default();
         let (repo, action) = all.push_all(targets).unwrap();
         let lane = all.add(repo, action).unwrap();
@@ -660,10 +676,10 @@ fn push_all_stops_when_a_waiting_repository_changes() {
             }
             // Selagi yang pertama dikirim, yang kedua pindah branch.
             if from_terminal {
-                git(&repos[1], &["switch", "-q", "rahasia"]);
+                git(&repos[1], &["switch", "-q", "secret"]);
             } else {
                 let branches = gitok_core::branches(&repos[1]).unwrap();
-                let branch = branches.into_iter().find(|branch| branch.name == "rahasia");
+                let branch = branches.into_iter().find(|branch| branch.name == "secret");
                 Action::Switch(branch.unwrap())
                     .run(&repos[1], &Cancel::default())
                     .unwrap();
@@ -671,13 +687,13 @@ fn push_all_stops_when_a_waiting_repository_changes() {
         });
         assert_eq!(
             problems,
-            ["This repository is on rahasia now, not main, so nothing was pushed. [tiga-1]"]
+            ["This repository is on secret now, not main, so nothing was pushed. [three-1]"]
         );
         let is_sent = repos.each_ref().map(|repo| {
             git(repo, &["ls-remote", "origin", "main"])[..40] == git(repo, &["rev-parse", "main"])
         });
         assert_eq!(is_sent, [true, false, false]);
         let branches = git(&repos[1], &["ls-remote", "--heads", "origin"]);
-        assert!(!branches.contains("rahasia"), "{branches}");
+        assert!(!branches.contains("secret"), "{branches}");
     }
 }

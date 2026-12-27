@@ -20,26 +20,26 @@ fn stops(dir: &Path, args: &[&str]) {
         .args(args)
         .output()
         .unwrap();
-    assert!(!output.status.success(), "git {args:?} tidak berhenti");
+    assert!(!output.status.success(), "git {args:?} did not stop");
 }
 
-/// Branch `main` dan `lain` yang mengubah `a.txt` dengan cara berbeda. `lain`
+/// Branch `main` dan `other` yang mengubah `a.txt` dengan cara berbeda. `other`
 /// punya satu commit lagi sesudahnya.
 fn diverged() -> TempDir {
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let dir = temp.path();
-    git(dir, &["switch", "-qc", "lain"]);
-    save(dir, "a.txt", "dari lain\n");
-    save(dir, "b.txt", "dari lain\n");
+    git(dir, &["switch", "-qc", "other"]);
+    save(dir, "a.txt", "from other\n");
+    save(dir, "b.txt", "from other\n");
     git(dir, &["switch", "-q", "main"]);
-    save(dir, "a.txt", "dari main\n");
+    save(dir, "a.txt", "from main\n");
     temp
 }
 
 fn resolve(dir: &Path) {
     let conflicts = status(dir).conflicts;
     assert_eq!(conflicts.len(), 1);
-    write(dir, "a.txt", "gabungan\n");
+    write(dir, "a.txt", "merged\n");
     stage(dir, &conflicts).unwrap();
 }
 
@@ -57,7 +57,7 @@ fn nothing_interrupts(dir: &Path, step: &str) {
     let look = |status: &RepoStatus| (status.clone(), head(dir));
     let before = look(&status(dir));
     let branches = gitok_core::branches(dir).unwrap();
-    let other = branches.iter().find(|branch| branch.name == "bersih");
+    let other = branches.iter().find(|branch| branch.name == "clean");
     for reason in [
         reason(switch(dir, other.unwrap())),
         reason(gitok_core::checkout_commit(
@@ -65,8 +65,8 @@ fn nothing_interrupts(dir: &Path, step: &str) {
             &before.0.branch,
             &before.1,
         )),
-        reason(create_branch(dir, "baru")),
-        reason(stash(dir, "sisihkan")),
+        reason(create_branch(dir, "new")),
+        reason(stash(dir, "stash")),
         reason(pull(dir)),
     ] {
         let conflicts = "Some files are still in conflict. Resolve them first.";
@@ -79,13 +79,13 @@ fn nothing_interrupts(dir: &Path, step: &str) {
 fn a_merge_ends_with_a_commit() {
     let temp = diverged();
     let dir = temp.path();
-    git(dir, &["branch", "bersih"]);
-    stops(dir, &["merge", "lain"]);
+    git(dir, &["branch", "clean"]);
+    stops(dir, &["merge", "other"]);
     assert_eq!(status(dir).ongoing, Some(Ongoing::Merge));
     nothing_interrupts(dir, "To finish it, commit.");
     resolve(dir);
     nothing_interrupts(dir, "To finish it, commit.");
-    commit(dir, "gabung").unwrap();
+    commit(dir, "merge").unwrap();
     assert_eq!(status(dir).ongoing, None);
 }
 
@@ -93,8 +93,8 @@ fn a_merge_ends_with_a_commit() {
 fn a_rebase_is_continued_in_the_terminal() {
     let temp = diverged();
     let dir = temp.path();
-    git(dir, &["branch", "bersih"]);
-    git(dir, &["switch", "-q", "lain"]);
+    git(dir, &["branch", "clean"]);
+    git(dir, &["switch", "-q", "other"]);
     stops(dir, &["rebase", "main"]);
     assert_eq!(status(dir).ongoing, Some(Ongoing::Rebase));
     nothing_interrupts(dir, "git rebase --continue");
@@ -106,26 +106,26 @@ fn a_rebase_is_continued_in_the_terminal() {
     assert_eq!(resolved.ongoing, Some(Ongoing::Rebase));
     nothing_interrupts(dir, "git rebase --continue");
     let before = head(dir);
-    let refused = reason(commit(dir, "di tengah rebase"));
+    let refused = reason(commit(dir, "during rebase"));
     assert!(refused.contains("git rebase --continue"), "{refused}");
     assert_eq!(head(dir), before);
 
     git(dir, &["-c", "core.editor=true", "rebase", "--continue"]);
     let done = status(dir);
-    assert_eq!((done.ongoing, done.branch.label()), (None, "lain".into()));
+    assert_eq!((done.ongoing, done.branch.label()), (None, "other".into()));
 }
 
 #[test]
 fn a_cherry_pick_can_be_unfinished_after_its_commit() {
     let temp = diverged();
     let dir = temp.path();
-    git(dir, &["branch", "bersih"]);
-    stops(dir, &["cherry-pick", "main..lain"]);
+    git(dir, &["branch", "clean"]);
+    stops(dir, &["cherry-pick", "main..other"]);
     let stopped = Some(Ongoing::CherryPick { is_paused: false });
     assert_eq!(status(dir).ongoing, stopped);
     nothing_interrupts(dir, "To finish it, commit.");
     resolve(dir);
-    commit(dir, "dipilih").unwrap();
+    commit(dir, "selected").unwrap();
 
     // Masih ada satu commit lagi, walau tidak ada yang tampak berubah.
     let paused = status(dir);
@@ -145,8 +145,8 @@ fn a_cherry_pick_can_be_unfinished_after_its_commit() {
 fn a_revert_ends_with_a_commit() {
     let temp = diverged();
     let dir = temp.path();
-    git(dir, &["branch", "bersih"]);
-    save(dir, "a.txt", "lebih baru\n");
+    git(dir, &["branch", "clean"]);
+    save(dir, "a.txt", "newer\n");
     stops(dir, &["revert", "--no-edit", "HEAD~1"]);
     assert_eq!(
         status(dir).ongoing,
@@ -154,14 +154,14 @@ fn a_revert_ends_with_a_commit() {
     );
     nothing_interrupts(dir, "To finish it, commit.");
     resolve(dir);
-    commit(dir, "dibatalkan").unwrap();
+    commit(dir, "cancelled").unwrap();
     assert_eq!(status(dir).ongoing, None);
 
-    save(dir, "c.txt", "satu\n");
-    save(dir, "a.txt", "paling baru\n");
+    save(dir, "c.txt", "one\n");
+    save(dir, "a.txt", "latest\n");
     stops(dir, &["revert", "--no-edit", "HEAD~2", "HEAD~1"]);
     resolve(dir);
-    commit(dir, "dibatalkan lagi").unwrap();
+    commit(dir, "cancelled again").unwrap();
     assert_eq!(
         status(dir).ongoing,
         Some(Ongoing::Revert { is_paused: true })
@@ -172,10 +172,10 @@ fn a_revert_ends_with_a_commit() {
 fn patches_are_not_mistaken_for_a_rebase() {
     let temp = diverged();
     let dir = temp.path();
-    git(dir, &["branch", "bersih"]);
+    git(dir, &["branch", "clean"]);
     let patches = TempDir::new().unwrap();
     let folder = patches.path().to_str().unwrap();
-    git(dir, &["format-patch", "-q", "-o", folder, "main..lain"]);
+    git(dir, &["format-patch", "-q", "-o", folder, "main..other"]);
     let mut files = fs::read_dir(patches.path())
         .unwrap()
         .map(|entry| entry.unwrap().path().to_str().unwrap().to_owned())
@@ -197,23 +197,23 @@ fn repositories_with_reftable_are_understood() {
         .args(["init", "-qb", "main", "--ref-format=reftable"])
         .status();
     if !created.unwrap().success() {
-        eprintln!("dilewati: git ini belum mengenal reftable");
+        eprintln!("skipped: this Git version does not support reftable");
         return;
     }
     common::configure(dir);
-    save(dir, "a.txt", "awal\n");
-    git(dir, &["switch", "-qc", "lain"]);
-    save(dir, "a.txt", "dari lain\n");
+    save(dir, "a.txt", "initial\n");
+    git(dir, &["switch", "-qc", "other"]);
+    save(dir, "a.txt", "from other\n");
     git(dir, &["switch", "-q", "main"]);
-    save(dir, "a.txt", "dari main\n");
+    save(dir, "a.txt", "from main\n");
     assert_eq!(status(dir).ongoing, None);
-    stops(dir, &["cherry-pick", "lain"]);
+    stops(dir, &["cherry-pick", "other"]);
     assert_eq!(
         status(dir).ongoing,
         Some(Ongoing::CherryPick { is_paused: false })
     );
     resolve(dir);
-    commit(dir, "dipilih").unwrap();
+    commit(dir, "selected").unwrap();
     assert_eq!(status(dir).ongoing, None);
 }
 
@@ -223,9 +223,9 @@ fn a_commit_never_ends_something_that_was_not_shown() {
     let temp = diverged();
     let dir = temp.path();
     let shown = status(dir).ongoing;
-    git(dir, &["merge", "-q", "--no-commit", "-s", "ours", "lain"]);
+    git(dir, &["merge", "-q", "--no-commit", "-s", "ours", "other"]);
     let before = head(dir);
-    let commit_as_shown = |shown| gitok_core::commit(dir, "biasa", shown, &Cancel::default());
+    let commit_as_shown = |shown| gitok_core::commit(dir, "ordinary", shown, &Cancel::default());
     let refused = reason(commit_as_shown(shown));
     assert!(
         refused.contains("has changed since it was shown"),
@@ -237,7 +237,7 @@ fn a_commit_never_ends_something_that_was_not_shown() {
     // Sebaliknya: merge yang ditampilkan ternyata sudah dibatalkan.
     let shown = status(dir).ongoing;
     git(dir, &["merge", "--abort"]);
-    write(dir, "a.txt", "ubah\n");
+    write(dir, "a.txt", "edit\n");
     git(dir, &["add", "a.txt"]);
     let refused = reason(commit_as_shown(shown));
     assert!(refused.contains("finished or undone"), "{refused}");
@@ -248,9 +248,9 @@ fn a_commit_never_ends_something_that_was_not_shown() {
 fn a_stash_is_not_mixed_into_a_merge() {
     let temp = diverged();
     let dir = temp.path();
-    write(dir, "c.txt", "disisihkan\n");
+    write(dir, "c.txt", "stashed\n");
     stash(dir, "").unwrap();
-    git(dir, &["merge", "-q", "--no-commit", "-s", "ours", "lain"]);
+    git(dir, &["merge", "-q", "--no-commit", "-s", "ours", "other"]);
     let all = stashes(dir).unwrap();
     let refused = reason(apply_stash(dir, &all[0]));
     assert!(refused.contains("To finish it, commit."), "{refused}");

@@ -755,9 +755,9 @@ mod tests {
         let before = list("", "a b c d");
         let moved = |after: &[Row]| moved_by(&before[3..], 3, after);
         assert_eq!(moved(&before), Some(0));
-        assert_eq!(moved(&list("d", "a b c")), Some(2), "judul Staged dan d");
-        assert_eq!(moved(&list("c", "a b d")), Some(1), "c pindah ke atas d");
-        assert_eq!(moved(&list("", "b c d")), Some(-1), "a dibuang");
+        assert_eq!(moved(&list("d", "a b c")), Some(2), "Staged heading and d");
+        assert_eq!(moved(&list("c", "a b d")), Some(1), "c moves above d");
+        assert_eq!(moved(&list("", "b c d")), Some(-1), "a was discarded");
         assert_eq!(moved(&list("a b c d", "")), None);
     }
 
@@ -766,9 +766,9 @@ mod tests {
         let before = list("x", "a b c");
         let next = |ix, after: &[Row]| successor(&before, ix, after);
         // Baris ke-4 adalah b.
-        assert_eq!(next(4, &before), Some(4), "masih ada");
-        assert_eq!(next(4, &list("b x", "a c")), Some(5), "ke c");
-        assert_eq!(next(5, &list("c x", "a b")), Some(5), "ke b");
+        assert_eq!(next(4, &before), Some(4), "still present");
+        assert_eq!(next(4, &list("b x", "a c")), Some(5), "to c");
+        assert_eq!(next(5, &list("c x", "a b")), Some(5), "to b");
         // Tidak melompat ke kelompok lain, yang tombolnya berarti sebaliknya.
         assert_eq!(next(1, &list("", "a b c x")), None);
         assert_eq!(next(9, &before), None);
@@ -803,16 +803,16 @@ mod tests {
         let rows = list("a b c", "b d");
         let flashed = |names, seen| flashed(names, &rows, seen, since);
         assert_eq!(flashed("b", 0..7), [2]);
-        assert_eq!(flashed("b", 0..2), [0], "barisnya tidak terlihat");
-        assert_eq!(flashed("a b", 0..7), [0], "lebih dari satu");
-        assert_eq!(flashed("d", 0..7), [0; 0], "tidak jadi pindah");
+        assert_eq!(flashed("b", 0..2), [0], "the row is not visible");
+        assert_eq!(flashed("a b", 0..7), [0], "more than one");
+        assert_eq!(flashed("d", 0..7), [0; 0], "selection did not move");
     }
 
     /// Bila setiap file dicocokkan dengan semua file lain, ini perlu belasan
     /// detik, dan selama itu jendela tidak menanggapi.
     #[test]
     fn staging_very_many_files_at_once_does_not_freeze_the_window() {
-        let names = (0..20_000).map(|ix| format!("folder/berkas-{ix}"));
+        let names = (0..20_000).map(|ix| format!("folder/file-{ix}"));
         let names = names.collect::<Vec<_>>().join(" ");
         let (before, after) = (list("", &names), list(&names, ""));
         let started = Instant::now();

@@ -15,7 +15,7 @@ fn bytes(data: &[u8]) -> FileContent {
 
 #[test]
 fn stage_and_worktree_are_separate_even_for_the_same_path() {
-    let path = "sub/-é baru.png";
+    let path = "sub/-é new.png";
     let temp = repository(&[(path, b"a\0")]);
     let repo = temp.path();
     write(repo, path, b"b\0");

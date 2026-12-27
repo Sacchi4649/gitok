@@ -181,11 +181,14 @@ mod tests {
             cancel.request();
             let started = Instant::now();
             let ran = run(command, &[], Some(&cancel), None).unwrap();
-            assert!(is_blocked(libc::SIGTERM), "thread ini tidak boleh berubah");
+            assert!(
+                is_blocked(libc::SIGTERM),
+                "this thread's signal mask must stay unchanged"
+            );
             (ran.output.status.signal(), started.elapsed())
         };
         let (signal, time) = thread::spawn(stop).join().unwrap();
-        assert_eq!(signal, Some(libc::SIGTERM), "dihentikan paksa");
+        assert_eq!(signal, Some(libc::SIGTERM), "forcefully stopped");
         assert!(time < Duration::from_secs(3), "{time:?}");
     }
 }

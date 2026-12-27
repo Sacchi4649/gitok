@@ -34,7 +34,7 @@ diubah lewat fungsinya sendiri.
 | [watching.rs](../crates/gitok-app/src/app/watching.rs) | Pengawas proyek, yang membaca ulang saat ada yang berubah dari luar |
 | [fetching.rs](../crates/gitok-app/src/app/fetching.rs) | Auto Fetch: repo yang sedang diambil, dan yang terakhir gagal |
 | [settings.rs](../crates/gitok-app/src/settings.rs) | Pilihan pengguna, disimpan di folder konfigurasi milik kanalnya |
-| [projects.rs](../crates/gitok-app/src/projects.rs) | Proyek terakhir dan favorit, di file terpisah di folder yang sama. Tampil di [chooser.rs](../crates/gitok-app/src/app/chooser.rs) |
+| [projects.rs](../crates/gitok-app/src/projects.rs) | Workspace bernama, proyek terakhir, dan favorit di `projects.json`. Tampil di [chooser.rs](../crates/gitok-app/src/app/chooser.rs) |
 | [outside.rs](../crates/gitok-app/src/app/outside.rs) | Terminal dan editor yang terpasang. Cara membukanya di setiap OS ada di [programs.rs](../crates/gitok-app/src/platform/programs.rs) |
 | [palette.rs](../crates/gitok-app/src/app/palette.rs) | Daftar tindakan di Command Palette dan [pencarian](../crates/gitok-app/src/app/palette/search.rs) di repo terpilih |
 | [notice.rs](../crates/gitok-app/src/app/notice.rs) | Masalah atau hasil terakhir, beserta pilihan untuk melanjutkan |
@@ -78,6 +78,24 @@ mengulangi Push All hanya tersedia di proyek asal, setelah statusnya dibaca ulan
 [setup.rs](../crates/gitok-app/src/app/setup.rs) dan antrean `Kind::Create`.
 Baru setelah Git berhasil, path itu dibuka dan dicatat di **Projects**.
 
+## Workspace bernama
+
+[Dialog workspace](../crates/gitok-app/src/app/workspaces.rs) menyimpan
+pilihan sementara. [Pemindaian](../crates/gitok-core/src/discovery.rs)
+berjalan di latar belakang dan berhenti di batas worktree. Pilihan manual
+diselesaikan ke akar Git. Pilihan hasil pemindaian baru masuk setelah dicentang.
+Saat menyimpan, Gitok membaca ulang `projects.json` dan membandingkan entri
+dengan salinan yang dibuka editor. File diganti secara atomik. Nama workspace
+terakhir disimpan terpisah dari daftar proyek biasa agar favorit tetap utuh.
+
+[`Workspace::open_many`](../crates/gitok-core/src/workspace.rs) membaca induk
+lebih dahulu dan menggabungkan repo berdasarkan path. Kegagalan pada satu
+anggota menjadi `RepoState::Failed` pada barisnya. Operasi dan tab Worktrees
+memakai `root_for` untuk mencari akar pemilik setiap repo. [Ringkasan
+sidebar](../crates/gitok-app/src/app/repositories.rs) dihitung di latar belakang
+bersama status. Tampilan berbagi hasilnya lewat `Arc` sehingga tidak perlu
+menyalin semua perubahan setiap kali menggambar.
+
 ## Perjalanan sebuah tindakan
 
 1. Tombol atau pintasan membuat sebuah `Action` dan memanggil `act`.
@@ -111,7 +129,7 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 
 | Jalur | Tindakan |
 | --- | --- |
-| `Files` | Stage, unstage, discard, commit, amend, undo, ganti branch, submodule, stash, pull, clone, init |
+| `Files` | Stage, unstage, discard, commit, amend, undo, ganti branch, submodule, stash, pull, clone, init, konfigurasi remote |
 | `Remote` | Fetch dan push |
 | `Worktrees` | Membuat dan menghapus worktree |
 | `Message` | Menulis pesan untuk Auto Commit |
@@ -130,8 +148,28 @@ sesuai urutan klik. Jalur dan repo yang berbeda tidak saling menunggu.
 - `Kind::Create` (clone dan init) menunggu semua jalur path tujuannya kosong
   dan tidak saling berjalan dengan operasi lain. Tujuannya belum menjadi proyek
   sampai Git berhasil.
+- `Kind::Config` memerlukan semua jalur repo kosong, termasuk giliran Push All.
+  Auto Fetch yang berjalan di repo itu diminta berhenti. Setelah konfigurasi
+  berubah, push menunggu pembacaan ulang status dan upstream.
 
 Semua aturan bergantung pada `Kind`, bukan pada tindakannya satu per satu.
+
+## Remote dan pilihan Git
+
+[Remotes](../crates/gitok-app/src/app/remotes.rs) menyamarkan URL yang berisi
+kredensial. Saat pengguna menyetujui perubahan atau penghapusan, tindakan
+membawa `RemoteEntry` yang ditinjau. [Core](../crates/gitok-core/src/remote.rs)
+membaca kembali `git remote -v` dan menolak tindakan bila alamat fetch atau
+push sudah berbeda. Pemeriksaan dan penulisan memakai dua proses Git,
+sehingga perubahan bersamaan dari proses lain masih mungkin terjadi.
+
+[Settings](../crates/gitok-app/src/app/preferences.rs) memeriksa program
+pilihan dengan `--version` di latar belakang. Pemeriksaan ini menjalankan file
+yang dipilih pengguna. Path absolut yang berhasil disimpan dipakai oleh
+[pembuat perintah Git](../crates/gitok-core/src/git.rs) untuk semua repo.
+Antrean harus kosong saat pilihan diterapkan. Pull dan Sync menyimpan strategi
+pada saat diminta dan meneruskannya sebagai argumen perintah tanpa mengubah
+konfigurasi Git di disk.
 
 ## Perubahan commit terakhir
 

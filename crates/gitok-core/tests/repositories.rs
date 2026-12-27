@@ -17,10 +17,10 @@ fn git(dir: &Path, args: &[&str]) {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "Tes")
-        .env("GIT_AUTHOR_EMAIL", "tes@example.com")
-        .env("GIT_COMMITTER_NAME", "Tes")
-        .env("GIT_COMMITTER_EMAIL", "tes@example.com")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .output()
         .unwrap();
     assert!(
@@ -39,7 +39,7 @@ fn commit(dir: &Path, file: &str, content: &str) {
 fn repository(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-qb", "main"]);
-    commit(dir, "README.md", "awal\n");
+    commit(dir, "README.md", "initial\n");
 }
 
 /// `app` dengan submodule `libs/auth` (berisi submodule `vendor/core`) dan
@@ -67,7 +67,7 @@ fn project() -> TempDir {
     let app = temp.path().join("app");
     repository(&app);
     add(&app, "auth", "libs/auth");
-    add(&app, "ui", "libs/ui baru");
+    add(&app, "ui", "libs/ui new");
     git(
         &app,
         &["submodule", "update", "-q", "--init", "--recursive"],
@@ -80,7 +80,7 @@ fn repo<'a>(workspace: &'a Workspace, name: &str) -> &'a RepoNode {
         .repos
         .iter()
         .find(|repo| repo.name() == name)
-        .unwrap_or_else(|| panic!("{name} tidak ditemukan"))
+        .unwrap_or_else(|| panic!("{name} not found"))
 }
 
 fn status<'a>(workspace: &'a Workspace, name: &str) -> &'a RepoStatus {
@@ -104,7 +104,7 @@ fn lists_nested_submodules_after_their_parent() {
             ("app".into(), 0),
             ("libs/auth".into(), 1),
             ("vendor/core".into(), 2),
-            ("libs/ui baru".into(), 1),
+            ("libs/ui new".into(), 1),
         ]
     );
     for repo in &workspace.repos {
@@ -118,9 +118,9 @@ fn lists_nested_submodules_after_their_parent() {
 fn submodule_edits_belong_to_the_submodule() {
     let temp = project();
     let auth = temp.path().join("app/libs/auth");
-    fs::write(auth.join("README.md"), "diubah\n").unwrap();
-    fs::write(auth.join("baru.txt"), "baru\n").unwrap();
-    git(&auth, &["add", "baru.txt"]);
+    fs::write(auth.join("README.md"), "modified\n").unwrap();
+    fs::write(auth.join("new.txt"), "new\n").unwrap();
+    git(&auth, &["add", "new.txt"]);
 
     let workspace = Workspace::open(&temp.path().join("app")).unwrap();
     let auth = status(&workspace, "libs/auth");
@@ -135,8 +135,8 @@ fn submodule_edits_belong_to_the_submodule() {
 fn new_submodule_commits_move_the_pointer_in_the_parent() {
     let temp = project();
     let auth = temp.path().join("app/libs/auth");
-    commit(&auth, "satu.txt", "1\n");
-    commit(&auth, "dua.txt", "2\n");
+    commit(&auth, "one.txt", "1\n");
+    commit(&auth, "two.txt", "2\n");
 
     let workspace = Workspace::open(&temp.path().join("app")).unwrap();
     let app = status(&workspace, "app");
@@ -156,30 +156,30 @@ fn new_submodule_commits_move_the_pointer_in_the_parent() {
 fn uninitialized_submodules_are_listed_and_can_be_initialized() {
     let temp = project();
     let app = temp.path().join("app");
-    git(&app, &["submodule", "-q", "deinit", "-f", "libs/ui baru"]);
+    git(&app, &["submodule", "-q", "deinit", "-f", "libs/ui new"]);
 
     let workspace = Workspace::open(&app).unwrap();
-    let ui = repo(&workspace, "libs/ui baru");
+    let ui = repo(&workspace, "libs/ui new");
     assert_eq!(ui.state, RepoState::Uninitialized);
 
     // Clone-nya masih ada di .git/modules, jadi tidak perlu akses remote.
     ui.initialize().unwrap();
     let workspace = Workspace::open(&app).unwrap();
-    assert!(status(&workspace, "libs/ui baru").is_clean());
+    assert!(status(&workspace, "libs/ui new").is_clean());
 }
 
 #[test]
 fn a_broken_submodule_does_not_hide_the_others() {
     let temp = project();
     let app = temp.path().join("app");
-    fs::write(app.join("libs/auth/.git"), "gitdir: tidak/ada\n").unwrap();
+    fs::write(app.join("libs/auth/.git"), "gitdir: does/not/exist\n").unwrap();
 
     let workspace = Workspace::open(&app).unwrap();
     assert!(matches!(
         repo(&workspace, "libs/auth").state,
         RepoState::Failed(_)
     ));
-    assert!(status(&workspace, "libs/ui baru").is_clean());
+    assert!(status(&workspace, "libs/ui new").is_clean());
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn a_plain_folder_is_reported_as_such() {
 #[test]
 fn a_folder_that_is_gone_is_reported_as_such() {
     let temp = TempDir::new().unwrap();
-    let gone = temp.path().join("tidak ada");
+    let gone = temp.path().join("missing");
     assert_eq!(
         Workspace::open(&gone),
         Err(GitError::NoFolder(gone.clone()))
@@ -204,13 +204,13 @@ fn a_folder_that_is_gone_is_reported_as_such() {
 #[test]
 fn update_check_finds_the_highest_release_tag() {
     let temp = TempDir::new().unwrap();
-    let repo = temp.path().join("rilis");
+    let repo = temp.path().join("release");
     repository(&repo);
     let url = repo.to_str().unwrap();
     let version = |text: &str| text.parse::<Version>().unwrap();
 
     assert_eq!(update::check(url, version("0.1.0")), Ok(None));
-    for tag in ["v0.1.0", "v0.9.0", "v0.10.0", "v1.0.0-beta", "lain"] {
+    for tag in ["v0.1.0", "v0.9.0", "v0.10.0", "v1.0.0-beta", "other"] {
         git(&repo, &["tag", tag]);
     }
     assert_eq!(
@@ -218,5 +218,5 @@ fn update_check_finds_the_highest_release_tag() {
         Ok(Some(version("0.10.0")))
     );
     assert_eq!(update::check(url, version("0.10.0")), Ok(None));
-    assert!(update::check("/tidak/ada", version("0.1.0")).is_err());
+    assert!(update::check("/does/not/exist", version("0.1.0")).is_err());
 }

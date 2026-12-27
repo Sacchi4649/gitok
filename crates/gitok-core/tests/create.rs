@@ -10,10 +10,10 @@ use tempfile::TempDir;
 fn init_keeps_existing_files_out_of_the_index() {
     for populated in [false, true] {
         let dir = TempDir::new().unwrap();
-        let folder = dir.path().join("proyek 日本");
+        let folder = dir.path().join("project 日本");
         fs::create_dir(&folder).unwrap();
         if populated {
-            write(&folder, "draft", "belum siap");
+            write(&folder, "draft", "not ready");
         }
         init_repository(&folder).unwrap();
         let repo = Workspace::open(&folder).unwrap();
@@ -23,7 +23,7 @@ fn init_keeps_existing_files_out_of_the_index() {
         assert!(initial.staged.is_empty());
         assert_eq!(initial.unstaged.len(), usize::from(populated));
         if populated {
-            assert_eq!(fs::read(folder.join("draft")).unwrap(), b"belum siap");
+            assert_eq!(fs::read(folder.join("draft")).unwrap(), b"not ready");
         }
     }
 }
@@ -46,11 +46,11 @@ fn init_refuses_existing_repositories_and_broken_git_files() {
 
 #[test]
 fn clone_opens_an_empty_folder_or_creates_a_new_one() {
-    let original = repository(&[("a", b"awal")]);
+    let original = repository(&[("a", b"initial")]);
     let source = real(original.path());
     let parent = TempDir::new().unwrap();
     for existing in [false, true] {
-        let folder = parent.path().join(format!("salinan é {existing}"));
+        let folder = parent.path().join(format!("copy é {existing}"));
         if existing {
             fs::create_dir(&folder).unwrap();
         }
@@ -66,7 +66,7 @@ fn clone_opens_an_empty_folder_or_creates_a_new_one() {
         let cloned = workspace.root().status().unwrap();
         assert_eq!(cloned.branch.oid, status(&source).branch.oid);
         assert_eq!(cloned.branch.upstream.as_deref(), Some("origin/main"));
-        assert_eq!(fs::read(folder.join("a")).unwrap(), b"awal");
+        assert_eq!(fs::read(folder.join("a")).unwrap(), b"initial");
     }
 }
 

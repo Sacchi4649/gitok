@@ -1,4 +1,4 @@
-//! Halaman Projects: favorit dan proyek yang terakhir dibuka.
+//! Halaman Projects: workspace, favorit, dan proyek yang terakhir dibuka.
 //!
 //! Tampil selama belum ada proyek yang terbuka, dan bisa dibuka dari sidebar.
 //! Daftarnya disimpan oleh [`crate::projects`].
@@ -26,7 +26,7 @@ use crate::{
         row_facts, row_hint, row_icon, row_name,
     },
     platform::shortcuts,
-    projects::{Entry, Projects},
+    projects::{Entry, Projects, SavedWorkspace},
     theme,
 };
 
@@ -46,6 +46,7 @@ pub(super) struct Chooser {
 enum Row {
     Group(&'static str, usize),
     Project(Entry),
+    Workspace(SavedWorkspace),
 }
 
 impl Chooser {
@@ -65,12 +66,17 @@ impl Chooser {
         let (favorites, recent) = all.partition::<Vec<_>, _>(|entry| entry.is_favorite);
         let groups = [("Favorites", favorites), ("Recent", recent)];
         let groups = groups.into_iter().filter(|(_, all)| !all.is_empty());
-        groups
-            .flat_map(|(title, all)| {
-                let group = Row::Group(title, all.len());
-                [group].into_iter().chain(all.into_iter().map(Row::Project))
-            })
-            .collect()
+        let workspaces = self.projects.workspaces();
+        let mut rows = Vec::new();
+        if !workspaces.is_empty() {
+            rows.push(Row::Group("Workspaces", workspaces.len()));
+            rows.extend(workspaces.iter().cloned().map(Row::Workspace));
+        }
+        rows.extend(groups.flat_map(|(title, all)| {
+            let group = Row::Group(title, all.len());
+            [group].into_iter().chain(all.into_iter().map(Row::Project))
+        }));
+        rows
     }
 }
 
@@ -79,11 +85,13 @@ impl Gitok {
         self.close_settings(cx);
         self.clear_news();
         self.chooser.is_open = true;
+        self.chooser.projects.refresh_workspaces();
         self.look_for_projects(cx);
         // Supaya tombol panah langsung berpindah di daftarnya.
         let rows = self.chooser.rows();
         let current = rows.iter().position(|row| match row {
             Row::Project(entry) => self.is_open_now(&entry.path),
+            Row::Workspace(saved) => self.project.saved.as_ref() == Some(saved),
             Row::Group(..) => false,
         });
         if let Some(ix) = current {
@@ -141,7 +149,7 @@ impl Gitok {
     }
 
     pub(super) fn is_open_now(&self, path: &Path) -> bool {
-        self.project.root() == Some(path)
+        self.project.saved.is_none() && self.project.root() == Some(path)
     }
 
     pub(super) fn set_favorite(&mut self, path: &Path, is_favorite: bool, cx: &mut Context<Self>) {
@@ -166,6 +174,7 @@ impl Gitok {
         let rows = self.chooser.rows();
         let rows = rows.iter().enumerate().filter_map(|(ix, row)| match row {
             Row::Project(entry) => (!self.chooser.missing.contains(&entry.path)).then_some(ix),
+            Row::Workspace(_) => Some(ix),
             Row::Group(..) => None,
         });
         let rows = rows.collect::<Vec<_>>();
@@ -186,16 +195,20 @@ impl Gitok {
         };
         let open = primary_button("open", "Open folder", true, cx)
             .on_click(cx.listener(|this, _, window, cx| this.choose_folder(None, window, cx)));
-        let actions =
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(open)
-                .children([Mode::Clone, Mode::Init].map(|mode| {
-                    button(mode.label(), mode.label(), true, cx).on_click(
-                        cx.listener(move |this, _, window, cx| this.open_setup(mode, window, cx)),
-                    )
-                }));
+        let actions = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(open)
+            .children([Mode::Clone, Mode::Init].map(|mode| {
+                button(mode.label(), mode.label(), true, cx).on_click(
+                    cx.listener(move |this, _, window, cx| this.open_setup(mode, window, cx)),
+                )
+            }))
+            .child(
+                button("new-workspace", "New workspace…", true, cx).on_click(
+                    cx.listener(|this, _, window, cx| this.edit_workspace(None, window, cx)),
+                ),
+            );
         let close = self.chooser.is_open.then(|| {
             hint(
                 button("close-projects", "Close", true, cx),
@@ -224,11 +237,13 @@ impl Gitok {
                 )
                 .into_any_element();
         }
-        let heading = heading(title)
-            .child(div().flex_1())
-            .child(actions)
-            .children(close);
-        let current = self.project.workspace().map(|all| all.root().path.clone());
+        let heading = heading(title).child(div().flex_1()).children(close);
+        let active = self.project.saved.clone();
+        let current = self
+            .project
+            .root()
+            .filter(|_| active.is_none())
+            .map(Path::to_owned);
         let missing = self.chooser.missing.clone();
         let place = self.chooser.place.clone();
         let owner = cx.entity().downgrade();
@@ -242,6 +257,14 @@ impl Gitok {
                     Row::Group(title, count) => {
                         counted_group(title, *count, None, cx).into_any_element()
                     }
+                    Row::Workspace(saved) => workspace_row(
+                        ix,
+                        saved,
+                        active.as_ref() == Some(saved),
+                        &place,
+                        &owner,
+                        cx,
+                    ),
                     Row::Project(entry) if missing.contains(&entry.path) => {
                         missing_row(ix, entry, &owner, cx)
                     }
@@ -252,6 +275,7 @@ impl Gitok {
                 },
             );
         page.child(heading)
+            .child(div().px_6().pb_2().child(actions))
             .children(self.render_closing(cx))
             .children(self.render_notices(cx))
             .child(div().flex_1().min_h_0().child(list))
@@ -263,6 +287,58 @@ impl Gitok {
 pub(super) fn project_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
+}
+
+fn workspace_row(
+    ix: usize,
+    saved: &SavedWorkspace,
+    is_current: bool,
+    place: &ListPlace,
+    owner: &WeakEntity<Gitok>,
+    cx: &App,
+) -> AnyElement {
+    let (editor, original) = (owner.clone(), saved.clone());
+    let (opener, selected) = (owner.clone(), saved.clone());
+    let mut facts = super::workspaces::repository_count(saved.roots.len());
+    if is_current {
+        facts.push_str("  ·  open now");
+    }
+    let (icon, color) = if is_current {
+        (IconName::Check, cx.theme().info)
+    } else {
+        (IconName::FolderGit2, cx.theme().muted_foreground)
+    };
+    let paths = saved
+        .roots
+        .iter()
+        .map(|path| short_path(path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    open_row(
+        ix,
+        is_current,
+        format!("Open workspace {}, {facts}", saved.name),
+        cx,
+    )
+    .track_focus(&place.rows.of(ix, cx))
+    .child(row_hint(paths))
+    .child(row_icon(icon, color))
+    .child(row_name(saved.name.clone()))
+    .child(row_facts(facts, cx))
+    .child(
+        button("edit-workspace", "Edit…", true, cx).on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            let _ = editor.update(cx, |this, cx| {
+                this.edit_workspace(Some(original.clone()), window, cx)
+            });
+        }),
+    )
+    .on_click(move |_, window, cx| {
+        let _ = opener.update(cx, |this, cx| {
+            this.choose_workspace(selected.clone(), window, cx)
+        });
+    })
+    .into_any_element()
 }
 
 fn project_row(

@@ -1,8 +1,12 @@
 //! Sidebar: merek, repo utama dan semua submodule-nya, dan penanda update.
 
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use gitok_core::{Branch, Drift, RepoKind, RepoNode, RepoState};
+use gitok_core::{Branch, Drift, RepoKind, RepoState, Workspace};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, StatefulInteractiveElement as _, Styled as _, Window,
@@ -31,6 +35,96 @@ use crate::{
     },
     theme,
 };
+
+/// Ringkasan dibuat di latar belakang, sekali per pembacaan. Menggambar
+/// sidebar tidak perlu menyalin semua perubahan dan snapshot file.
+pub(super) struct RepoSummary {
+    path: PathBuf,
+    name: String,
+    depth: usize,
+    pub(super) description: String,
+    state: SummaryState,
+}
+
+enum SummaryState {
+    Ready {
+        sync: Option<String>,
+        changes: usize,
+        warning: bool,
+    },
+    Uninitialized,
+    Failed,
+}
+
+pub(super) fn summarize(workspace: &Workspace) -> Arc<[RepoSummary]> {
+    let mut occurrences = HashMap::new();
+    for repo in workspace
+        .repos
+        .iter()
+        .filter(|repo| repo.kind == RepoKind::Root)
+    {
+        *occurrences.entry(repo.name()).or_insert(0) += 1;
+    }
+    workspace
+        .repos
+        .iter()
+        .map(|repo| {
+            let mut name = repo.name();
+            if repo.kind == RepoKind::Root
+                && occurrences.get(&name).is_some_and(|count| *count > 1)
+                && let Some(parent) = repo.path.parent()
+            {
+                name = format!("{}/{}", project_name(parent), name);
+            }
+            let (state, description) = match &repo.state {
+                RepoState::Ready(status) => {
+                    let changes = status.changed_path_count();
+                    let branch = &status.branch;
+                    let conflicts = status.conflicts.len();
+                    let mut description = format!(
+                        "{}, {} changed {}",
+                        branch_label(branch),
+                        changes,
+                        if changes == 1 { "path" } else { "paths" }
+                    );
+                    if conflicts > 0 {
+                        description.push_str(&format!(", {conflicts} unresolved"));
+                    }
+                    if branch.upstream.is_some() {
+                        description.push_str(&format!(
+                            ", {} to pull, {} to push",
+                            branch.behind, branch.ahead
+                        ));
+                    } else if !branch.has_remote {
+                        description.push_str(", no remote");
+                    } else if !branch.is_detached() {
+                        description
+                            .push_str(&format!(", no upstream, {} to publish", branch.ahead));
+                    }
+                    (
+                        SummaryState::Ready {
+                            sync: sync_label(branch),
+                            changes,
+                            warning: branch.is_detached() || conflicts > 0,
+                        },
+                        description,
+                    )
+                }
+                RepoState::Uninitialized => {
+                    (SummaryState::Uninitialized, "not initialized".to_owned())
+                }
+                RepoState::Failed(error) => (SummaryState::Failed, error.to_string()),
+            };
+            RepoSummary {
+                path: repo.path.clone(),
+                name,
+                depth: repo.depth,
+                description,
+                state,
+            }
+        })
+        .collect()
+}
 
 impl Gitok {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -250,11 +344,7 @@ impl Gitok {
     }
 
     fn render_repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let repos = self
-            .project
-            .workspace()
-            .map(|workspace| workspace.repos.clone())
-            .unwrap_or_default();
+        let repos = self.project.summaries.clone();
         let selected = self.navigation.repo().cloned();
         let owner = cx.entity().downgrade();
         let place = self.repositories_place.clone();
@@ -321,8 +411,17 @@ impl Gitok {
             .text_color(cx.theme().muted_foreground)
             .when_some(path, |this, path| {
                 let glow = Glow::new(cx.theme().muted, cx.theme().secondary_active);
-                let name = project_name(path);
-                let path = short_path(path);
+                let (name, path) = match &self.project.saved {
+                    Some(saved) => (
+                        saved.name.clone(),
+                        format!(
+                            "Workspace {} · {}",
+                            saved.name,
+                            super::workspaces::repository_count(saved.roots.len())
+                        ),
+                    ),
+                    None => (project_name(path), short_path(path)),
+                };
                 let project = ringed(h_flex().id("project"))
                     .h(px(ROW))
                     // Tulisannya, bukan latarnya, yang sejajar dengan yang lain.
@@ -443,48 +542,38 @@ fn brand(cx: &App) -> impl IntoElement {
 
 fn repo_item(
     ix: usize,
-    repo: &RepoNode,
+    repo: &RepoSummary,
     progress: Option<&str>,
     active: bool,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
-    let name = repo.name();
+    let name = repo.name.clone();
     let dim = theme.muted_foreground;
-    let (state, description): (AnyElement, String) = match &repo.state {
-        _ if let Some(progress) = progress => (
-            Spinner::new().xsmall().into_any_element(),
-            progress.to_owned(),
-        ),
-        RepoState::Ready(status) => {
-            let count = status.change_count();
-            let element = h_flex()
-                .gap(px(6.))
-                .when(status.branch.is_detached(), |this| {
-                    this.child(
-                        Icon::new(IconName::TriangleAlert)
-                            .xsmall()
-                            .text_color(theme.warning),
-                    )
-                })
-                .children(sync_label(&status.branch))
-                .when(count > 0, |this| this.child(count.to_string()));
-            (
-                element.into_any_element(),
-                format!("{}, {count} changes", branch_label(&status.branch)),
-            )
-        }
-        RepoState::Uninitialized => (
-            "not initialized".into_any_element(),
-            "not initialized".into(),
-        ),
-        RepoState::Failed(_) => (
-            Icon::new(IconName::CircleAlert)
-                .xsmall()
-                .text_color(theme.danger)
-                .into_any_element(),
-            "could not be read".into(),
-        ),
+    let description = progress.unwrap_or(&repo.description);
+    let state = match &repo.state {
+        _ if progress.is_some() => Spinner::new().xsmall().into_any_element(),
+        SummaryState::Ready {
+            sync,
+            changes,
+            warning,
+        } => h_flex()
+            .gap(px(6.))
+            .when(*warning, |this| {
+                this.child(
+                    Icon::new(IconName::TriangleAlert)
+                        .xsmall()
+                        .text_color(theme.warning),
+                )
+            })
+            .children(sync.clone())
+            .when(*changes > 0, |this| this.child(changes.to_string()))
+            .into_any_element(),
+        SummaryState::Uninitialized => "not initialized".into_any_element(),
+        SummaryState::Failed => Icon::new(IconName::CircleAlert)
+            .xsmall()
+            .text_color(theme.danger)
+            .into_any_element(),
     };
     let glow =
         Glow::new(theme.muted, theme.secondary_active).selected(active.then_some(theme.border));
@@ -502,9 +591,10 @@ fn repo_item(
         .aria_selected(active)
         .child(glow)
         .child(
-            Icon::new(match repo.kind {
-                RepoKind::Root => IconName::FolderGit2,
-                RepoKind::Submodule { .. } => IconName::Package,
+            Icon::new(if repo.depth == 0 {
+                IconName::FolderGit2
+            } else {
+                IconName::Package
             })
             .size(px(14.))
             .text_color(if active { theme.info } else { dim }),

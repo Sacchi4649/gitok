@@ -33,8 +33,8 @@ fn empty_repository() -> TempDir {
     let temp = TempDir::new().unwrap();
     git(temp.path(), &["init", "-qb", "main"]);
     for (key, value) in [
-        ("user.name", "Tes"),
-        ("user.email", "tes@example.com"),
+        ("user.name", "Test"),
+        ("user.email", "test@example.com"),
         ("commit.gpgsign", "false"),
         ("core.hooksPath", ".git/hooks"),
         ("core.autocrlf", "false"),
@@ -50,7 +50,7 @@ fn repository(files: &[(&str, &str)]) -> TempDir {
         write(temp.path(), name, content);
     }
     git(temp.path(), &["add", "-A"]);
-    git(temp.path(), &["commit", "-qm", "awal"]);
+    git(temp.path(), &["commit", "-qm", "initial"]);
     temp
 }
 
@@ -80,19 +80,19 @@ fn names(changes: &[Change]) -> Vec<(&str, ChangeKind)> {
 fn patch(dir: &Path, area: Area, change: &Change) -> String {
     match diff(dir, area, change).unwrap() {
         Diff::Patch(patch) => patch,
-        Diff::TooLarge => panic!("terlalu besar"),
+        Diff::TooLarge => panic!("too large"),
     }
 }
 
 #[test]
 fn only_the_chosen_files_are_staged_and_unstaged() {
-    let temp = repository(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("hapus.txt", "h\n")]);
+    let temp = repository(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("remove.txt", "h\n")]);
     let dir = temp.path();
-    write(dir, "a.txt", "ubah\n");
-    write(dir, "b.txt", "ubah\n");
-    fs::remove_file(dir.join("hapus.txt")).unwrap();
+    write(dir, "a.txt", "edit\n");
+    write(dir, "b.txt", "edit\n");
+    fs::remove_file(dir.join("remove.txt")).unwrap();
     for name in ODD_NAMES {
-        write(dir, name, "baru\n");
+        write(dir, name, "new\n");
     }
 
     let chosen = status(dir)
@@ -112,7 +112,7 @@ fn only_the_chosen_files_are_staged_and_unstaged() {
         ]
     );
 
-    // Sebagai pola, nama ini juga cocok dengan `hapus.txt`.
+    // Sebagai pola, nama ini juga cocok dengan `remove.txt`.
     let pattern = after
         .staged
         .iter()
@@ -121,26 +121,26 @@ fn only_the_chosen_files_are_staged_and_unstaged() {
     unstage(dir, std::slice::from_ref(pattern)).unwrap();
     let after = status(dir);
     assert_eq!(after.staged.len(), chosen.len() - 1);
-    assert!(names(&after.staged).contains(&("hapus.txt", ChangeKind::Deleted)));
+    assert!(names(&after.staged).contains(&("remove.txt", ChangeKind::Deleted)));
 
     // Tanpa pilihan, tidak ada yang berubah.
     unstage(dir, &[]).unwrap();
     assert_eq!(status(dir), after);
     unstage(dir, &after.staged).unwrap();
     assert_eq!(status(dir).staged, []);
-    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "ubah\n");
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "edit\n");
 }
 
 #[test]
 fn unstaging_a_rename_restores_both_sides() {
-    let temp = repository(&[("lama.txt", "satu\ndua\ntiga\n")]);
+    let temp = repository(&[("old.txt", "one\ntwo\nthree\n")]);
     let dir = temp.path();
-    git(dir, &["mv", "lama.txt", "baru.txt"]);
+    git(dir, &["mv", "old.txt", "new.txt"]);
 
     let staged = status(dir).staged;
-    assert_eq!(names(&staged), [("baru.txt", ChangeKind::Renamed)]);
+    assert_eq!(names(&staged), [("new.txt", ChangeKind::Renamed)]);
     let text = patch(dir, Area::Staged, &staged[0]);
-    assert!(text.contains("rename from lama.txt"), "{text}");
+    assert!(text.contains("rename from old.txt"), "{text}");
 
     unstage(dir, &staged).unwrap();
     let after = status(dir);
@@ -148,8 +148,8 @@ fn unstaging_a_rename_restores_both_sides() {
     assert_eq!(
         names(&after.unstaged),
         [
-            ("baru.txt", ChangeKind::Untracked),
-            ("lama.txt", ChangeKind::Deleted)
+            ("new.txt", ChangeKind::Untracked),
+            ("old.txt", ChangeKind::Deleted)
         ]
     );
     stage(dir, &after.unstaged).unwrap();
@@ -172,7 +172,7 @@ fn the_first_commit_can_be_prepared_undone_and_made() {
 
     stage(dir, &status(dir).unstaged).unwrap();
     // Baris berawalan `#` adalah bagian pesan, bukan komentar editor.
-    let message = "Judul é\n\n# bukan komentar\nBaris \"kedua\"";
+    let message = "Title é\n\n# not a comment\nLine \"second\"";
     let hash = commit(dir, message).unwrap();
     assert!(status(dir).is_clean());
     assert_eq!(git(dir, &["log", "-1", "--format=%B"]).trim(), message);
@@ -188,15 +188,15 @@ fn a_refused_commit_explains_why_and_keeps_the_staged_files() {
         Err(GitError::Failed(message)) => message,
         other => panic!("{other:?}"),
     };
-    assert!(reason(commit(dir, "kosong")).contains("nothing to commit"));
+    assert!(reason(commit(dir, "empty")).contains("nothing to commit"));
 
-    write(dir, "a.txt", "ubah\n");
+    write(dir, "a.txt", "edit\n");
     stage(dir, &status(dir).unstaged).unwrap();
     assert!(reason(commit(dir, "  \n")).contains("empty commit message"));
 
     let pre_commit = dir.join(".git/hooks/pre-commit");
-    hook(&pre_commit, "echo 'lint gagal'\nexit 1");
-    assert_eq!(reason(commit(dir, "ditolak")), "lint gagal");
+    hook(&pre_commit, "echo 'lint failed'\nexit 1");
+    assert_eq!(reason(commit(dir, "rejected")), "lint failed");
     fs::remove_file(pre_commit).unwrap();
     assert_eq!(status(dir).staged.len(), 1);
     commit(dir, "ok").unwrap();
@@ -207,19 +207,19 @@ fn a_refused_commit_explains_why_and_keeps_the_staged_files() {
 fn hooks_may_still_complete_the_commit() {
     let temp = repository(&[("a.txt", "a\n")]);
     let dir = temp.path();
-    write(dir, "a.txt", "ubah\n");
+    write(dir, "a.txt", "edit\n");
     stage(dir, &status(dir).unstaged).unwrap();
     let hooks = dir.join(".git/hooks");
     hook(
         &hooks.join("pre-commit"),
-        "echo rapi >> a.txt; git add a.txt",
+        "echo formatted >> a.txt; git add a.txt",
     );
     hook(
         &hooks.join("commit-msg"),
         "echo 'Reviewed-by: hook' >> \"$1\"",
     );
-    commit(dir, "pesan").unwrap();
-    assert_eq!(git(dir, &["show", "HEAD:a.txt"]), "ubah\nrapi\n");
+    commit(dir, "message").unwrap();
+    assert_eq!(git(dir, &["show", "HEAD:a.txt"]), "edit\nformatted\n");
     let message = git(dir, &["log", "-1", "--format=%B"]);
     assert!(message.contains("Reviewed-by: hook"), "{message}");
     assert!(status(dir).is_clean());
@@ -227,7 +227,7 @@ fn hooks_may_still_complete_the_commit() {
 
 #[test]
 fn each_area_shows_its_own_difference() {
-    let temp = repository(&[("a.txt", "satu\ndua\n")]);
+    let temp = repository(&[("a.txt", "one\ntwo\n")]);
     let dir = temp.path();
     // Konfigurasi yang mengubah bentuk patch tidak boleh berpengaruh.
     for (key, value) in [
@@ -239,17 +239,17 @@ fn each_area_shows_its_own_difference() {
     ] {
         git(dir, &["config", key, value]);
     }
-    write(dir, "a.txt", "satu\nstage\n");
+    write(dir, "a.txt", "one\nstage\n");
     stage(dir, &status(dir).unstaged).unwrap();
-    write(dir, "a.txt", "satu\nkerja\n");
-    write(dir, "sub/é baru.txt", "isi\n");
-    write(dir, "kosong", "");
-    write(dir, "biner", [0, 159, 146, 150]);
+    write(dir, "a.txt", "one\nwork\n");
+    write(dir, "sub/é new.txt", "content\n");
+    write(dir, "empty", "");
+    write(dir, "binary", [0, 159, 146, 150]);
 
     let status = status(dir);
     let staged = patch(dir, Area::Staged, &status.staged[0]);
     assert!(staged.contains("--- a/a.txt\n+++ b/a.txt\n"), "{staged}");
-    assert!(staged.contains("\n-dua\n+stage\n"), "{staged}");
+    assert!(staged.contains("\n-two\n+stage\n"), "{staged}");
     let find = |name: &str| {
         status
             .unstaged
@@ -258,26 +258,22 @@ fn each_area_shows_its_own_difference() {
             .unwrap()
     };
     let unstaged = patch(dir, Area::Unstaged, find("a.txt"));
-    assert!(unstaged.contains("\n-stage\n+kerja\n"), "{unstaged}");
-    let new = patch(dir, Area::Unstaged, find("sub/é baru.txt"));
-    assert!(new.contains("+++ b/sub/é baru.txt"), "{new}");
-    assert!(new.ends_with("+isi\n"), "{new}");
-    assert!(patch(dir, Area::Unstaged, find("kosong")).contains("new file mode"));
-    assert!(patch(dir, Area::Unstaged, find("biner")).contains("Binary files"));
+    assert!(unstaged.contains("\n-stage\n+work\n"), "{unstaged}");
+    let new = patch(dir, Area::Unstaged, find("sub/é new.txt"));
+    assert!(new.contains("+++ b/sub/é new.txt"), "{new}");
+    assert!(new.ends_with("+content\n"), "{new}");
+    assert!(patch(dir, Area::Unstaged, find("empty")).contains("new file mode"));
+    assert!(patch(dir, Area::Unstaged, find("binary")).contains("Binary files"));
 
-    fs::remove_file(dir.join("kosong")).unwrap();
-    assert!(diff(dir, Area::Unstaged, find("kosong")).is_err());
+    fs::remove_file(dir.join("empty")).unwrap();
+    assert!(diff(dir, Area::Unstaged, find("empty")).is_err());
 }
 
 #[test]
 fn a_huge_difference_is_not_loaded() {
     let temp = repository(&[("a.txt", "a\n")]);
     let dir = temp.path();
-    write(
-        dir,
-        "besar.txt",
-        "baris yang cukup panjang\n".repeat(400_000),
-    );
+    write(dir, "big.txt", "a sufficiently long line\n".repeat(400_000));
     let status = status(dir);
     assert_eq!(
         diff(dir, Area::Unstaged, &status.unstaged[0]).unwrap(),
@@ -287,18 +283,18 @@ fn a_huge_difference_is_not_loaded() {
 
 #[test]
 fn a_conflict_is_shown_against_this_branch_and_resolved_by_staging() {
-    let temp = repository(&[("a.txt", "awal\n"), ("b.txt", "awal\n")]);
+    let temp = repository(&[("a.txt", "initial\n"), ("b.txt", "initial\n")]);
     let dir = temp.path();
-    git(dir, &["switch", "-qc", "lain"]);
-    write(dir, "a.txt", "dari lain\n");
-    git(dir, &["commit", "-qam", "lain"]);
+    git(dir, &["switch", "-qc", "other"]);
+    write(dir, "a.txt", "from other\n");
+    git(dir, &["commit", "-qam", "other"]);
     git(dir, &["switch", "-q", "main"]);
-    write(dir, "a.txt", "dari main\n");
+    write(dir, "a.txt", "from main\n");
     git(dir, &["commit", "-qam", "main"]);
     let merge = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["merge", "-q", "lain"])
+        .args(["merge", "-q", "other"])
         .output()
         .unwrap();
     assert!(!merge.status.success());
@@ -307,16 +303,16 @@ fn a_conflict_is_shown_against_this_branch_and_resolved_by_staging() {
     assert_eq!(names(&conflicts), [("a.txt", ChangeKind::Conflicted)]);
     let text = patch(dir, Area::Conflicts, &conflicts[0]);
     assert!(text.starts_with("diff --git a/a.txt b/a.txt\n"), "{text}");
-    assert!(text.contains("+dari lain\n"), "{text}");
+    assert!(text.contains("+from other\n"), "{text}");
 
     let refused = stage(dir, &conflicts).unwrap_err().to_string();
     assert!(refused.contains("still has conflict markers"), "{refused}");
     assert_eq!(status(dir).conflicts, conflicts);
 
-    write(dir, "a.txt", "gabungan\n");
+    write(dir, "a.txt", "merged\n");
     stage(dir, &conflicts).unwrap();
     assert_eq!(status(dir).conflicts, []);
-    commit(dir, "gabung").unwrap();
+    commit(dir, "merge").unwrap();
     assert_eq!(
         git(dir, &["log", "-1", "--format=%P"])
             .split_whitespace()
@@ -329,7 +325,7 @@ fn a_conflict_is_shown_against_this_branch_and_resolved_by_staging() {
 fn thousands_of_files_are_staged_at_once() {
     let temp = empty_repository();
     let dir = temp.path();
-    let folder = "folder-dengan-nama-yang-panjang-sekali/".repeat(4);
+    let folder = "folder-with-a-very-long-name/".repeat(4);
     for index in 0..5_000 {
         write(dir, &format!("{folder}{index}.txt"), "");
     }
@@ -357,11 +353,11 @@ fn a_submodule_commit_is_recorded_by_staging_its_pointer() {
     );
     git(dir, &["commit", "-qm", "submodule"]);
     let submodule = dir.join("libs/a");
-    git(&submodule, &["config", "user.name", "Tes"]);
-    git(&submodule, &["config", "user.email", "tes@example.com"]);
+    git(&submodule, &["config", "user.name", "Test"]);
+    git(&submodule, &["config", "user.email", "test@example.com"]);
     git(&submodule, &["config", "commit.gpgsign", "false"]);
 
-    write(&submodule, "a.txt", "ubah\n");
+    write(&submodule, "a.txt", "edit\n");
     let changes = Workspace::open(dir)
         .unwrap()
         .find(&common::real(&submodule))
@@ -371,13 +367,13 @@ fn a_submodule_commit_is_recorded_by_staging_its_pointer() {
         .unstaged
         .clone();
     stage(&submodule, &changes).unwrap();
-    commit(&submodule, "di submodule").unwrap();
+    commit(&submodule, "in submodule").unwrap();
 
     let pointer = status(dir).unstaged;
     assert_eq!(names(&pointer), [("libs/a", ChangeKind::Modified)]);
     assert!(pointer[0].is_submodule);
     stage(dir, &pointer).unwrap();
-    commit(dir, "catat submodule").unwrap();
+    commit(dir, "record submodule").unwrap();
     let workspace = Workspace::open(dir).unwrap();
     assert!(workspace.root().status().unwrap().is_clean());
     assert_eq!(workspace.repos[1].drift, None);

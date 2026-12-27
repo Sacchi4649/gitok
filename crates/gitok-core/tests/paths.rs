@@ -21,28 +21,29 @@ fn root(folder: &Path) -> PathBuf {
 fn patch(dir: &Path, change: &Change) -> String {
     match diff(dir, Area::Unstaged, change).unwrap() {
         Diff::Patch(patch) => patch,
-        Diff::TooLarge => panic!("terlalu besar"),
+        Diff::TooLarge => panic!("too large"),
     }
 }
 
 #[test]
 fn unusual_names_survive_every_step() {
     // Lebih panjang dari batas lama Windows, yaitu 260 karakter.
-    let long = format!("{}/berkas.txt", ["folder yang panjang"; 14].join("/"));
+    let long = format!("{}/file.txt", ["a very long folder name"; 14].join("/"));
+    assert!(long.len() > 260);
     let mut names = vec![
         long.as_str(),
         "日本語/ملف 🦀.txt",
         // `é` sebagai satu karakter.
         "caf\u{e9}.txt",
-        "titik..dua",
-        " spasi di depan",
+        "dot..two",
+        " leading space",
     ];
     names.extend(ODD_NAMES);
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let dir = temp.path();
     git(dir, &["config", "core.longpaths", "true"]);
     for name in &names {
-        write(dir, name, "satu\n");
+        write(dir, name, "one\n");
     }
 
     let shown = status(dir).unstaged;
@@ -52,7 +53,7 @@ fn unusual_names_survive_every_step() {
     expected.sort();
     assert_eq!(found, expected);
     for change in &shown {
-        assert!(patch(dir, change).ends_with("+satu\n"), "{change:?}");
+        assert!(patch(dir, change).ends_with("+one\n"), "{change:?}");
     }
 
     stage(dir, &shown).unwrap();
@@ -61,60 +62,60 @@ fn unusual_names_survive_every_step() {
     unstage(dir, &staged[..1]).unwrap();
     assert_eq!(status(dir).unstaged.len(), 1);
     stage(dir, &status(dir).unstaged).unwrap();
-    commit(dir, "nama").unwrap();
+    commit(dir, "name").unwrap();
     let commit = &log(dir, 1).unwrap().commits[0];
     assert_eq!(details(dir, commit).unwrap().changes.len(), names.len());
 
     for name in &names {
-        write(dir, name, "dua\n");
+        write(dir, name, "two\n");
     }
     discard(dir, &status(dir).unstaged, &NoTrash).unwrap();
     for name in &names {
-        assert_eq!(fs::read(dir.join(name)).unwrap(), b"satu\n", "{name}");
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"one\n", "{name}");
     }
     assert!(status(dir).is_clean());
 }
 
 #[test]
 fn renaming_only_the_letter_case_keeps_the_file() {
-    let temp = repository(&[("nama.txt", b"awal\n")]);
+    let temp = repository(&[("name.txt", b"initial\n")]);
     let dir = temp.path();
-    git(dir, &["mv", "nama.txt", "NAMA.txt"]);
-    write(dir, "NAMA.txt", "awal\nubah\n");
+    git(dir, &["mv", "name.txt", "NAME.txt"]);
+    write(dir, "NAME.txt", "initial\nedit\n");
 
     let change = status(dir).staged.remove(0);
     assert_eq!(change.kind, ChangeKind::Renamed);
-    assert_eq!(change.path, Path::new("NAMA.txt"));
-    assert_eq!(change.original.as_deref(), Some(Path::new("nama.txt")));
+    assert_eq!(change.path, Path::new("NAME.txt"));
+    assert_eq!(change.original.as_deref(), Some(Path::new("name.txt")));
     unstage(dir, &[change]).unwrap();
-    assert_eq!(fs::read(dir.join("NAMA.txt")).unwrap(), b"awal\nubah\n");
+    assert_eq!(fs::read(dir.join("NAME.txt")).unwrap(), b"initial\nedit\n");
     stage(dir, &status(dir).unstaged).unwrap();
-    commit(dir, "ganti").unwrap();
+    commit(dir, "replace").unwrap();
     assert!(status(dir).is_clean());
-    assert_eq!(fs::read(dir.join("NAMA.txt")).unwrap(), b"awal\nubah\n");
+    assert_eq!(fs::read(dir.join("NAME.txt")).unwrap(), b"initial\nedit\n");
 }
 
 #[test]
 fn a_project_is_the_same_however_it_is_opened() {
     let remotes = Remotes::new(&["app", "sub"]);
     let (sub, _) = remotes.pair("sub");
-    let app = remotes.clone("app", "Proyek Utama");
+    let app = remotes.clone("app", "Main Project");
     git(
         &app,
         &["submodule", "-q", "add", sub.to_str().unwrap(), "libs/sub"],
     );
-    git(&app, &["commit", "-qm", "awal"]);
+    git(&app, &["commit", "-qm", "initial"]);
     let submodule = app.join("libs/sub");
 
     let mut routes = vec![app.clone(), app.join("libs"), app.join("libs/..")];
     #[cfg(unix)]
     {
-        let link = remotes.path().join("tautan");
+        let link = remotes.path().join("link");
         std::os::unix::fs::symlink(&app, &link).unwrap();
         routes.extend([link.join("libs"), link]);
     }
     // Hanya di sistem file yang tidak membedakan huruf besar dan kecil.
-    let lower = remotes.path().join("proyek utama");
+    let lower = remotes.path().join("main project");
     if lower.exists() {
         routes.push(lower);
     }
@@ -129,17 +130,17 @@ fn a_project_is_the_same_however_it_is_opened() {
 
 #[test]
 fn worktrees_of_one_repository_are_told_apart() {
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let main = real(temp.path());
     let folders = tempfile::TempDir::new().unwrap();
     // Dibaca per baris, yang kedua akan disangka folder yang pertama.
     let names = if cfg!(windows) {
-        ["dua", "dua baris"]
+        ["two", "two lines"]
     } else {
-        ["dua", "dua\nbaris"]
+        ["two", "two\nlines"]
     };
     let paths = names.map(|name| real(folders.path()).join(name));
-    for (path, branch) in paths.iter().zip(["satu", "dua"]) {
+    for (path, branch) in paths.iter().zip(["one", "two"]) {
         add_worktree(&main, path, branch).unwrap();
     }
 
@@ -157,9 +158,9 @@ fn worktrees_of_one_repository_are_told_apart() {
     // Didaftarkan dari terminal lewat symlink: tetap folder yang sama.
     #[cfg(unix)]
     {
-        let link = real(folders.path()).join("tautan");
+        let link = real(folders.path()).join("link");
         std::os::unix::fs::symlink(folders.path(), &link).unwrap();
-        let path = link.join("tiga");
+        let path = link.join("via-link");
         git(
             &main,
             &[
@@ -167,18 +168,18 @@ fn worktrees_of_one_repository_are_told_apart() {
                 "add",
                 "-q",
                 "-b",
-                "tiga",
+                "three",
                 path.to_str().unwrap(),
             ],
         );
         let listed = worktrees(&main, &main).unwrap().entries.pop().unwrap();
-        assert_eq!(listed.path, real(folders.path()).join("tiga"));
+        assert_eq!(listed.path, real(folders.path()).join("via-link"));
         assert_eq!(root(&path), listed.path);
     }
 
     // Yang diubah hanya worktree yang dipilih.
-    save(&paths[0], "a.txt", "ubah\n");
-    assert_eq!(fs::read(main.join("a.txt")).unwrap(), b"awal\n");
+    save(&paths[0], "a.txt", "edit\n");
+    assert_eq!(fs::read(main.join("a.txt")).unwrap(), b"initial\n");
     remove_worktree(&main, &all[2].path).unwrap();
     assert!(!paths[1].exists() && paths[0].join("a.txt").exists());
 }
@@ -186,9 +187,9 @@ fn worktrees_of_one_repository_are_told_apart() {
 #[cfg(unix)]
 #[test]
 fn new_symlinks_show_where_they_point() {
-    let temp = repository(&[("folder/a.txt", b"awal\n")]);
+    let temp = repository(&[("folder/a.txt", b"initial\n")]);
     let dir = temp.path();
-    for (name, target) in [("ke-folder", "folder"), ("menggantung", "tidak/ada")] {
+    for (name, target) in [("to-folder", "folder"), ("dangling", "does/not/exist")] {
         std::os::unix::fs::symlink(target, dir.join(name)).unwrap();
         let shown = status(dir).unstaged;
         let change = shown.iter().find(|change| change.path == Path::new(name));

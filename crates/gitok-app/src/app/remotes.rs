@@ -1,0 +1,301 @@
+//! Tab Remotes. Tindakan ubah dan hapus membawa alamat yang dilihat pengguna,
+//! supaya tidak menimpa perubahan dari terminal saat menunggu persetujuan.
+
+use gitok_core::{RemoteEntry, RepoNode, repository_url};
+use gpui_kit::{
+    AnyElement, App, Context, Focusable as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    assets::IconName,
+    component::{ActiveTheme as _, h_flex, input::Input, v_flex},
+    div,
+    prelude::FluentBuilder as _,
+};
+
+use super::{
+    Gitok,
+    dialog::Question,
+    listing::Listing,
+    navigation::Page,
+    operations::typed,
+    queue::{Action, Kind},
+};
+use crate::{
+    components::{self, blank, button, hint, icon_button, primary_button, row_hint},
+    theme,
+};
+
+/// Remote lama bisa berisi kata sandi atau token. Jangan teruskan alamat itu
+/// ke label, tooltip, dialog konfirmasi, maupun isian untuk mengubahnya.
+fn visible(url: &str) -> &str {
+    if url.contains("://") && repository_url(url).is_err() {
+        "Address hidden"
+    } else {
+        url
+    }
+}
+
+fn addresses(remote: &RemoteEntry) -> String {
+    let mut text = format!("{} → {}", remote.name, visible(&remote.fetch));
+    if let Some(push) = &remote.push {
+        for url in push.lines() {
+            text.push_str(&format!("\nPush → {}", visible(url)));
+        }
+    }
+    text
+}
+
+impl Gitok {
+    fn new_remote(&self, cx: &App) -> Action {
+        let url = typed(&self.remote_url, cx);
+        match &self.remote_editing {
+            Some(remote) => Action::SetRemoteUrl {
+                remote: remote.clone(),
+                url,
+            },
+            None => Action::AddRemote {
+                name: typed(&self.remote_name, cx),
+                url,
+            },
+        }
+    }
+
+    pub(super) fn save_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.navigation.repo().cloned() else {
+            return;
+        };
+        if self.navigation.page() != Page::Remotes || self.is_covered() {
+            return;
+        }
+        let action = self.new_remote(cx);
+        if let Action::SetRemoteUrl { remote, url } = &action
+            && self.refusal_of(&repo, &action).is_none()
+        {
+            if let Err(error) = repository_url(url) {
+                self.notice = Some(error.to_string().into());
+                cx.notify();
+                return;
+            }
+            let question = Question {
+                title: format!("Change the address of {}?", remote.name),
+                description: format!(
+                    "Current address\n{}\n\nNew address\n{url}\n\nBranches will keep tracking this remote. Separate push addresses stay unchanged.",
+                    visible(&remote.fetch)
+                ),
+                button: "Change address",
+            };
+            self.confirm(question, repo, action, window, cx);
+        } else {
+            self.act(repo, action, window, cx);
+        }
+    }
+
+    pub(super) fn edit_remote(
+        &mut self,
+        remote: &RemoteEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_editing = Some(remote.clone());
+        let url = visible(&remote.fetch);
+        let url = if url == remote.fetch {
+            url.to_owned()
+        } else {
+            String::new()
+        };
+        self.remote_url
+            .update(cx, |input, cx| input.set_value(url, window, cx));
+        window.focus(&self.remote_url.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn confirm_remote_removal(
+        &self,
+        remote: &RemoteEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.navigation.repo().cloned() else {
+            return;
+        };
+        let question = Question {
+            title: "Remove this remote?".into(),
+            description: format!(
+                "{}\n\nGit will remove its remote-tracking branches and unset their upstream links. Local branches, files and the server repository stay intact.",
+                addresses(remote)
+            ),
+            button: "Remove",
+        };
+        self.confirm(
+            question,
+            repo,
+            Action::RemoveRemote(remote.clone()),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn render_remotes(&self, repo: &RepoNode, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.navigation.tab();
+        let all = match &tab.listing {
+            Some(Ok(Listing::Remotes(all))) => all.clone(),
+            Some(Err(error)) => return blank(error.to_string(), cx).into_any_element(),
+            _ => return div().into_any_element(),
+        };
+        let blocked = self.refusal(&repo.path, Kind::Config);
+        let busy = self.operations.is_doing(&repo.path, Kind::Config);
+        let editing = self.remote_editing.as_ref();
+        let refusal = self.refusal_of(&repo.path, &self.new_remote(cx));
+        let label = if editing.is_some() {
+            "Change address…"
+        } else {
+            "Add remote"
+        };
+        let save = primary_button("save-remote", label, refusal.is_none(), cx)
+            .when(refusal.is_none(), |this| {
+                this.on_click(cx.listener(|this, _, window, cx| this.save_remote(window, cx)))
+            });
+        let name = match editing {
+            Some(remote) => {
+                let cancel = button("cancel-remote", "Cancel", !busy, cx).when(!busy, |item| {
+                    item.on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_edit_remote(window, cx)),
+                    )
+                });
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Editing {}", remote.name)),
+                    )
+                    .child(cancel)
+            }
+            None => h_flex().child(
+                Input::new(&self.remote_name)
+                    .disabled(busy)
+                    .text_sm()
+                    .aria_label("Remote name"),
+            ),
+        };
+        let owner = cx.entity().downgrade();
+        let list = if all.is_empty() {
+            blank("No remotes yet. Add one to publish, pull, or push.", cx).into_any_element()
+        } else {
+            components::list(
+                "remotes",
+                all.len(),
+                &tab.listing_place.scroll,
+                move |ix, cx| render_row(ix, &all[ix], blocked.is_some(), &owner, cx),
+            )
+        };
+        v_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .flex_none()
+                    .px_6()
+                    .pb_2()
+                    .gap_1()
+                    .text_sm()
+                    .child(name)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.remote_url)
+                                        .disabled(busy)
+                                        .text_sm()
+                                        .aria_label("Remote address"),
+                                ),
+                            )
+                            .child(hint(
+                                save,
+                                refusal.unwrap_or("Save this address in the local repository"),
+                            )),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(list))
+            .into_any_element()
+    }
+
+    pub(super) fn cancel_edit_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_editing = None;
+        for input in [&self.remote_name, &self.remote_url] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+}
+
+fn render_row(
+    ix: usize,
+    remote: &RemoteEntry,
+    busy: bool,
+    owner: &WeakEntity<Gitok>,
+    cx: &App,
+) -> AnyElement {
+    let mut row = components::row(ix, cx)
+        .child(row_hint(addresses(remote)))
+        .child(components::row_icon(
+            IconName::Cloud,
+            cx.theme().muted_foreground,
+        ))
+        .child(
+            components::row_name(remote.name.clone())
+                .flex_shrink(1.)
+                .min_w_0(),
+        )
+        .child(components::row_facts(visible(&remote.fetch).to_owned(), cx));
+    if let Some(push) = &remote.push {
+        let urls = push.lines().map(visible).collect::<Vec<_>>().join(", ");
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(theme::SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Push → {urls}")),
+        );
+    }
+    if busy {
+        return row.into_any_element();
+    }
+    let (changer, changed) = (owner.clone(), remote.clone());
+    let (remover, removed) = (owner.clone(), remote.clone());
+    row.child(
+        button("edit-remote", "Edit", true, cx).on_click(move |_, window, cx| {
+            let _ = changer.update(cx, |this, cx| this.edit_remote(&changed, window, cx));
+        }),
+    )
+    .child(
+        icon_button("remove-remote", IconName::Trash, "Remove this remote", cx).on_click(
+            move |_, window, cx| {
+                let _ = remover.update(cx, |this, cx| {
+                    this.confirm_remote_removal(&removed, window, cx)
+                });
+            },
+        ),
+    )
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_credentials_are_hidden_in_both_directions() {
+        let entry = RemoteEntry {
+            name: "origin".into(),
+            fetch: "https://user:secret@host/x".into(),
+            push: Some("https://host/x?token=secret\ngit@host:x.git".into()),
+        };
+        let text = addresses(&entry);
+        assert!(!text.contains("secret"));
+        assert!(text.contains("git@host:x.git"));
+    }
+}

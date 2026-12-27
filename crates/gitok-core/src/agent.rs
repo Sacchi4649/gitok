@@ -277,7 +277,7 @@ mod tests {
                 "\u{1b}[0m\u{1b}[91m\u{1b}[1mAdd\u{1b}[0m a greeting",
                 "Add a greeting",
             ),
-            ("\u{1b}]0;judul\u{7}Add\u{1b}]8;;x\u{1b}\\ é", "Add é"),
+            ("\u{1b}]0;title\u{7}Add\u{1b}]8;;x\u{1b}\\ é", "Add é"),
             ("```\nAdd a greeting\n```\n", "Add a greeting"),
             (
                 "```text\nAdd a greeting\n\nBody.\n```",

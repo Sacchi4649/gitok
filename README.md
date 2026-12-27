@@ -1,8 +1,8 @@
 # Gitok
 
-Git client desktop untuk proyek dengan banyak submodule, ditulis dengan Rust dan
-[GPUI](https://github.com/zed-industries/gpui). Buka satu proyek, dan semua
-submodule-nya langsung terlihat di sidebar beserta jumlah perubahannya.
+Git client desktop untuk repo independen dan proyek dengan banyak submodule,
+ditulis dengan Rust dan [GPUI](https://github.com/zed-industries/gpui). Buka
+satu proyek atau gabungkan beberapa repo dalam workspace bernama.
 
 Yang sudah bisa dilakukan:
 
@@ -36,7 +36,8 @@ cd gitok
 cargo run -p gitok-app -- /path/ke/proyek
 ```
 
-Tanpa path, Gitok membuka proyek terakhir. Bila belum ada, pilih lewat **Open folder**.
+Tanpa path, Gitok membuka proyek atau workspace terakhir sesuai pengaturan
+**Settings → Start with**. Bila belum ada, pilih lewat **Open folder**.
 Untuk berpindah proyek di jendela yang sama, klik nama proyek di kiri bawah atau
 seret folder ke jendela. Selama jendela terbuka, Gitok mengingat repo yang dipilih
 di tiap proyek dan draf pesan commit di tiap repo.
@@ -44,6 +45,28 @@ di tiap proyek dan draf pesan commit di tiap repo.
 Di macOS, `./build-app.sh` membuat `Gitok Dev.app` yang bisa dibuka dari Finder.
 
 Build lokal selalu bernama **Gitok Dev** dan terpisah dari Gitok yang terpasang.
+
+## Workspace untuk beberapa repo
+
+1. Buka **Projects → New workspace…** dan beri nama workspace.
+2. Klik **Add repositories…** untuk memilih folder repo. Gitok juga mengenali
+   subfolder di dalam repo. Untuk mencari beberapa repo sekaligus, klik
+   **Scan folder…** lalu centang hasil yang ingin disertakan.
+3. Pilih **Save and open**. Untuk mengubah nama atau anggota, pilih **Edit…**
+   pada baris workspace di **Projects**. Melepas centang tetap menyimpan
+   folder dan seluruh riwayat Git di disk.
+
+Pemindaian berhenti di setiap repo yang ditemukan dan melewati symlink anak.
+Gunakan **Add repositories…** untuk repo independen di dalam repo lain.
+Submodule terbuka bersama induknya dan hanya muncul sekali. Repo yang hilang
+ditandai tanpa menutup repo lain.
+
+Angka di sidebar menunjukkan jumlah path yang berubah, termasuk file yang
+sebagian sudah di-stage. Setiap path dihitung sekali. **↓** menunjukkan commit
+yang perlu di-pull dan **↑** commit yang perlu di-push berdasarkan data lokal
+terakhir. Arahkan penunjuk ke baris untuk melihat branch, path, dan rincian.
+Gunakan **Fetch** untuk memperbarui data remote. **Push all** saat ini hanya
+tersedia untuk satu proyek beserta submodule-nya.
 
 ## Clone dan repo baru
 
@@ -58,6 +81,25 @@ Clone hanya berjalan ke folder kosong atau folder baru. Folder yang sudah berisi
 file tidak diubah; pilih folder atau nama lain. Clone yang berjalan bisa
 dibatalkan. **Initialize** tidak men-stage atau commit file yang sudah ada.
 Setelah selesai, repo dibuka dan masuk daftar **Projects**.
+
+## Remote dan strategi pull
+
+Buka **Remotes** di repo yang dipilih. Isi nama dan URL, lalu pilih **Add
+remote**. Untuk mengganti alamat, pilih **Edit**, periksa alamat lama dan
+baru, lalu konfirmasi. Alamat push yang dikonfigurasi terpisah tetap berlaku.
+Ikon tempat sampah meminta konfirmasi sebelum menghapus remote beserta
+referensi pelacakan dan kaitan upstream. Branch lokal, file, dan repo di
+server tetap ada.
+
+Di **Settings → Git**, pilih executable Git yang Anda percayai. Gitok
+menjalankan `--version` sebelum menyimpan pilihan. **Use PATH** mengembalikan
+pencarian Git ke PATH.
+
+Pilihan **When pulling** berlaku untuk **Pull** dan **Sync** di semua repo.
+**Follow git** mengikuti konfigurasi Git dan memakai merge jika belum ada
+strategi. **Merge** melakukan fast-forward bila memungkinkan. **Rebase**
+menempatkan ulang commit lokal di atas commit remote. **Fast-forward only**
+berhenti jika kedua sisi sudah punya commit masing-masing.
 
 ## Command Palette
 

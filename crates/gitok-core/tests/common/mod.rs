@@ -14,9 +14,15 @@ use tempfile::TempDir;
 /// Nama yang akan salah bila dianggap pola, opsi, atau baris. Windows menolak
 /// sebagian karakternya, jadi di sana dipakai padanan yang sah.
 #[cfg(not(windows))]
-pub const ODD_NAMES: [&str; 5] = ["*.txt", ":(top)a", "-rf", "dua\nbaris", "é spasi.txt"];
+pub const ODD_NAMES: [&str; 5] = ["*.txt", ":(top)a", "-rf", "two\nlines", "é space.txt"];
 #[cfg(windows)]
-pub const ODD_NAMES: [&str; 5] = ["[h]apus.txt", "[ab].txt", "-rf", "%PATH% ^&", "é spasi.txt"];
+pub const ODD_NAMES: [&str; 5] = [
+    "[r]emove.txt",
+    "[ab].txt",
+    "-rf",
+    "%PATH% ^&",
+    "é space.txt",
+];
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -53,7 +59,7 @@ pub fn fetch(dir: &Path) -> Result<(), GitError> {
 }
 
 pub fn pull(dir: &Path) -> Result<Pulled, GitError> {
-    gitok_core::pull(dir, &status(dir).branch.label(), &Cancel::default())
+    gitok_core::pull(dir, &status(dir).branch.label(), None, &Cancel::default())
 }
 
 pub fn push(dir: &Path) -> Result<(), GitError> {
@@ -75,7 +81,7 @@ pub fn repository(files: &[(&str, &[u8])]) -> TempDir {
         write(temp.path(), name, content);
     }
     git(temp.path(), &["add", "-A"]);
-    git(temp.path(), &["commit", "-qm", "awal"]);
+    git(temp.path(), &["commit", "-qm", "initial"]);
     temp
 }
 
@@ -148,7 +154,7 @@ impl Trash for NoTrash {
     }
 
     fn check(&self, path: &Path) -> Result<(), String> {
-        panic!("{} dibuang ke Trash", path.display())
+        panic!("{} moved to Trash", path.display())
     }
 
     fn put(&self, path: &Path) -> Result<(), String> {
@@ -203,18 +209,18 @@ impl Remotes {
 
     /// Dua klon dari remote yang sama, dengan satu commit yang sudah di-push.
     pub fn pair(&self, name: &str) -> (PathBuf, PathBuf) {
-        let first = self.clone(name, "pertama");
-        save(&first, "a.txt", "awal\n");
+        let first = self.clone(name, "first");
+        save(&first, "a.txt", "initial\n");
         push(&first).unwrap();
-        (first, self.clone(name, "kedua"))
+        (first, self.clone(name, "second"))
     }
 }
 
 /// Diatur per repo supaya tidak bergantung pada konfigurasi komputer ini.
 pub fn configure(dir: &Path) {
     for (key, value) in [
-        ("user.name", "Tes"),
-        ("user.email", "tes@example.com"),
+        ("user.name", "Test"),
+        ("user.email", "test@example.com"),
         ("commit.gpgsign", "false"),
         ("core.hooksPath", ".git/hooks"),
         ("core.autocrlf", "false"),

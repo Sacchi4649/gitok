@@ -458,8 +458,8 @@ mod tests {
             "packed-refs",
             "logs/refs/stash",
             "rebase-merge/done",
-            "worktrees/baru",
-            "worktrees/baru/HEAD",
+            "worktrees/new",
+            "worktrees/new/HEAD",
         ] {
             assert!(is_shown(Path::new(shown)), "{shown}");
         }
@@ -470,8 +470,8 @@ mod tests {
             "FETCH_HEAD",
             "COMMIT_EDITMSG",
             "logs/HEAD",
-            "worktrees/baru/index",
-            "modules/lain/HEAD",
+            "worktrees/new/index",
+            "modules/other/HEAD",
         ] {
             assert!(!is_shown(Path::new(hidden)), "{hidden}");
         }
@@ -498,8 +498,8 @@ mod tests {
         assert_eq!(owner("/a/.git/HEAD"), "git");
         assert_eq!(owner("/a/.git/modules/b/HEAD"), "git");
         assert_eq!(owner("/a/.git/modules/b/objects/x"), "-");
-        assert_eq!(owner("/a/vendor/lain/.git/HEAD"), "-");
-        assert_eq!(owner("/lain/x.txt"), "-");
+        assert_eq!(owner("/a/vendor/other/.git/HEAD"), "-");
+        assert_eq!(owner("/other/x.txt"), "-");
         let outermost = outermost_folders(&repos);
         assert_eq!(outermost, HashSet::from([PathBuf::from("/a")]));
     }

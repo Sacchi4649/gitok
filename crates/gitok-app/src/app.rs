@@ -24,6 +24,7 @@ mod palette;
 mod preferences;
 mod project;
 mod queue;
+mod remotes;
 mod repositories;
 mod revision;
 mod rules;
@@ -31,6 +32,7 @@ mod setup;
 mod stashes;
 mod updates;
 mod watching;
+mod workspaces;
 mod worktrees;
 
 use std::path::{Path, PathBuf};
@@ -83,6 +85,12 @@ pub(crate) struct Gitok {
     worktree_name: Entity<InputState>,
     /// Pesan untuk stash baru; boleh kosong.
     stash_message: Entity<InputState>,
+    /// Nama remote yang akan ditambah atau diubah.
+    remote_name: Entity<InputState>,
+    /// Alamat remote yang akan ditambah atau diubah.
+    remote_url: Entity<InputState>,
+    /// Remote yang alamatnya sedang diubah; `None` berarti menambah remote baru.
+    remote_editing: Option<gitok_core::RemoteEntry>,
     drafts: Drafts,
     operations: Operations,
     /// Berjalan selama ada tindakan yang belum selesai.
@@ -101,6 +109,7 @@ pub(crate) struct Gitok {
     review: Option<gpui_kit::WeakEntity<revision::Review>>,
     rename: Option<gpui_kit::WeakEntity<branches::Rename>>,
     setup: Option<gpui_kit::WeakEntity<setup::Setup>>,
+    workspace_editor: Option<gpui_kit::WeakEntity<workspaces::WorkspaceEditor>>,
     palette: Option<gpui_kit::WeakEntity<palette::Palette>>,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
@@ -138,6 +147,7 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) -> Self {
         let (settings, problem) = Settings::load(folders::settings());
+        gitok_core::set_git_program(settings.git_program());
         theme::apply(settings.appearance(), window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -148,6 +158,10 @@ impl Gitok {
         let stash_message = cx.new(|cx| {
             InputState::new(window, cx).placeholder("What are these changes? (optional)")
         });
+        let remote_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name, for example origin"));
+        let remote_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Address, for example https://…"));
         let panes = cx.new(|_| ResizableState::default());
         let file_panels = cx.new(|_| ResizableState::default());
         let subscriptions = vec![
@@ -180,6 +194,24 @@ impl Gitok {
                     this.create_stash(window, cx);
                 }
             }),
+            cx.subscribe_in(
+                &remote_name,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.save_remote(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &remote_url,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.save_remote(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::apply(this.settings.appearance(), window, cx);
             }),
@@ -211,6 +243,10 @@ impl Gitok {
         ];
         motion::reduce(settings.reduces_motion(), cx);
         let (projects, unread) = Projects::load(folders::settings());
+        let last_workspace = projects
+            .last_workspace()
+            .filter(|_| folder.is_none() && settings.reopens_last())
+            .cloned();
         let folder = folder.or_else(|| {
             let last = projects.last().filter(|_| settings.reopens_last());
             last.map(Path::to_owned)
@@ -221,6 +257,9 @@ impl Gitok {
             branch_name,
             worktree_name,
             stash_message,
+            remote_name,
+            remote_url,
+            remote_editing: None,
             drafts: Drafts::default(),
             operations: Operations::default(),
             clock: None,
@@ -236,6 +275,7 @@ impl Gitok {
             review: None,
             rename: None,
             setup: None,
+            workspace_editor: None,
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),
@@ -245,7 +285,9 @@ impl Gitok {
             _updates: updates::watch(cx),
             _subscriptions: subscriptions,
         };
-        if let Some(folder) = folder {
+        if let Some(workspace) = last_workspace {
+            this.open_workspace(workspace, window, cx);
+        } else if let Some(folder) = folder {
             this.open(folder, None, window, cx);
         }
         let problems = [problem, unread].into_iter().flatten();
@@ -272,10 +314,18 @@ impl Gitok {
 
     /// Nama yang diketik juga menyaring daftar, jadi jangan sampai terbawa ke
     /// repo lain dan menyembunyikan branch di sana.
-    fn clear_names(&self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.branch_name, &self.worktree_name, &self.stash_message] {
+    fn clear_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inputs = [
+            &self.branch_name,
+            &self.worktree_name,
+            &self.stash_message,
+            &self.remote_name,
+            &self.remote_url,
+        ];
+        for input in inputs {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.remote_editing = None;
     }
 }
 

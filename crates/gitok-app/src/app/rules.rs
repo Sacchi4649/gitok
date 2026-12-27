@@ -26,6 +26,10 @@ const NO_WORKTREE_BRANCH: &str = "Type a branch name first";
 const WORKTREE_NEEDS_COMMIT: &str = "Make a first commit before adding worktrees";
 const STASH_NEEDS_COMMIT: &str = "Make a first commit before stashing";
 const NOTHING_TO_STASH: &str = "There is nothing to stash";
+const NO_REMOTE_NAME: &str = "Type a name for the remote first";
+const NO_REMOTE_URL: &str = "Type the address of the remote first";
+const REMOTE_NAME_TAKEN: &str = "There is already a remote with this name";
+const REMOTE_UNCHANGED: &str = "This is already its address";
 
 /// Alasan yang berlaku untuk semua tindakan golongan `kind` di repo ini.
 pub(super) fn blocked(status: &RepoStatus, kind: Kind) -> Option<&'static str> {
@@ -147,6 +151,24 @@ pub(super) fn incomplete(
         Action::Stash(_) => first([
             (!has_commits, STASH_NEEDS_COMMIT),
             (stashable(status) == 0, NOTHING_TO_STASH),
+        ]),
+        Action::AddRemote { name, url } => {
+            let taken = match listing {
+                Some(Listing::Remotes(all)) => all.iter().any(|remote| remote.name == *name),
+                _ => false,
+            };
+            first([
+                (name.is_empty(), NO_REMOTE_NAME),
+                (url.is_empty(), NO_REMOTE_URL),
+                (taken, REMOTE_NAME_TAKEN),
+            ])
+        }
+        Action::SetRemoteUrl { remote, .. } | Action::RemoveRemote(remote) if matches!(listing, Some(Listing::Remotes(all)) if !all.contains(remote)) => {
+            Some("The remote changed. Select it again")
+        }
+        Action::SetRemoteUrl { remote, url } => first([
+            (url.is_empty(), NO_REMOTE_URL),
+            (remote.fetch == *url, REMOTE_UNCHANGED),
         ]),
         _ => None,
     }

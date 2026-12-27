@@ -10,6 +10,7 @@ mod cancel;
 mod create;
 mod diff;
 mod discard;
+mod discovery;
 mod environment;
 mod git;
 mod history;
@@ -37,17 +38,21 @@ pub use branches::{
     rename_branch, switch,
 };
 pub use cancel::Cancel;
-pub use create::{clone_repository, init_repository};
+pub use create::{clone_repository, init_repository, repository_url};
 pub use diff::{Diff, commit_diff, diff};
 pub use discard::{Trash, discard};
+pub use discovery::{RepositoryScan, scan_repositories};
 pub use environment::{CAN_CANCEL_COMMIT, find_program, launch, prepare as prepare_environment};
-pub use git::GitError;
+pub use git::{GitError, git_version, set_git_program};
 pub use history::{Commit, CommitDetails, Log, Ref, RefKind, details, log};
 pub use hunk::{Hunk, Span, discard_hunk, hunks, stage_hunk, unstage_hunk};
 pub use index::{commit, stage, unstage};
 pub use ongoing::Ongoing;
 pub use proposal::{Proposal, Scope};
-pub use remote::{Pulled, PushTarget, fetch, fetch_unasked, pull, push};
+pub use remote::{
+    PullStrategy, Pulled, PushTarget, RemoteEntry, add_remote, fetch, fetch_unasked, pull, push,
+    remotes, remove_remote, set_remote_url,
+};
 pub use revision::Revision;
 pub use search::{files, find_commits};
 pub use stash::{
@@ -57,5 +62,5 @@ pub use status::{Area, Branch, Change, ChangeKind, Head, RepoStatus, Snapshot};
 pub use submodule::update as update_submodule;
 pub use versions::{FileContent, commit_versions, versions};
 pub use watch::{Changed, News, Watch};
-pub use workspace::{Drift, RepoKind, RepoNode, RepoState, Workspace};
+pub use workspace::{Drift, RepoKind, RepoNode, RepoState, Workspace, repository_root};
 pub use worktree::{Worktree, Worktrees, add_worktree, outermost, remove_worktree, worktrees};

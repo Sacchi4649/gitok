@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_gone_starts_nothing() {
         let temp = tempfile::TempDir::new().unwrap();
-        let gone = temp.path().join("tidak ada");
+        let gone = temp.path().join("missing");
         for program in Kind::ALL.into_iter().flat_map(Kind::known) {
             let reason = program.open(&gone).unwrap_err();
             assert!(reason.contains("was not found"), "{reason}");

@@ -96,8 +96,28 @@ cargo test -p gitok-core --test agents -- --ignored --nocapture
 Alasan di balik susunan ini ada di [keputusan arsitektur](keputusan.md). Siapa
 memiliki apa, dan cara menambah operasi baru, dijelaskan di [arsitektur](arsitektur.md).
 
-Teks antarmuka dan pesan galat ditulis dalam bahasa Inggris. Komentar kode dan
-dokumentasi ditulis dalam bahasa Indonesia.
+## Bahasa dan penamaan
+
+Semua nama dalam kode wajib menggunakan bahasa Inggris. Aturan ini berlaku
+untuk kode aplikasi, skrip, dan tes, termasuk nama skenario pengujian.
+
+| Elemen Rust | Gaya penulisan | Contoh |
+| --- | --- | --- |
+| Fungsi, metode, variabel, parameter, field, modul, dan file kode | `snake_case` | `clone_repository`, `destination`, `create.rs` |
+| Fungsi tes | `snake_case` yang menjelaskan perilaku yang diuji | `a_clone_stays_in_the_chosen_folder` |
+| Tipe, trait, dan varian enum | `UpperCamelCase` | `GitError`, `NoFolder` |
+| Konstanta dan variabel statis | `SCREAMING_SNAKE_CASE` | `CANCELLED` |
+
+Gunakan bahasa Inggris juga untuk teks antarmuka, pesan galat, pesan
+assertion, dan data contoh umum dalam tes. Pertahankan karakter khusus
+dan teks multibahasa bila diperlukan untuk menguji Unicode atau nama file.
+Komentar kode dan dokumentasi tetap ditulis dalam bahasa Indonesia.
+
+[Tes penamaan](../crates/gitok-app/tests/naming.rs) berjalan di CI bersama
+tes aplikasi. Jalankan `cargo test -p gitok-app --test naming --locked` untuk
+memeriksa kedua crate secara lokal. Tes ini mendeteksi enam istilah yang
+ditemukan saat audit pada nama dalam kode Rust. Komentar dan isi string
+dilewati. Periksa istilah baru, skrip, serta pesan saat meninjau perubahan.
 
 ## Dev dan production
 

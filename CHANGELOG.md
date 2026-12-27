@@ -77,6 +77,17 @@ Ini akan menjadi rilis pertama, v0.1.0.
   folder kosong atau subfolder baru, dengan nama yang disarankan dari URL.
   Folder yang sudah berisi file tidak diubah. Clone bisa dibatalkan, dan repo
   dibuka serta masuk daftar proyek setelah berhasil.
+- Tab **Remotes** menampilkan alamat fetch dan tujuan push yang berbeda.
+  Tambahkan remote, konfirmasi penggantian alamat, atau hapus remote dari
+  repo lokal. Gitok memeriksa ulang alamat sebelum mengubah atau menghapusnya.
+- **Settings → Git** menyimpan pilihan executable Git dan strategi untuk
+  Pull dan Sync. Pilih konfigurasi Git, merge, rebase, atau fast-forward saja.
+- **Projects → New workspace…** menyimpan beberapa repo independen dalam satu
+  daftar. Tambahkan folder secara manual atau pilih hasil pemindaian. **Edit…**
+  mengganti nama dan anggota tanpa mengubah file repo.
+- Sidebar menghitung tiap path yang berubah sekali, termasuk perubahan yang
+  sebagian sudah di-stage. Rincian tiap repo juga menunjukkan commit masuk
+  dan keluar. Submodule yang dipilih bersama induknya muncul sekali.
 - Penanda di sidebar saat ada versi baru.
 - Tampilan terang dan gelap yang mengikuti sistem. Yang ditunjuk, dipilih, dan
   difokus dengan keyboard terlihat berbeda.

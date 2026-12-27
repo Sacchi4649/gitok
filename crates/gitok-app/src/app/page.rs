@@ -61,13 +61,14 @@ impl Gitok {
             let pull = |then_push| Action::Pull {
                 branch: target.branch.clone(),
                 then_push,
+                strategy: self.settings.pull().strategy(),
             };
             if branch.upstream.is_some() {
                 add(
                     "pull",
                     "Pull",
                     Some(('↓', branch.behind)),
-                    "Get new commits and merge them into this branch".into(),
+                    "Integrate remote commits using the pull strategy in Settings".into(),
                     pull(false),
                 );
                 add(
@@ -112,8 +113,14 @@ impl Gitok {
             let is_reading = self.project.is_reading();
             if let Some(folder) = self.project.folder().filter(|_| is_reading) {
                 let name = folder.file_name().unwrap_or(folder.as_os_str());
+                let title = self
+                    .project
+                    .saved
+                    .as_ref()
+                    .map(|saved| saved.name.clone())
+                    .unwrap_or_else(|| name.display().to_string());
                 return page
-                    .child(heading(name.display().to_string()))
+                    .child(heading(title))
                     .when(self.project.is_slow(), |this| {
                         this.child(blank("Opening...", cx))
                     })
@@ -128,6 +135,7 @@ impl Gitok {
                 Page::Branches => self.render_branches(repo, cx),
                 Page::Stashes => self.render_stashes(repo, status, cx),
                 Page::Worktrees => self.render_worktrees(repo, cx),
+                Page::Remotes => self.render_remotes(repo, cx),
             },
             RepoState::Uninitialized => blank(
                 match &repo.kind {
@@ -161,6 +169,7 @@ impl Gitok {
         let (bright, dim) = (theme.foreground, theme.muted_foreground);
         h_flex()
             .flex_none()
+            .flex_wrap()
             .px_6()
             .pb_2()
             // Tulisannya, bukan latarnya, yang sejajar dengan judul.

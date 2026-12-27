@@ -215,6 +215,18 @@ impl RepoStatus {
         self.change_count() == 0 && self.ongoing.is_none()
     }
 
+    /// Hitung tiap path sekali untuk ringkasan repo. File atau pointer
+    /// submodule yang sebagian di-stage tetap punya dua baris di Changes.
+    pub fn changed_path_count(&self) -> usize {
+        self.conflicts
+            .iter()
+            .chain(&self.staged)
+            .chain(&self.unstaged)
+            .map(|change| &change.path)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+
     pub fn change_count(&self) -> usize {
         self.conflicts.len() + self.staged.len() + self.unstaged.len()
     }
@@ -399,11 +411,11 @@ mod tests {
         let output = format!(
             "# branch.oid {OID}\0# branch.head main\0# branch.upstream origin/main\0\
              # branch.ab +2 -3\0\
-             1 MM N... 100644 100644 100644 {OID} {OID} src/dua kata.rs\0\
-             2 R. N... 100644 100644 100644 {OID} {OID} R100 baru.rs\0lama.rs\0\
+             1 MM N... 100644 100644 100644 {OID} {OID} src/two words.rs\0\
+             2 R. N... 100644 100644 100644 {OID} {OID} R100 new.rs\0old.rs\0\
              1 .M SC.. 160000 160000 160000 {OID} {OID} libs/auth\0\
-             u UU N... 100644 100644 100644 100644 {OID} {OID} {OID} bentrok.rs\0\
-             ? catatan baru.txt\0"
+             u UU N... 100644 100644 100644 100644 {OID} {OID} {OID} conflict.rs\0\
+             ? new notes.txt\0"
         );
         let status = parse(output.as_bytes()).unwrap();
 
@@ -420,25 +432,26 @@ mod tests {
         assert_eq!(
             paths(&status.staged),
             [
-                ("src/dua kata.rs".into(), ChangeKind::Modified),
-                ("baru.rs".into(), ChangeKind::Renamed),
+                ("src/two words.rs".into(), ChangeKind::Modified),
+                ("new.rs".into(), ChangeKind::Renamed),
             ]
         );
-        assert_eq!(status.staged[1].original, Some("lama.rs".into()));
+        assert_eq!(status.staged[1].original, Some("old.rs".into()));
         assert_eq!(
             paths(&status.unstaged),
             [
-                ("src/dua kata.rs".into(), ChangeKind::Modified),
+                ("src/two words.rs".into(), ChangeKind::Modified),
                 ("libs/auth".into(), ChangeKind::Modified),
-                ("catatan baru.txt".into(), ChangeKind::Untracked),
+                ("new notes.txt".into(), ChangeKind::Untracked),
             ]
         );
         assert!(status.unstaged[1].is_submodule);
         assert_eq!(
             paths(&status.conflicts),
-            [("bentrok.rs".into(), ChangeKind::Conflicted)]
+            [("conflict.rs".into(), ChangeKind::Conflicted)]
         );
         assert_eq!(status.change_count(), 6);
+        assert_eq!(status.changed_path_count(), 5);
     }
 
     #[test]
@@ -458,7 +471,7 @@ mod tests {
 
     #[test]
     fn malformed_records_are_errors_instead_of_missing_files() {
-        for output in [&b"1 M. N...\0"[..], b"x apa ini\0", b"2 R. N...\0"] {
+        for output in [&b"1 M. N...\0"[..], b"x what is this\0", b"2 R. N...\0"] {
             assert!(parse(output).is_err());
         }
     }

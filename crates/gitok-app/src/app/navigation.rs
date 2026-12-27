@@ -27,15 +27,17 @@ pub(super) enum Page {
     Branches,
     Stashes,
     Worktrees,
+    Remotes,
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Changes,
         Self::History,
         Self::Branches,
         Self::Stashes,
         Self::Worktrees,
+        Self::Remotes,
     ];
 
     pub(super) fn title(self) -> &'static str {
@@ -45,6 +47,7 @@ impl Page {
             Self::Branches => "Branches",
             Self::Stashes => "Stashes",
             Self::Worktrees => "Worktrees",
+            Self::Remotes => "Remotes",
         }
     }
 }
@@ -296,7 +299,7 @@ mod tests {
 
     /// Tab yang sudah berisi, seperti setelah selesai dibaca.
     fn filled(navigation: &mut Navigation) {
-        let error = GitError::Failed("isi lama".into());
+        let error = GitError::Failed("old content".into());
         navigation.tab.listing = Some(Err(error));
         navigation.tab.log_limit = LOG_STEP * 3;
     }
@@ -319,7 +322,7 @@ mod tests {
 
     #[test]
     fn moving_leaves_nothing_behind() {
-        let mut navigation = Navigation::starting_at(Some("induk".into()));
+        let mut navigation = Navigation::starting_at(Some("parent".into()));
         assert!(is_empty(&navigation));
 
         filled(&mut navigation);
@@ -327,18 +330,18 @@ mod tests {
         assert!(is_empty(&navigation));
 
         filled(&mut navigation);
-        assert!(navigation.go_to("induk/sub".into()));
+        assert!(navigation.go_to("parent/sub".into()));
         assert!(is_empty(&navigation));
         // Tab yang sama tetap terbuka di repo yang lain.
         assert_eq!(navigation.page(), Page::History);
-        assert_eq!(navigation.repo(), Some(&"induk/sub".into()));
+        assert_eq!(navigation.repo(), Some(&"parent/sub".into()));
     }
 
     #[test]
     fn staying_keeps_what_is_shown() {
-        let mut navigation = Navigation::starting_at(Some("induk".into()));
+        let mut navigation = Navigation::starting_at(Some("parent".into()));
         filled(&mut navigation);
-        assert!(!navigation.go_to("induk".into()));
+        assert!(!navigation.go_to("parent".into()));
         assert!(!navigation.show(Page::Changes));
         assert!(!is_empty(&navigation));
         assert!(!navigation.close_last() && !navigation.close_commit());

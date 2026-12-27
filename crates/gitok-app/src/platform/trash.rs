@@ -148,19 +148,19 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "mengisi Trash komputer ini; dijalankan oleh CI"]
+    #[ignore = "moves files to the system Trash (CI only)"]
     fn files_move_to_the_real_trash() {
         let temp = tempfile::TempDir::new().unwrap();
         let folder = temp.path().join("folder");
         fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("isi"), "penting").unwrap();
+        fs::write(folder.join("content"), "important").unwrap();
         // Unik, supaya bisa dikenali di antara isi Trash yang lain.
         let name = temp.path().file_name().unwrap().to_str().unwrap();
         let file = temp.path().join(format!("{name} é.txt"));
-        fs::write(&file, "baru").unwrap();
+        fs::write(&file, "new").unwrap();
         #[cfg(unix)]
         let link = {
-            let link = temp.path().join(format!("{name} tautan"));
+            let link = temp.path().join(format!("{name} link"));
             std::os::unix::fs::symlink(&folder, &link).unwrap();
             link
         };
@@ -182,6 +182,6 @@ mod tests {
             }
         }
         assert!(SystemTrash.put(&paths[0]).is_err());
-        assert_eq!(fs::read(folder.join("isi")).unwrap(), b"penting");
+        assert_eq!(fs::read(folder.join("content")).unwrap(), b"important");
     }
 }

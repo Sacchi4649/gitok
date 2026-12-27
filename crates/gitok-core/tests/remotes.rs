@@ -41,7 +41,7 @@ fn pull_all(dir: &Path) {
 fn fetch_only_updates_the_counters() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
-    save(&first, "b.txt", "baru\n");
+    save(&first, "b.txt", "new\n");
     push(&first).unwrap();
 
     assert_eq!(distance(&second), (0, 0));
@@ -78,14 +78,14 @@ fn ask_for_a_password(mut stream: TcpStream) {
     while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) > 0 {
         request.extend(byte);
     }
-    let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tes\"\r\n\
+    let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n\
                   Content-Length: 0\r\nConnection: close\r\n\r\n";
     let _ = stream.write_all(answer.as_bytes());
 }
 
 /// Repo dengan remote di `url`, tanpa kredensial dan proxy milik komputer ini.
 fn with_remote(url: &str) -> tempfile::TempDir {
-    let repo = common::repository(&[("a.txt", b"awal\n")]);
+    let repo = common::repository(&[("a.txt", b"initial\n")]);
     for (key, value) in [
         ("remote.origin.url", url),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
@@ -101,23 +101,23 @@ fn with_remote(url: &str) -> tempfile::TempDir {
 fn an_unasked_fetch_only_updates_the_counters() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
-    save(&first, "b.txt", "baru\n");
+    save(&first, "b.txt", "new\n");
     push(&first).unwrap();
     // Pengguna sedang memakai ini di terminal.
     let kept = second.join(".git/FETCH_HEAD");
-    fs::write(&kept, "milik pengguna\n").unwrap();
+    fs::write(&kept, "user-owned\n").unwrap();
 
     let before = head(&second);
     assert_eq!(fetch_unasked(&second, &Cancel::default()), Ok(true));
     assert_eq!(distance(&second), (0, 1));
     assert_eq!(head(&second), before);
-    assert_eq!(fs::read_to_string(&kept).unwrap(), "milik pengguna\n");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "user-owned\n");
 
     let cancel = Cancel::default();
     cancel.request();
     assert_eq!(fetch_unasked(&second, &cancel), Ok(false));
 
-    fs::rename(remotes.url("app"), remotes.url("pindah")).unwrap();
+    fs::rename(remotes.url("app"), remotes.url("moved")).unwrap();
     let error = fetch_unasked(&second, &Cancel::default()).unwrap_err();
     assert!(matches!(error, GitError::Failed(_)), "{error}");
 }
@@ -126,11 +126,11 @@ fn an_unasked_fetch_only_updates_the_counters() {
 fn an_unasked_fetch_never_asks_for_a_password() {
     let (url, _connected) = serve(ask_for_a_password);
     let repo = with_remote(&url);
-    let script = repo.path().join("tanya.sh");
-    let asked = repo.path().join("ditanya");
+    let script = repo.path().join("ask.sh");
+    let asked = repo.path().join("prompted");
     hook(
         &script,
-        r#"echo ya >> "$(dirname "$0")/ditanya"; echo rahasia"#,
+        r#"echo yes >> "$(dirname "$0")/prompted"; echo secret"#,
     );
     git(
         repo.path(),
@@ -139,17 +139,17 @@ fn an_unasked_fetch_never_asks_for_a_password() {
 
     let error = fetch_unasked(repo.path(), &Cancel::default()).unwrap_err();
     assert!(matches!(error, GitError::Failed(_)), "{error}");
-    assert!(!asked.exists(), "pengguna tidak boleh ditanya");
+    assert!(!asked.exists(), "the user must not be prompted");
     // Yang diminta pengguna tetap boleh bertanya.
     fetch(repo.path()).unwrap_err();
     if std::env::var_os("GIT_ASKPASS").is_none() {
-        assert!(asked.exists(), "tesnya sendiri tidak pernah bertanya");
+        assert!(asked.exists(), "the test never triggered a prompt");
     }
 }
 
 #[test]
 fn an_unasked_fetch_never_asks_through_ssh() {
-    let repo = with_remote("ssh://tes@example.invalid/app.git");
+    let repo = with_remote("ssh://test@example.invalid/app.git");
     let script = repo.path().join("ssh.sh");
     hook(
         &script,
@@ -193,12 +193,12 @@ fn diverged_branches_are_merged_then_pushed() {
             .output();
         output.unwrap().status.success()
     }) {
-        eprintln!("dilewati: komputer ini sudah memilih cara pull");
+        eprintln!("skipped: this computer already has a pull strategy");
         return;
     }
-    save(&first, "b.txt", "pertama\n");
+    save(&first, "b.txt", "first\n");
     push(&first).unwrap();
-    save(&second, "c.txt", "kedua\n");
+    save(&second, "c.txt", "second\n");
 
     // Remote punya commit yang belum ada di sini: tidak boleh tertimpa.
     let error = push(&second).unwrap_err().to_string();
@@ -222,12 +222,12 @@ fn a_conflicting_pull_is_finished_with_a_commit() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
     git(&second, &["config", "pull.rebase", "false"]);
-    save(&first, "a.txt", "dari pertama\n");
+    save(&first, "a.txt", "from the first\n");
     push(&first).unwrap();
-    save(&second, "a.txt", "dari kedua\n");
+    save(&second, "a.txt", "from the second\n");
 
     let Ok(Pulled::Conflicts { message }) = pull(&second) else {
-        panic!("seharusnya bentrok");
+        panic!("expected a conflict");
     };
     assert!(message.starts_with("Merge branch 'main' of "), "{message}");
     assert!(
@@ -244,7 +244,7 @@ fn a_conflicting_pull_is_finished_with_a_commit() {
 
     // Hasilnya sama persis dengan versi di sini, jadi tidak ada yang di-stage,
     // tetapi merge-nya tetap harus bisa diselesaikan.
-    fs::write(second.join("a.txt"), "dari kedua\n").unwrap();
+    fs::write(second.join("a.txt"), "from the second\n").unwrap();
     stage(&second, &conflicted.conflicts).unwrap();
     let resolved = status(&second);
     assert_eq!(resolved.change_count(), 0);
@@ -269,9 +269,9 @@ fn a_conflicting_rebase_leaves_everything_as_it_was() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
     git(&second, &["config", "pull.rebase", "true"]);
-    save(&first, "a.txt", "dari pertama\n");
+    save(&first, "a.txt", "from the first\n");
     push(&first).unwrap();
-    save(&second, "a.txt", "dari kedua\n");
+    save(&second, "a.txt", "from the second\n");
     let before = head(&second);
 
     let error = pull(&second).unwrap_err().to_string();
@@ -284,7 +284,7 @@ fn a_conflicting_rebase_leaves_everything_as_it_was() {
 
     // Tanpa bentrok, pilihan rebase milik pengguna tetap dipakai.
     git(&second, &["reset", "-q", "--hard", "HEAD~1"]);
-    save(&second, "c.txt", "kedua\n");
+    save(&second, "c.txt", "second\n");
     pull_all(&second);
     assert_eq!(git(&second, &["rev-list", "--merges", "HEAD"]), "");
     assert_eq!(distance(&second), (1, 0));
@@ -294,15 +294,15 @@ fn a_conflicting_rebase_leaves_everything_as_it_was() {
 fn pull_never_overwrites_uncommitted_work() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
-    save(&first, "a.txt", "dari pertama\n");
+    save(&first, "a.txt", "from the first\n");
     push(&first).unwrap();
-    fs::write(second.join("a.txt"), "belum di-commit\n").unwrap();
+    fs::write(second.join("a.txt"), "not committed\n").unwrap();
 
     let error = pull(&second).unwrap_err().to_string();
     assert!(error.contains("a.txt"), "{error}");
     assert_eq!(
         fs::read_to_string(second.join("a.txt")).unwrap(),
-        "belum di-commit\n"
+        "not committed\n"
     );
 }
 
@@ -310,7 +310,7 @@ fn pull_never_overwrites_uncommitted_work() {
 fn new_branches_are_published() {
     let remotes = Remotes::new(&["app"]);
     let (_, dir) = remotes.pair("app");
-    git(&dir, &["switch", "-qc", "fitur/baru"]);
+    git(&dir, &["switch", "-qc", "feature/new"]);
     let branch = status(&dir).branch;
     assert_eq!(
         (branch.upstream, branch.has_remote, branch.ahead),
@@ -320,19 +320,19 @@ fn new_branches_are_published() {
     assert_eq!(distance(&dir), (1, 0));
 
     // Remote yang dipilih pengguna didahulukan dari `origin`.
-    git(&dir, &["remote", "add", "cadangan", &remotes.url("app")]);
-    git(&dir, &["config", "remote.pushDefault", "cadangan"]);
+    git(&dir, &["remote", "add", "backup", &remotes.url("app")]);
+    git(&dir, &["config", "remote.pushDefault", "backup"]);
     push(&dir).unwrap();
     let branch = status(&dir).branch;
-    assert_eq!(branch.upstream.as_deref(), Some("cadangan/fitur/baru"));
+    assert_eq!(branch.upstream.as_deref(), Some("backup/feature/new"));
     assert_eq!(branch.ahead, 0);
 }
 
 #[test]
 fn repositories_without_a_place_to_push_are_explained() {
-    let remotes = Remotes::new(&["kosong"]);
+    let remotes = Remotes::new(&["empty"]);
     // Klon repo kosong: upstream sudah disetel, tetapi belum ada di remote.
-    let dir = remotes.clone("kosong", "klon");
+    let dir = remotes.clone("empty", "clone");
     assert_eq!(status(&dir).branch.upstream, None);
     save(&dir, "a.txt", "a\n");
     save(&dir, "b.txt", "b\n");
@@ -351,14 +351,14 @@ fn repositories_without_a_place_to_push_are_explained() {
     let error = push(&dir).unwrap_err().to_string();
     assert!(error.contains("HEAD is detached"), "{error}");
 
-    git(&dir, &["switch", "-qc", "sendiri"]);
-    git(&dir, &["remote", "add", "lain", "/tidak/ada"]);
-    git(&dir, &["remote", "rename", "origin", "asal"]);
+    git(&dir, &["switch", "-qc", "own"]);
+    git(&dir, &["remote", "add", "other", "/does/not/exist"]);
+    git(&dir, &["remote", "rename", "origin", "source"]);
     let error = push(&dir).unwrap_err().to_string();
-    assert!(error.contains("asal, lain"), "{error}");
+    assert!(error.contains("other, source"), "{error}");
 
-    git(&dir, &["remote", "remove", "lain"]);
-    git(&dir, &["remote", "remove", "asal"]);
+    git(&dir, &["remote", "remove", "other"]);
+    git(&dir, &["remote", "remove", "source"]);
     let branch = status(&dir).branch;
     assert_eq!((branch.has_remote, branch.ahead), (false, 0));
     let error = push(&dir).unwrap_err().to_string();
@@ -369,7 +369,7 @@ fn repositories_without_a_place_to_push_are_explained() {
 fn a_parent_waits_for_its_submodules() {
     let remotes = Remotes::new(&["app", "auth"]);
     let auth = remotes.clone("auth", "auth");
-    save(&auth, "a.txt", "awal\n");
+    save(&auth, "a.txt", "initial\n");
     push(&auth).unwrap();
     let app = remotes.clone("app", "app");
     git(
@@ -384,12 +384,12 @@ fn a_parent_waits_for_its_submodules() {
     );
     git(&app, &["commit", "-qm", "submodule"]);
     push(&app).unwrap();
-    let other = remotes.clone("app", "lain");
+    let other = remotes.clone("app", "other");
     git(&other, &["submodule", "--quiet", "update", "--init"]);
 
     let submodule = app.join("libs/auth");
     configure(&submodule);
-    save(&submodule, "a.txt", "baru\n");
+    save(&submodule, "a.txt", "new\n");
     git(&app, &["commit", "-qam", "pointer"]);
     let error = push(&app).unwrap_err().to_string();
     assert!(error.ends_with("Push these first: libs/auth"), "{error}");
@@ -416,11 +416,11 @@ fn a_refusal_by_the_server_keeps_its_reason() {
     let (first, _) = remotes.pair("app");
     hook(
         &remotes.path().join("app.git/hooks/pre-receive"),
-        "echo 'Branch ini dilindungi'\nexit 1",
+        "echo 'This branch is protected'\nexit 1",
     );
     save(&first, "b.txt", "b\n");
     let error = push(&first).unwrap_err().to_string();
-    assert!(error.contains("Branch ini dilindungi"), "{error}");
+    assert!(error.contains("This branch is protected"), "{error}");
     assert_eq!(distance(&first), (1, 0));
 }
 
@@ -435,14 +435,14 @@ fn a_push_only_sends_what_was_chosen() {
     let remote = || git(&dir, &["ls-remote", "origin"]);
     let before = remote();
 
-    git(&dir, &["switch", "-qc", "rahasia"]);
+    git(&dir, &["switch", "-qc", "secret"]);
     let error = send().unwrap_err().to_string();
     assert_eq!(
         error,
-        "This repository is on rahasia now, not main, so nothing was pushed."
+        "This repository is on secret now, not main, so nothing was pushed."
     );
     git(&dir, &["switch", "-q", "main"]);
-    save(&dir, "c.txt", "belum siap\n");
+    save(&dir, "c.txt", "not ready\n");
     let error = send().unwrap_err().to_string();
     assert!(error.contains("main has changed since"), "{error}");
     git(&dir, &["checkout", "-q", "--detach"]);
@@ -461,23 +461,23 @@ fn a_push_only_sends_what_was_chosen() {
 fn a_pull_only_changes_the_chosen_branch() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
-    save(&first, "b.txt", "baru\n");
+    save(&first, "b.txt", "new\n");
     push(&first).unwrap();
-    git(&second, &["switch", "-qc", "lain"]);
+    git(&second, &["switch", "-qc", "other"]);
     let before = head(&second);
-    let error = gitok_core::pull(&second, "main", &Cancel::default());
+    let error = gitok_core::pull(&second, "main", None, &Cancel::default());
     let error = error.unwrap_err().to_string();
-    assert!(error.contains("is on lain now, not main"), "{error}");
+    assert!(error.contains("is on other now, not main"), "{error}");
     assert_eq!(head(&second), before);
 }
 
 /// Submodule di dalam submodule: yang terdalam harus dikirim lebih dulu.
 #[test]
 fn nested_submodules_are_pushed_from_the_inside_out() {
-    let remotes = Remotes::new(&["app", "libs", "inti"]);
-    for name in ["inti", "libs", "app"] {
+    let remotes = Remotes::new(&["app", "libs", "core"]);
+    for name in ["core", "libs", "app"] {
         let dir = remotes.clone(name, name);
-        save(&dir, "a.txt", "awal\n");
+        save(&dir, "a.txt", "initial\n");
         push(&dir).unwrap();
     }
     let add = |dir: &Path, name: &str| {
@@ -486,20 +486,20 @@ fn nested_submodules_are_pushed_from_the_inside_out() {
         git(dir, &["commit", "-qm", name]);
         push(dir).unwrap();
     };
-    add(&remotes.path().join("libs"), "inti");
+    add(&remotes.path().join("libs"), "core");
     let app = remotes.path().join("app");
     add(&app, "libs");
     git(
         &app,
         &["submodule", "--quiet", "update", "--init", "--recursive"],
     );
-    let (libs, inti) = (app.join("libs"), app.join("libs/inti"));
-    for dir in [&libs, &inti] {
+    let (libs, core_repo) = (app.join("libs"), app.join("libs/core"));
+    for dir in [&libs, &core_repo] {
         configure(dir);
         git(dir, &["switch", "-q", "main"]);
     }
-    save(&inti, "a.txt", "baru\n");
-    git(&libs, &["commit", "-qam", "pointer inti"]);
+    save(&core_repo, "a.txt", "new\n");
+    git(&libs, &["commit", "-qam", "pointer core"]);
     git(&app, &["commit", "-qam", "pointer libs"]);
 
     let targets = || {
@@ -510,16 +510,16 @@ fn nested_submodules_are_pushed_from_the_inside_out() {
     };
     let all = targets();
     let order = all.iter().map(|(path, _)| path).collect::<Vec<_>>();
-    assert_eq!(order, [&inti, &libs, &app]);
+    assert_eq!(order, [&core_repo, &libs, &app]);
 
     // Yang terdalam ditolak: induknya tidak boleh menyusul.
-    let refuse = remotes.path().join("inti.git/hooks/pre-receive");
+    let refuse = remotes.path().join("core.git/hooks/pre-receive");
     hook(&refuse, "exit 1");
     let send =
         |(path, target): &(PathBuf, PushTarget)| push_chosen(path, target, &Cancel::default());
     assert!(send(&all[0]).is_err());
     let error = send(&all[1]).unwrap_err().to_string();
-    assert!(error.ends_with("Push these first: inti"), "{error}");
+    assert!(error.ends_with("Push these first: core"), "{error}");
     assert_eq!(targets(), all);
     fs::remove_file(refuse).unwrap();
     for target in &all {

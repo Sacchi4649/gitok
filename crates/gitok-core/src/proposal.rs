@@ -253,7 +253,7 @@ mod tests {
         Change {
             path: path.into(),
             kind,
-            original: (kind == ChangeKind::Renamed).then(|| "lama.rs".into()),
+            original: (kind == ChangeKind::Renamed).then(|| "old.rs".into()),
             is_submodule: false,
             snapshot: Snapshot::default(),
         }
@@ -275,7 +275,7 @@ mod tests {
             (ChangeKind::Modified, "Update src/history.rs"),
             (ChangeKind::Added, "Add src/history.rs"),
             (ChangeKind::Deleted, "Delete src/history.rs"),
-            (ChangeKind::Renamed, "Rename lama.rs to src/history.rs"),
+            (ChangeKind::Renamed, "Rename old.rs to src/history.rs"),
             (ChangeKind::Copied, "Add src/history.rs"),
             (ChangeKind::TypeChanged, "Update src/history.rs"),
         ] {
@@ -287,8 +287,8 @@ mod tests {
         };
         assert_eq!(message(vec![submodule]), "Update submodule vendor/lib");
         // Nama file tidak boleh menambah baris pada pesan.
-        let odd = message(vec![change(ChangeKind::Added, "dua\nbaris")]);
-        assert_eq!(odd, "Add dua?baris");
+        let odd = message(vec![change(ChangeKind::Added, "two\nlines")]);
+        assert_eq!(odd, "Add two?lines");
     }
 
     #[test]

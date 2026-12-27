@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use gitok_core::{Area, GitError, Merged, PushTarget};
+use gitok_core::{Area, GitError, Merged, PushTarget, RepoState};
 use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window, component::input::InputState};
 
 use super::{
@@ -31,8 +31,12 @@ impl Gitok {
     /// menurut yang sedang berjalan dan keadaan repo yang terakhir dibaca.
     pub(super) fn refusal(&self, repo: &Path, kind: Kind) -> Option<&'static str> {
         self.operations.refusal(repo, kind).or_else(|| {
-            let status = self.project.workspace()?.find(repo)?.status()?;
-            rules::blocked(status, kind)
+            match &self.project.workspace()?.find(repo)?.state {
+                RepoState::Ready(status) => rules::blocked(status, kind),
+                RepoState::Uninitialized if kind == Kind::Initialize => None,
+                RepoState::Uninitialized => Some("Initialize this submodule first"),
+                RepoState::Failed(_) => Some("Refresh this repository before trying again"),
+            }
         })
     }
 
@@ -59,7 +63,7 @@ impl Gitok {
         cx: &mut Context<Self>,
     ) {
         // Dialog lama bisa disetujui setelah proyeknya ditinggalkan.
-        let Some(project) = self.project.root().filter(|_| self.project.contains(&repo)) else {
+        let Some(project) = self.project.workspace().and_then(|all| all.root_for(&repo)) else {
             return;
         };
         if let Some(reason) = self.refusal_of(&repo, &action) {
@@ -334,6 +338,22 @@ impl Gitok {
             Action::CreateBranch(name) => clear(&self.branch_name, name, window, cx),
             Action::AddWorktree { branch, .. } => clear(&self.worktree_name, branch, window, cx),
             Action::Stash(message) => clear(&self.stash_message, message, window, cx),
+            Action::AddRemote { name, url }
+                if self.remote_editing.is_none()
+                    && typed(&self.remote_name, cx) == *name
+                    && typed(&self.remote_url, cx) == *url =>
+            {
+                self.cancel_edit_remote(window, cx);
+            }
+            Action::SetRemoteUrl { remote, url }
+                if self.remote_editing.as_ref() == Some(remote)
+                    && typed(&self.remote_url, cx) == *url =>
+            {
+                self.cancel_edit_remote(window, cx);
+            }
+            Action::RemoveRemote(remote) if self.remote_editing.as_ref() == Some(remote) => {
+                self.cancel_edit_remote(window, cx);
+            }
             Action::PopStash(stash) | Action::DropStash(stash) => self.forget_stash(stash),
             Action::Stage(all) => self.navigation.has_moved(repo, Area::Staged, all),
             Action::Unstage(all) => self.navigation.has_moved(repo, Area::Unstaged, all),
@@ -384,6 +404,10 @@ impl Gitok {
 
     /// Yang akan dikirim oleh Push All, sesuai urutannya.
     pub(super) fn push_all_targets(&self) -> Vec<(PathBuf, PushTarget)> {
+        // Push All masih terbatas pada satu proyek beserta submodule-nya.
+        if self.project.saved.is_some() {
+            return Vec::new();
+        }
         let targets = self.project.workspace().map(|all| all.push_targets());
         let targets = targets.unwrap_or_default().into_iter();
         targets

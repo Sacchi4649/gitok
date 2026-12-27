@@ -1,12 +1,12 @@
 //! Halaman Settings. Isinya disimpan oleh [`crate::settings`].
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use gitok_core::Agent;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, Window,
+    IntoElement, ParentElement as _, PathPromptOptions, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -21,7 +21,7 @@ use crate::{
         programs::{Kind, Program},
         shortcuts,
     },
-    settings::{AUTO_FETCH, Appearance, FontSize, Scheme},
+    settings::{AUTO_FETCH, Appearance, FontSize, Pull, Scheme},
     theme,
 };
 
@@ -30,6 +30,8 @@ pub(super) struct Preferences {
     /// Agent yang terpasang; `None` selama masih dicari.
     pub(super) installed: Option<Vec<Agent>>,
     _search: Task<()>,
+    checking_git: Option<Task<()>>,
+    git_version: Option<String>,
 }
 
 impl Gitok {
@@ -44,6 +46,8 @@ impl Gitok {
         self.clear_news();
         self.preferences = Some(Preferences {
             installed: None,
+            checking_git: None,
+            git_version: None,
             _search: cx.spawn(async move |this, cx| {
                 let installed: Vec<_> = search.await;
                 let _ = this.update(cx, |this, cx| {
@@ -92,6 +96,105 @@ impl Gitok {
         cx.notify();
     }
 
+    pub(super) fn choose_pull(&mut self, pull: Pull, cx: &mut Context<Self>) {
+        self.notice = self.settings.set_pull(pull).err().map(Notice::from);
+        cx.notify();
+    }
+
+    fn can_change_git(&self) -> bool {
+        self.operations.is_idle() && !self.operations.is_closing()
+    }
+
+    fn apply_git_program(
+        &mut self,
+        program: Option<PathBuf>,
+        version: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preferences) = &mut self.preferences else {
+            return;
+        };
+        preferences.checking_git = None;
+        if !self.can_change_git() {
+            self.notice = Some("Wait for Git to finish and try again.".to_owned().into());
+        } else if let Err(error) = self.settings.set_git_program(program.as_deref()) {
+            self.notice = Some(error.into());
+        } else {
+            gitok_core::set_git_program(program);
+            if let Some(preferences) = &mut self.preferences {
+                preferences.git_version = version;
+            }
+            self.notice = None;
+            self.refresh(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_git_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_git_program(None, None, window, cx);
+    }
+
+    fn choose_git_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choice = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose the git program".into()),
+        });
+        self.check_git_program(
+            async move {
+                match choice.await {
+                    Ok(Ok(Some(mut paths))) => Ok(paths.pop()),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    _ => Ok(None),
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Menutup Settings atau memilih PATH membatalkan penerapan hasil lama.
+    pub(super) fn check_git_program(
+        &mut self,
+        choice: impl Future<Output = Result<Option<PathBuf>, String>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preferences) = &mut self.preferences else {
+            return;
+        };
+        preferences.checking_git = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = match choice.await {
+                Ok(Some(program)) => {
+                    cx.background_spawn(async move {
+                        gitok_core::git_version(&program)
+                            .map(|version| Some((program, version)))
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(preferences) = &mut this.preferences {
+                    preferences.checking_git = None;
+                    match result {
+                        Ok(Some((program, version))) => {
+                            this.apply_git_program(Some(program), Some(version), window, cx)
+                        }
+                        Ok(None) => (),
+                        Err(error) => this.notice = Some(error.into()),
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn choose_auto_fetch(
         &mut self,
         minutes: Option<u64>,
@@ -132,6 +235,9 @@ impl Gitok {
             .child(section("General", cx))
             .child(self.render_start(cx))
             .child(self.render_auto_fetch(cx))
+            .child(section("Git", cx))
+            .child(self.render_git(preferences, cx))
+            .child(self.render_pull(cx))
             .child(section("Appearance", cx))
             .child(self.render_theme(cx))
             .child(self.render_font(cx))
@@ -205,8 +311,8 @@ impl Gitok {
             ))
         });
         let effect = match chosen {
-            true => "Gitok opens the project you used last.",
-            false => "Gitok shows your favorites and recent projects, and opens none of them.",
+            true => "Gitok opens the last project or workspace you used.",
+            false => "Gitok shows your workspaces, favorites and recent projects.",
         };
         setting(
             "Start with",
@@ -327,6 +433,66 @@ impl Gitok {
             "Adjust the text throughout Gitok.",
             choices,
             "The new size also applies to code in diffs.",
+            cx,
+        )
+    }
+
+    fn render_git(&self, preferences: &Preferences, cx: &mut Context<Self>) -> Div {
+        let chosen = self.settings.git_program();
+        let checking = preferences.checking_git.is_some();
+        let enabled = self.can_change_git();
+        let choose = button("choose-git", "Choose…", enabled && !checking, cx).when(
+            enabled && !checking,
+            |button| {
+                button.on_click(
+                    cx.listener(|this, _, window, cx| this.choose_git_program(window, cx)),
+                )
+            },
+        );
+        let reset = button("reset-git", "Use PATH", enabled, cx).when(enabled, |button| {
+            button.on_click(cx.listener(|this, _, window, cx| this.reset_git_program(window, cx)))
+        });
+        let effect = match &chosen {
+            _ if checking => "Checking the selected program…".into(),
+            _ if !enabled => "Wait for Git to finish before changing the program.".into(),
+            Some(path) => {
+                let version = preferences.git_version.as_deref().unwrap_or("Git");
+                format!("{version} · {}", path.display())
+            }
+            None => "Using the first git on PATH.".into(),
+        };
+        setting(
+            "Git program",
+            "Choose a trusted Git executable for all repositories. Gitok runs it with --version.",
+            [h_flex().gap_1().child(choose).child(reset)],
+            effect,
+            cx,
+        )
+    }
+
+    fn render_pull(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = self.settings.pull();
+        let choices = [
+            ("Follow git", Pull::Git),
+            ("Merge", Pull::Merge),
+            ("Rebase", Pull::Rebase),
+            ("Fast-forward only", Pull::FastForward),
+        ]
+        .map(|(label, pull)| {
+            choice(label, pull == chosen, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_pull(pull, cx)))
+        });
+        let effect = match chosen {
+            Pull::Git => "Follow Git settings. If no strategy is configured, use merge.",
+            Pull::Merge => "Fast-forward when possible and merge when histories diverge.",
+            Pull::Rebase => "Your local commits are placed on top of the new ones.",
+            Pull::FastForward => "Stops when both sides have new commits.",
+        };
+        setting(
+            "When pulling",
+            "How Pull and Sync integrate commits from the remote.",
+            choices,
+            effect,
             cx,
         )
     }

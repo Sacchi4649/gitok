@@ -29,7 +29,7 @@ pub(super) fn watch(cx: &mut Context<Gitok>) -> Task<()> {
     };
     let current: Version = env!("CARGO_PKG_VERSION")
         .parse()
-        .expect("versi crate harus X.Y.Z");
+        .expect("crate version must use the X.Y.Z format");
     cx.spawn(async move |this, cx| {
         loop {
             let repository = repository.clone();

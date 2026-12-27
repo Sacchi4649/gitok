@@ -38,7 +38,7 @@ fn patch(dir: &Path, commit: &Commit, path: &str) -> String {
         .unwrap();
     match commit_diff(dir, commit, change).unwrap() {
         Diff::Patch(patch) => patch,
-        Diff::TooLarge => panic!("terlalu besar"),
+        Diff::TooLarge => panic!("too large"),
     }
 }
 
@@ -51,18 +51,18 @@ fn message(result: Result<(), GitError>) -> String {
 
 /// Proyek `app` dengan submodule `libs/sub`, semuanya sudah di-push.
 fn project(remotes: &Remotes) -> std::path::PathBuf {
-    let sub = remotes.clone("sub", "sub-lain");
-    save(&sub, "s.txt", "satu\n");
+    let sub = remotes.clone("sub", "sub-other");
+    save(&sub, "s.txt", "one\n");
     push(&sub).unwrap();
     let app = remotes.clone("app", "app");
-    save(&app, "a.txt", "satu\n");
+    save(&app, "a.txt", "one\n");
     let url = remotes.url("sub");
     git(&app, &["submodule", "--quiet", "add", &url, "libs/sub"]);
-    git(&app, &["commit", "-qm", "Tambah submodule"]);
+    git(&app, &["commit", "-qm", "Add submodule"]);
     push(&app).unwrap();
     // `git submodule update` dijalankan Gitok tanpa `-c` milik tes.
     git(&app, &["config", "protocol.file.allow", "always"]);
-    for (key, value) in [("user.name", "Tes"), ("user.email", "tes@example.com")] {
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com")] {
         git(&app.join("libs/sub"), &["config", key, value]);
     }
     app
@@ -79,7 +79,7 @@ fn worktree(root: &Path, repo: &Path, name: &str) -> Worktree {
 fn history_lists_commits_with_their_names() {
     let remotes = Remotes::new(&["app"]);
     let (app, _) = remotes.pair("app");
-    git(&app, &["tag", "-a", "v1", "-m", "rilis"]);
+    git(&app, &["tag", "-a", "v1", "-m", "release"]);
     git(
         &app,
         &[
@@ -87,14 +87,14 @@ fn history_lists_commits_with_their_names() {
             "-q",
             "--allow-empty",
             "-m",
-            "Judul é, dua\n\nIsi satu\n\nIsi dua",
+            "Title é, two\n\nContent one\n\nContent two",
         ],
     );
 
     let commits = commits(&app);
     assert_eq!(commits.len(), 2);
-    assert_eq!(commits[0].subject, "Judul é, dua");
-    assert_eq!(commits[0].author, "Tes");
+    assert_eq!(commits[0].subject, "Title é, two");
+    assert_eq!(commits[0].author, "Test");
     assert_eq!(commits[0].oid, head(&app));
     assert_eq!(commits[0].parents, [commits[1].oid.clone()]);
     assert_eq!(commits[0].time.len(), 5, "{:?}", commits[0].time);
@@ -112,7 +112,7 @@ fn history_lists_commits_with_their_names() {
         ]
     );
     let details = details(&app, &commits[0]).unwrap();
-    assert_eq!(details.body, "Isi satu\n\nIsi dua");
+    assert_eq!(details.body, "Content one\n\nContent two");
     assert!(details.changes.is_empty());
 
     let short = log(&app, 1).unwrap();
@@ -146,11 +146,11 @@ fn user_configuration_does_not_change_the_history() {
 fn a_commit_shows_what_it_changed() {
     let remotes = Remotes::new(&["app"]);
     let (app, _) = remotes.pair("app");
-    let long = "baris yang cukup panjang untuk dikenali\n".repeat(5);
-    save(&app, "lama é.txt", &long);
-    git(&app, &["mv", "lama é.txt", "baru.txt"]);
+    let long = "a line long enough to be recognized\n".repeat(5);
+    save(&app, "old é.txt", &long);
+    git(&app, &["mv", "old é.txt", "new.txt"]);
     git(&app, &["rm", "-q", "a.txt"]);
-    git(&app, &["commit", "-qm", "Pindah dan hapus"]);
+    git(&app, &["commit", "-qm", "Move and delete"]);
 
     let commits = commits(&app);
     let changes = details(&app, &commits[0]).unwrap().changes;
@@ -162,15 +162,12 @@ fn a_commit_shows_what_it_changed() {
         kinds,
         [
             ("a.txt", ChangeKind::Deleted),
-            ("baru.txt", ChangeKind::Renamed)
+            ("new.txt", ChangeKind::Renamed)
         ]
     );
-    assert_eq!(
-        changes[1].original.as_deref(),
-        Some(Path::new("lama é.txt"))
-    );
-    assert!(patch(&app, &commits[0], "a.txt").contains("\n-awal\n"));
-    assert!(patch(&app, &commits[0], "baru.txt").contains("rename from lama é.txt"));
+    assert_eq!(changes[1].original.as_deref(), Some(Path::new("old é.txt")));
+    assert!(patch(&app, &commits[0], "a.txt").contains("\n-initial\n"));
+    assert!(patch(&app, &commits[0], "new.txt").contains("rename from old é.txt"));
 
     // Commit pertama tidak punya induk.
     let first = commits.last().unwrap();
@@ -179,46 +176,46 @@ fn a_commit_shows_what_it_changed() {
         details(&app, first).unwrap().changes[0].kind,
         ChangeKind::Added
     );
-    assert!(patch(&app, first, "a.txt").contains("\n+awal\n"));
+    assert!(patch(&app, first, "a.txt").contains("\n+initial\n"));
 }
 
 #[test]
 fn a_merge_shows_what_it_brought_in() {
     let remotes = Remotes::new(&["app"]);
     let (app, _) = remotes.pair("app");
-    create_branch(&app, "fitur").unwrap();
-    save(&app, "fitur.txt", "x\n");
+    create_branch(&app, "feature").unwrap();
+    save(&app, "feature.txt", "x\n");
     switch(&app, &entry(&app, "main")).unwrap();
-    save(&app, "utama.txt", "y\n");
-    git(&app, &["merge", "-q", "--no-edit", "fitur"]);
+    save(&app, "primary.txt", "y\n");
+    git(&app, &["merge", "-q", "--no-edit", "feature"]);
 
     let merge = &commits(&app)[0];
     assert!(merge.is_merge());
     let changes = details(&app, merge).unwrap().changes;
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].path, Path::new("fitur.txt"));
+    assert_eq!(changes[0].path, Path::new("feature.txt"));
 }
 
 #[test]
 fn branches_can_be_created_and_switched() {
     let remotes = Remotes::new(&["app"]);
     let (app, other) = remotes.pair("app");
-    git(&other, &["switch", "-qc", "dari/teman"]);
-    save(&other, "teman.txt", "x\n");
-    git(&other, &["push", "-q", "-u", "origin", "dari/teman"]);
+    git(&other, &["switch", "-qc", "from/friend"]);
+    save(&other, "friend.txt", "x\n");
+    git(&other, &["push", "-q", "-u", "origin", "from/friend"]);
     git(&app, &["fetch", "-q"]);
     git(&app, &["remote", "set-head", "origin", "main"]);
 
-    fs::write(app.join("a.txt"), "belum di-commit\n").unwrap();
-    create_branch(&app, "fitur/baru").unwrap();
-    assert_eq!(branch(&app), "fitur/baru");
+    fs::write(app.join("a.txt"), "not committed\n").unwrap();
+    create_branch(&app, "feature/new").unwrap();
+    assert_eq!(branch(&app), "feature/new");
     assert_eq!(
         fs::read_to_string(app.join("a.txt")).unwrap(),
-        "belum di-commit\n"
+        "not committed\n"
     );
 
     // Di-push tanpa `-u`: namanya sama walau belum saling terhubung.
-    git(&app, &["push", "-q", "origin", "fitur/baru"]);
+    git(&app, &["push", "-q", "origin", "feature/new"]);
     // `origin/main` sudah diwakili `main`, dan `origin/HEAD` hanya penunjuk.
     let names = branches(&app).unwrap();
     let mut names = names
@@ -229,40 +226,40 @@ fn branches_can_be_created_and_switched() {
     assert_eq!(
         names,
         [
-            ("fitur/baru", false, true),
+            ("feature/new", false, true),
             ("main", false, false),
-            ("origin/dari/teman", true, false)
+            ("origin/from/friend", true, false)
         ]
     );
 
-    let remote = entry(&app, "origin/dari/teman");
-    assert_eq!(remote.local_name(), "dari/teman");
+    let remote = entry(&app, "origin/from/friend");
+    assert_eq!(remote.local_name(), "from/friend");
     switch(&app, &remote).unwrap();
-    assert_eq!(branch(&app), "dari/teman");
+    assert_eq!(branch(&app), "from/friend");
     assert_eq!(
         git(&app, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
-        "origin/dari/teman"
+        "origin/from/friend"
     );
 
-    let invalid = message(create_branch(&app, "dua kata"));
-    assert_eq!(invalid, "fatal: 'dua kata' is not a valid branch name");
+    let invalid = message(create_branch(&app, "two words"));
+    assert_eq!(invalid, "fatal: 'two words' is not a valid branch name");
     assert!(message(create_branch(&app, "-x")).contains("not a valid branch name"));
     assert!(message(create_branch(&app, "main")).contains("already exists"));
-    assert_eq!(branch(&app), "dari/teman");
+    assert_eq!(branch(&app), "from/friend");
 }
 
 #[test]
 fn switching_never_overwrites_or_strands_work() {
     let remotes = Remotes::new(&["app"]);
     let (app, _) = remotes.pair("app");
-    create_branch(&app, "fitur").unwrap();
-    save(&app, "a.txt", "versi fitur\n");
-    fs::write(app.join("a.txt"), "belum di-commit\n").unwrap();
+    create_branch(&app, "feature").unwrap();
+    save(&app, "a.txt", "feature version\n");
+    fs::write(app.join("a.txt"), "not committed\n").unwrap();
     let refused = message(switch(&app, &entry(&app, "main")));
     assert!(refused.contains("would be overwritten"), "{refused}");
     assert_eq!(
         fs::read_to_string(app.join("a.txt")).unwrap(),
-        "belum di-commit\n"
+        "not committed\n"
     );
     git(&app, &["restore", "a.txt"]);
 
@@ -270,7 +267,7 @@ fn switching_never_overwrites_or_strands_work() {
     // Terlepas tetapi masih dimiliki sebuah branch: aman ditinggalkan.
     switch(&app, &entry(&app, "main")).unwrap();
     git(&app, &["switch", "-q", "--detach"]);
-    save(&app, "lepas.txt", "x\n");
+    save(&app, "detached.txt", "x\n");
     let lost = head(&app);
     let refused = message(switch(&app, &entry(&app, "main")));
     assert_eq!(
@@ -278,9 +275,9 @@ fn switching_never_overwrites_or_strands_work() {
         "1 commit here is on no branch and would be lost. Create a branch first to keep it."
     );
     assert_eq!(head(&app), lost);
-    create_branch(&app, "selamat").unwrap();
+    create_branch(&app, "safe").unwrap();
     switch(&app, &entry(&app, "main")).unwrap();
-    assert_eq!(git(&app, &["rev-parse", "selamat"]), lost);
+    assert_eq!(git(&app, &["rev-parse", "safe"]), lost);
 }
 
 #[test]
@@ -291,16 +288,16 @@ fn worktrees_are_added_next_to_the_project() {
     assert_eq!(all.entries.len(), 1);
     assert!(all.entries[0].is_main && all.entries[0].is_current);
     assert_eq!(all.entries[0].path, app);
-    let path = all.path_for("fitur/baru");
-    assert_eq!(path, remotes.path().join("app.worktrees/fitur-baru"));
+    let path = all.path_for("feature/new");
+    assert_eq!(path, remotes.path().join("app.worktrees/feature-new"));
 
-    add_worktree(&app, &path, "fitur/baru").unwrap();
-    let added = worktree(&app, &app, "fitur/baru");
-    assert_eq!(added.branch.as_deref(), Some("fitur/baru"));
+    add_worktree(&app, &path, "feature/new").unwrap();
+    let added = worktree(&app, &app, "feature/new");
+    assert_eq!(added.branch.as_deref(), Some("feature/new"));
     assert_eq!(added.oid, head(&app));
     assert!(!added.is_main && !added.is_current && !added.is_missing);
-    assert_eq!(entry(&app, "fitur/baru").worktree, Some(path.clone()));
-    assert!(message(switch(&app, &entry(&app, "fitur/baru"))).contains("already used"));
+    assert_eq!(entry(&app, "feature/new").worktree, Some(path.clone()));
+    assert!(message(switch(&app, &entry(&app, "feature/new"))).contains("already used"));
 
     // Dilihat dari worktree itu, tempat untuk yang berikutnya tetap sama.
     let from_there = worktrees(&path, &path).unwrap();
@@ -308,14 +305,14 @@ fn worktrees_are_added_next_to_the_project() {
     assert_eq!(from_there.path_for("x"), all.path_for("x"));
 
     // Branch yang sudah ada dipakai, bukan ditolak.
-    git(&app, &["branch", "lama"]);
-    add_worktree(&app, &all.path_for("lama"), "lama").unwrap();
-    assert_eq!(branch(&all.path_for("lama")), "lama");
+    git(&app, &["branch", "old"]);
+    add_worktree(&app, &all.path_for("old"), "old").unwrap();
+    assert_eq!(branch(&all.path_for("old")), "old");
 
-    // `fitur/baru` sudah memakai nama ini sebagai folder, tetapi bukan branch
+    // `feature/new` sudah memakai nama ini sebagai folder, tetapi bukan branch
     // yang diminta.
-    let taken = message(add_worktree(&app, &all.path_for("fitur"), "fitur"));
-    assert!(taken.contains("'refs/heads/fitur/baru' exists"), "{taken}");
+    let taken = message(add_worktree(&app, &all.path_for("feature"), "feature"));
+    assert!(taken.contains("'refs/heads/feature/new' exists"), "{taken}");
 
     let invalid = message(add_worktree(&app, &all.path_for("a b"), "a b"));
     assert_eq!(invalid, "fatal: 'a b' is not a valid branch name");
@@ -330,9 +327,9 @@ fn submodules_have_their_own_worktrees() {
     // Git menyebut `.git/modules/libs/sub`.
     assert_eq!(all.entries[0].path, sub);
     assert!(all.entries[0].is_current);
-    let path = all.path_for("uji");
-    assert_eq!(path, remotes.path().join("app-libs-sub.worktrees/uji"));
-    add_worktree(&sub, &path, "uji").unwrap();
+    let path = all.path_for("test");
+    assert_eq!(path, remotes.path().join("app-libs-sub.worktrees/test"));
+    add_worktree(&sub, &path, "test").unwrap();
     // Induknya tidak melihat folder baru.
     assert_eq!(git(&app, &["status", "--porcelain"]), "");
     assert_eq!(outermost(&sub), app);
@@ -345,11 +342,11 @@ fn submodules_have_their_own_worktrees() {
 fn removing_a_worktree_keeps_unsaved_work() {
     let remotes = Remotes::new(&["app", "sub"]);
     let app = project(&remotes);
-    let path = worktrees(&app, &app).unwrap().path_for("fitur");
-    add_worktree(&app, &path, "fitur").unwrap();
+    let path = worktrees(&app, &app).unwrap().path_for("feature");
+    add_worktree(&app, &path, "feature").unwrap();
     let sub = path.join("libs/sub");
     git(&path, &["submodule", "--quiet", "update", "--init"]);
-    for (key, value) in [("user.name", "Tes"), ("user.email", "tes@example.com")] {
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com")] {
         git(&sub, &["config", key, value]);
     }
 
@@ -358,34 +355,34 @@ fn removing_a_worktree_keeps_unsaved_work() {
         assert!(message.ends_with(&format!(": {expected}.")), "{message}");
         assert!(sub.join("s.txt").exists());
     };
-    fs::write(path.join("baru.txt"), "x").unwrap();
+    fs::write(path.join("new.txt"), "x").unwrap();
     refused("uncommitted changes");
-    fs::remove_file(path.join("baru.txt")).unwrap();
+    fs::remove_file(path.join("new.txt")).unwrap();
 
-    fs::write(sub.join("s.txt"), "diubah\n").unwrap();
+    fs::write(sub.join("s.txt"), "modified\n").unwrap();
     refused("uncommitted changes, uncommitted changes in libs/sub");
     git(&sub, &["stash", "-q"]);
     refused("stashed changes in libs/sub");
     git(&sub, &["stash", "drop", "-q"]);
 
     // Commit submodule di worktree tidak ada di tempat lain sampai di-push.
-    git(&sub, &["switch", "-qc", "kerja"]);
-    save(&sub, "kerja.txt", "x\n");
+    git(&sub, &["switch", "-qc", "work"]);
+    save(&sub, "work.txt", "x\n");
     git(&sub, &["switch", "-q", "--detach", "HEAD~"]);
     refused("1 commit in libs/sub on no remote");
-    git(&sub, &["push", "-q", "origin", "kerja"]);
+    git(&sub, &["push", "-q", "origin", "work"]);
 
     git(&path, &["switch", "-q", "--detach"]);
-    save(&path, "lepas.txt", "x\n");
+    save(&path, "detached.txt", "x\n");
     refused("commits on no branch");
-    git(&path, &["branch", "simpan"]);
+    git(&path, &["branch", "save"]);
 
     remove_worktree(&app, &path).unwrap();
     assert!(!path.exists());
     assert_eq!(worktrees(&app, &app).unwrap().entries.len(), 1);
     // Branch-nya tetap ada.
-    entry(&app, "fitur");
-    entry(&app, "simpan");
+    entry(&app, "feature");
+    entry(&app, "save");
 }
 
 #[test]
@@ -415,10 +412,10 @@ fn submodules_follow_the_commit_of_their_parent() {
     let app = project(&remotes);
     let (sub, path) = (app.join("libs/sub"), Path::new("libs/sub"));
     let first = head(&sub);
-    save(&sub, "s.txt", "dua\n");
+    save(&sub, "s.txt", "two\n");
     push(&sub).unwrap();
     let second = head(&sub);
-    git(&app, &["commit", "-qam", "Majukan submodule"]);
+    git(&app, &["commit", "-qam", "Advance submodule"]);
 
     // Bisa dimajukan: tetap di branch-nya.
     git(&sub, &["reset", "-q", "--hard", &first]);
@@ -440,19 +437,19 @@ fn submodules_follow_the_commit_of_their_parent() {
     );
 
     // Commit yang tidak dimiliki branch mana pun tidak ditinggalkan.
-    save(&sub, "lepas.txt", "x\n");
+    save(&sub, "detached.txt", "x\n");
     let stranded = head(&sub);
     assert!(message(update_submodule(&app, path)).contains("on no branch"));
     assert_eq!(head(&sub), stranded);
-    git(&sub, &["switch", "-qc", "simpan"]);
+    git(&sub, &["switch", "-qc", "save"]);
 
     // Perubahan yang belum di-commit tidak tertimpa.
-    save(&sub, "s.txt", "lain\n");
-    fs::write(sub.join("s.txt"), "belum di-commit\n").unwrap();
+    save(&sub, "s.txt", "other\n");
+    fs::write(sub.join("s.txt"), "not committed\n").unwrap();
     assert!(update_submodule(&app, path).is_err());
     assert_eq!(
         fs::read_to_string(sub.join("s.txt")).unwrap(),
-        "belum di-commit\n"
+        "not committed\n"
     );
 }
 
@@ -472,8 +469,8 @@ fn updating_an_empty_submodule_leaves_the_parent_alone() {
 fn a_submodule_commit_is_fetched_when_missing() {
     let remotes = Remotes::new(&["app", "sub"]);
     let app = project(&remotes);
-    let other = remotes.path().join("sub-lain");
-    save(&other, "s.txt", "dari teman\n");
+    let other = remotes.path().join("sub-other");
+    save(&other, "s.txt", "from friend\n");
     push(&other).unwrap();
     let recorded = head(&other);
     let info = format!("160000,{recorded},libs/sub");

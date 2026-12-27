@@ -479,7 +479,7 @@ mod tests {
         Commit {
             oid: oid.into(),
             parents: Vec::new(),
-            author: "Tes".into(),
+            author: "Test".into(),
             day: day.into(),
             time: "10:00".into(),
             refs: Vec::new(),
@@ -498,7 +498,7 @@ mod tests {
             commit.refs = names.collect();
             summary(&commit)
         };
-        assert_eq!(branches(1), "a1b2c3d  ·  Tes  ·  b0");
+        assert_eq!(branches(1), "a1b2c3d  ·  Test  ·  b0");
         assert!(branches(MORE_REFS).ends_with("b11"));
         assert!(branches(46).ends_with("b11  ·  +34"));
     }

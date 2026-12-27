@@ -592,17 +592,17 @@ mod tests {
             });
             nearest_line(spans, line)
         };
-        assert_eq!(nearest(&[10, 30, 50], 31), Some(31), "masih ada");
-        assert_eq!(nearest(&[10, 50], 31), Some(50), "bagian sesudahnya");
-        assert_eq!(nearest(&[10, 30], 51), Some(32), "akhir bagian terakhir");
+        assert_eq!(nearest(&[10, 30, 50], 31), Some(31), "still present");
+        assert_eq!(nearest(&[10, 50], 31), Some(50), "next hunk");
+        assert_eq!(nearest(&[10, 30], 51), Some(32), "end of the last hunk");
         assert_eq!(nearest(&[], 51), None);
     }
 
     /// Ditulis git dengan kutip dan kode. Windows menolak kutip dan tab.
     #[cfg(not(windows))]
-    const ODD_NAME: &str = "é \"kutip\"\t.txt";
+    const ODD_NAME: &str = "é \"quote\"\t.txt";
     #[cfg(windows)]
-    const ODD_NAME: &str = "é 'kutip' &.txt";
+    const ODD_NAME: &str = "é 'quote' &.txt";
 
     /// Yang dihasilkan git harus bisa dibaca komponen diff, juga setelah
     /// gpui-kit dinaikkan versinya.
@@ -617,11 +617,11 @@ mod tests {
             .unwrap();
         assert!(init.success());
         let files: [(&str, &[u8]); 7] = [
-            ("biasa.txt", b"satu\ndua\n"),
-            ("tanpa baris akhir.txt", b"satu"),
-            ("kosong", b""),
-            ("biner", &[0, 159, 146, 150]),
-            ("bukan-utf8.txt", &[b'a', 0xff, b'\n']),
+            ("ordinary.txt", b"one\ntwo\n"),
+            ("no final newline.txt", b"one"),
+            ("empty", b""),
+            ("binary", &[0, 159, 146, 150]),
+            ("non-utf8.txt", &[b'a', 0xff, b'\n']),
             (ODD_NAME, b"x\r\ny\r\n"),
             ("-u", b"--- a/x\n+++ b/x\n@@ -1 +1 @@\n"),
         ];
@@ -637,9 +637,9 @@ mod tests {
             assert_eq!(files.len(), 1, "{change:?}");
             assert_eq!(files[0].deletions(), 0);
             let lines = match change.path.to_str().unwrap() {
-                "kosong" | "biner" => 0,
+                "empty" | "binary" => 0,
                 "-u" => 3,
-                "biasa.txt" | ODD_NAME => 2,
+                "ordinary.txt" | ODD_NAME => 2,
                 _ => 1,
             };
             assert_eq!(files[0].additions(), lines, "{change:?}");

@@ -18,7 +18,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 fn wait_for(what: &str, ready: impl Fn() -> bool) {
     let start = Instant::now();
     while !ready() {
-        assert!(start.elapsed() < PATIENCE, "terlalu lama: {what}");
+        assert!(start.elapsed() < PATIENCE, "timed out: {what}");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -46,11 +46,11 @@ fn cancel_after<T: Send>(
     let start = Instant::now();
     let result = thread::scope(|scope| {
         let work = scope.spawn(|| act(&cancel));
-        wait_for("hook dimulai", || mark.exists());
+        wait_for("hook started", || mark.exists());
         assert!(cancel.request());
         work.join().unwrap()
     });
-    assert!(start.elapsed() < PATIENCE, "tidak benar-benar berhenti");
+    assert!(start.elapsed() < PATIENCE, "did not actually stop");
     result
 }
 
@@ -59,7 +59,7 @@ fn a_cancelled_push_can_be_repeated() {
     let remotes = Remotes::new(&["app"]);
     let (dir, _) = remotes.pair("app");
     save(&dir, "b.txt", "b\n");
-    let mark = remotes.path().join("mulai");
+    let mark = remotes.path().join("start");
     let pre_push = dir.join(".git/hooks/pre-push");
     slow_hook(&pre_push, &mark);
     let target = status(&dir).branch.push_target().unwrap();
@@ -80,20 +80,20 @@ fn a_cancelled_push_can_be_repeated() {
 fn a_pull_is_only_cancelled_before_files_change() {
     let remotes = Remotes::new(&["app"]);
     let (first, second) = remotes.pair("app");
-    save(&first, "b.txt", "baru\n");
+    save(&first, "b.txt", "new\n");
     push(&first).unwrap();
     let before = head(&second);
 
     let cancel = Cancel::default();
     assert!(cancel.request());
-    let result = pull(&second, "main", &cancel);
+    let result = pull(&second, "main", None, &cancel);
     assert!(matches!(result, Err(GitError::Cancelled(_))), "{result:?}");
     assert_eq!(head(&second), before);
     assert!(!second.join("b.txt").exists());
 
     let cancel = Cancel::default();
-    pull(&second, "main", &cancel).unwrap();
-    assert!(!cancel.request(), "sudah selesai, jadi sudah terlambat");
+    pull(&second, "main", None, &cancel).unwrap();
+    assert!(!cancel.request(), "already finished, too late to cancel");
     assert!(second.join("b.txt").exists());
 }
 
@@ -102,7 +102,7 @@ fn a_command_that_was_cancelled_while_waiting_never_starts() {
     let remotes = Remotes::new(&["app"]);
     let (dir, _) = remotes.pair("app");
     save(&dir, "b.txt", "b\n");
-    let mark = remotes.path().join("mulai");
+    let mark = remotes.path().join("start");
     slow_hook(&dir.join(".git/hooks/pre-push"), &mark);
     let target = status(&dir).branch.push_target().unwrap();
     let cancel = Cancel::default();
@@ -115,9 +115,9 @@ fn a_command_that_was_cancelled_while_waiting_never_starts() {
 /// Kunci yang ditinggalkan komputer yang mati mendadak.
 #[test]
 fn a_lock_that_was_left_behind_is_shown_and_never_removed() {
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let dir = temp.path();
-    write(dir, "a.txt", "ubah\n");
+    write(dir, "a.txt", "edit\n");
     let lock = dir.join(".git/index.lock");
     let file = File::create(&lock).unwrap();
     // Yang baru saja dibuat biasanya milik git yang masih bekerja.
@@ -139,16 +139,16 @@ fn a_lock_that_was_left_behind_is_shown_and_never_removed() {
 
 #[test]
 fn a_program_left_running_by_a_hook_is_not_waited_for() {
-    let temp = repository(&[("a.txt", b"awal\n")]);
+    let temp = repository(&[("a.txt", b"initial\n")]);
     let dir = temp.path();
     hook(
         &dir.join(".git/hooks/post-commit"),
-        "echo selesai >&2\nsleep 20 &",
+        "echo finished >&2\nsleep 20 &",
     );
-    write(dir, "a.txt", "ubah\n");
+    write(dir, "a.txt", "edit\n");
     stage(dir, &status(dir).unstaged).unwrap();
     let start = Instant::now();
-    commit(dir, "dengan program latar").unwrap();
+    commit(dir, "with a background process").unwrap();
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(count(dir), "2");
 }
@@ -167,38 +167,38 @@ mod unix {
 
     #[test]
     fn a_cancelled_commit_keeps_everything_staged() {
-        let temp = repository(&[("a.txt", b"awal\n")]);
+        let temp = repository(&[("a.txt", b"initial\n")]);
         let dir = temp.path();
-        let mark = dir.join(".git/mulai");
+        let mark = dir.join(".git/start");
         let pre_commit = dir.join(".git/hooks/pre-commit");
         slow_hook(&pre_commit, &mark);
-        write(dir, "a.txt", "ubah\n");
+        write(dir, "a.txt", "edit\n");
         stage(dir, &status(dir).unstaged).unwrap();
         let before = status(dir);
 
         let result = cancel_after(&mark, |cancel| {
-            gitok_core::commit(dir, "dibatalkan", None, cancel)
+            gitok_core::commit(dir, "cancelled", None, cancel)
         });
         assert!(matches!(result, Err(GitError::Cancelled(_))), "{result:?}");
         assert_eq!(status(dir), before);
         assert!(!dir.join(".git/index.lock").exists());
 
         fs::remove_file(pre_commit).unwrap();
-        commit(dir, "sekarang jadi").unwrap();
+        commit(dir, "now succeeds").unwrap();
         assert_eq!(count(dir), "2");
     }
 
     /// Commit-nya sudah ada saat hook sesudahnya dihentikan.
     #[test]
     fn a_commit_that_was_already_made_is_not_called_cancelled() {
-        let temp = repository(&[("a.txt", b"awal\n")]);
+        let temp = repository(&[("a.txt", b"initial\n")]);
         let dir = temp.path();
-        let mark = dir.join(".git/mulai");
+        let mark = dir.join(".git/start");
         slow_hook(&dir.join(".git/hooks/post-commit"), &mark);
-        write(dir, "a.txt", "ubah\n");
+        write(dir, "a.txt", "edit\n");
         stage(dir, &status(dir).unstaged).unwrap();
         let result = cancel_after(&mark, |cancel| {
-            gitok_core::commit(dir, "sudah jadi", None, cancel)
+            gitok_core::commit(dir, "already done", None, cancel)
         });
         let latest = git(dir, &["log", "-1", "--format=%h"]);
         assert_eq!(result, Ok(Some(latest.trim().to_owned())));
@@ -208,9 +208,9 @@ mod unix {
 
     #[test]
     fn a_stubborn_hook_is_stopped_in_the_end() {
-        let temp = repository(&[("a.txt", b"awal\n")]);
+        let temp = repository(&[("a.txt", b"initial\n")]);
         let dir = temp.path();
-        let mark = dir.join(".git/mulai");
+        let mark = dir.join(".git/start");
         hook(
             &dir.join(".git/hooks/pre-commit"),
             &format!(
@@ -218,16 +218,16 @@ mod unix {
                 mark.display()
             ),
         );
-        write(dir, "a.txt", "ubah\n");
+        write(dir, "a.txt", "edit\n");
         stage(dir, &status(dir).unstaged).unwrap();
         let result = cancel_after(&mark, |cancel| {
-            gitok_core::commit(dir, "dibatalkan", None, cancel)
+            gitok_core::commit(dir, "cancelled", None, cancel)
         });
         assert!(matches!(result, Err(GitError::Cancelled(_))), "{result:?}");
         assert_eq!(count(dir), "1");
         // Bukan hanya git-nya: hook yang tertinggal masih bisa mengubah file.
-        let hook = fs::read_to_string(dir.join(".git/mulai.pid")).unwrap();
-        wait_for("hook berhenti", || {
+        let hook = fs::read_to_string(dir.join(".git/start.pid")).unwrap();
+        wait_for("hook stopped", || {
             let alive = Command::new("kill").args(["-0", hook.trim()]).output();
             !alive.unwrap().status.success()
         });
@@ -235,7 +235,7 @@ mod unix {
 
     /// Dijalankan sebagai "Gitok" di proses sendiri, supaya bisa dimatikan.
     #[test]
-    #[ignore = "dijalankan oleh tes lain di berkas ini"]
+    #[ignore = "invoked by a different test in this file"]
     fn gitok() {
         let Some(dir) = std::env::var_os("GITOK_TEST_REPO").map(PathBuf::from) else {
             return;
@@ -252,11 +252,11 @@ mod unix {
         }
     }
 
-    const KEPT: &str = "penting.txt";
+    const KEPT: &str = "important.txt";
 
     /// Lebih besar dari yang muat di pipa.
     fn message() -> String {
-        format!("Judul\n\n{}\nakhir", "isi yang panjang\n".repeat(20_000))
+        format!("Title\n\n{}\nend", "long content\n".repeat(20_000))
     }
 
     /// Matikan Gitok begitu `mark` muncul, tanpa menyentuh git-nya.
@@ -274,7 +274,7 @@ mod unix {
             gitok.env("PATH", format!("{}:{all}", tools.display()));
         }
         let mut gitok: Child = gitok.spawn().unwrap();
-        wait_for("git berjalan", || mark.exists());
+        wait_for("git is running", || mark.exists());
         // Yang ditulis lewat pipa sempat mengisinya sampai penuh.
         thread::sleep(Duration::from_millis(300));
         gitok.kill().unwrap();
@@ -283,21 +283,21 @@ mod unix {
 
     #[test]
     fn a_commit_outlives_gitok_and_is_whole() {
-        let temp = repository(&[("a.txt", b"awal\n")]);
+        let temp = repository(&[("a.txt", b"initial\n")]);
         let dir = temp.path();
-        let mark = dir.join(".git/mulai");
+        let mark = dir.join(".git/start");
         hook(
             &dir.join(".git/hooks/pre-commit"),
             &format!("touch '{}'\nsleep 2", mark.display()),
         );
-        write(dir, "a.txt", "ubah\n");
+        write(dir, "a.txt", "edit\n");
         stage(dir, &status(dir).unstaged).unwrap();
         die_during("commit", dir, None, &mark);
 
         // Belum selesai: yang terlihat adalah keadaan sebelum commit.
         let reopened = status(dir);
         assert_eq!((reopened.staged.len(), count(dir).as_str()), (1, "1"));
-        wait_for("commit selesai", || count(dir) == "2");
+        wait_for("commit finished", || count(dir) == "2");
         assert!(status(dir).is_clean());
         assert_eq!(git(dir, &["log", "-1", "--format=%B"]), message());
         // Tidak ada yang mengulangnya.
@@ -310,7 +310,7 @@ mod unix {
         let remotes = Remotes::new(&["app"]);
         let (dir, _) = remotes.pair("app");
         save(&dir, "b.txt", "b\n");
-        let mark = remotes.path().join("mulai");
+        let mark = remotes.path().join("start");
         let pre_push = dir.join(".git/hooks/pre-push");
         hook(
             &pre_push,
@@ -329,7 +329,7 @@ mod unix {
     /// git mengembalikan seluruh isi folder itu.
     #[test]
     fn a_discard_never_reaches_files_that_were_not_chosen() {
-        const FOLDER: &str = "folder-dengan-nama-panjang";
+        const FOLDER: &str = "folder-with-a-long-name-01";
         // Panjangnya dipilih supaya potongan 64 KB berakhir tepat di nama
         // foldernya: 65536 = 601 x 109 + 27.
         let names = (0..1500)
@@ -338,17 +338,17 @@ mod unix {
         assert_eq!(names[0].len() + 1, 109);
         assert_eq!(65536 % 109, FOLDER.len() + 1);
         let kept = format!("{FOLDER}/{KEPT}");
-        let mut files = vec![(kept.as_str(), &b"awal\n"[..])];
-        files.extend(names.iter().map(|name| (name.as_str(), &b"awal\n"[..])));
+        let mut files = vec![(kept.as_str(), &b"initial\n"[..])];
+        files.extend(names.iter().map(|name| (name.as_str(), &b"initial\n"[..])));
         let temp = repository(&files);
         let dir = temp.path();
         for (name, _) in &files {
-            write(dir, name, "ubah\n");
+            write(dir, name, "edit\n");
         }
 
         // Git yang lambat membaca, supaya Gitok sempat mati lebih dulu.
         let tools = tempfile::TempDir::new().unwrap();
-        let mark = tools.path().join("mulai");
+        let mark = tools.path().join("start");
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|folder| folder.join("git"))
             .find(|file| file.is_file())
@@ -362,11 +362,11 @@ mod unix {
             ),
         );
         die_during("discard", dir, Some(tools.path()), &mark);
-        wait_for("discard selesai", || {
+        wait_for("discard finished", || {
             // Yang tersisa hanya yang tidak dipilih.
             status(dir).unstaged.len() <= 1
         });
         thread::sleep(Duration::from_millis(200));
-        assert_eq!(fs::read(dir.join(&kept)).unwrap(), b"ubah\n");
+        assert_eq!(fs::read(dir.join(&kept)).unwrap(), b"edit\n");
     }
 }

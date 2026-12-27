@@ -31,6 +31,7 @@ use super::{
     listing::Listing,
     navigation::Page,
     notice::{self, Place},
+    operations::typed,
     queue::Action,
     revision::Edit,
     setup::Mode,
@@ -40,7 +41,7 @@ use crate::{
     components::ROW,
     platform::{folders, programs::Kind, shortcuts},
     projects::Projects,
-    settings::{AUTO_FETCH, Appearance, FontSize, Panel, Scheme, Settings},
+    settings::{AUTO_FETCH, Appearance, FontSize, Panel, Pull, Scheme, Settings},
 };
 
 /// Berisi lama jeda dan potongan perintah git yang harus diperlambat.
@@ -80,7 +81,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         };
         let repos = Repos {
             auth: root.join("libs/auth"),
-            inti: root.join("libs/inti"),
+            core_repo: root.join("libs/core"),
             root,
         };
         appearance(&mut flow, &repos).await;
@@ -100,10 +101,11 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         push_all(&mut flow, &repos).await;
         discard(&mut flow, &repos).await;
         in_a_hurry(&mut flow, &repos).await;
-        long_list(&mut flow, &repos.inti).await;
+        long_list(&mut flow, &repos.core_repo).await;
         from_outside(&mut flow, &repos.root).await;
         auto_fetch(&mut flow, &repos).await;
         pages(&mut flow, &repos).await;
+        remotes(&mut flow, &repos).await;
         projects(&mut flow, &repos).await;
         dropping(&mut flow, &repos).await;
         switching_projects(&mut flow, &repos).await;
@@ -111,6 +113,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         branching(&mut flow, &repos).await;
         checkout_commit(&mut flow, &repos.root).await;
         create_projects(&mut flow, &repos).await;
+        workspaces(&mut flow, &repos).await;
         settings(&mut flow).await;
         motion(&mut flow, &repos).await;
         // Terakhir, karena jendela lain bisa menutupi yang ini.
@@ -124,7 +127,7 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
 struct Repos {
     root: PathBuf,
     auth: PathBuf,
-    inti: PathBuf,
+    core_repo: PathBuf,
 }
 
 impl Repos {
@@ -214,7 +217,7 @@ async fn appearance(flow: &mut Flow<'_>, repos: &Repos) {
 /// Tombol panah, Enter dan Esc dikirim melalui jendela, seperti di daftar lain.
 async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
     let root = &repos.root;
-    flow.write(root, "pesan tetap");
+    flow.write(root, "unchanged message");
     flow.with(|this, window, cx| {
         let draft = this.draft(root, window, cx);
         draft.focus_handle(cx).focus(window, cx);
@@ -237,7 +240,7 @@ async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
     let draft = flow.message(root);
     flow.check(
         "the command palette skips disabled actions and returns focus to the draft",
-        focused && matched == 1 && !selected && cleared && restored && draft == "pesan tetap",
+        focused && matched == 1 && !selected && cleared && restored && draft == "unchanged message",
         format_args!("focus {focused} matches {matched} selected {selected} cleared {cleared} restored {restored} draft {draft}"),
     );
 
@@ -255,13 +258,13 @@ async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
     flow.press(shortcuts::PALETTE);
     flow.query("Find files");
     flow.press("enter");
-    flow.query("PANJANG");
+    flow.query("LONG");
     let file = flow.palette_state();
     flow.press("enter");
     let opened = flow.with(|this, _, _| {
         this.navigation.page() == Page::Changes
             && this.navigation.tab().file.as_ref().is_some_and(|file| {
-                file.change.path == Path::new("panjang.txt")
+                file.change.path == Path::new("long.txt")
                     && file.source == Source::Area(Area::Unstaged)
             })
     });
@@ -275,8 +278,8 @@ async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
     flow.press(shortcuts::PALETTE);
     flow.query("Find commits");
     flow.press("enter");
-    flow.query("Tambah");
-    flow.query("awal app");
+    flow.query("Add");
+    flow.query("initial app");
     let start = Instant::now();
     while flow.palette_state().1 != 1 && start.elapsed() < Duration::from_secs(5) {
         flow.pause(PAUSE).await;
@@ -291,7 +294,7 @@ async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
     });
     flow.check(
         "commit search only opens the latest match",
-        found.as_deref() == Some("Awal app"),
+        found.as_deref() == Some("Initial app"),
         format_args!("{found:?}"),
     );
     flow.with(|this, window, cx| {
@@ -322,7 +325,7 @@ async fn palette(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Stage satu bagian dari sebuah file, lalu commit.
 async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
-    let file = Path::new("panjang.txt");
+    let file = Path::new("long.txt");
     flow.open_file(file);
     flow.until("both parts of the file", |this| {
         let opened = this.navigation.tab().file.as_ref();
@@ -341,7 +344,7 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
     flow.with(|this, window, cx| {
         let opened = this.navigation.tab().file.as_ref();
         let first = opened.map(|opened| opened.toggles.of(0, cx));
-        first.expect("tombol bagian").focus(window, cx);
+        first.expect("hunk button").focus(window, cx);
     });
     flow.press("enter");
     let is_waiting = flow.with(|this, _, _| {
@@ -379,17 +382,17 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
         unified == DiffMode::Unified && !Settings::load(folders::settings()).0.split_diff(),
         format_args!("{unified:?}"),
     );
-    flow.write(&repos.root, "Ubah bagian awal");
+    flow.write(&repos.root, "Edit the first hunk");
     flow.commit().await;
-    let committed = git(&repos.root, &["show", "HEAD:panjang.txt"]);
+    let committed = git(&repos.root, &["show", "HEAD:long.txt"]);
     let left = fs::read_to_string(repos.root.join(file)).unwrap_or_default();
     let subject = git(&repos.root, &["log", "-1", "--format=%s"]);
     flow.check(
         "only the staged part is committed",
-        subject == "Ubah bagian awal"
-            && committed.contains("awal diubah")
-            && !committed.contains("akhir diubah")
-            && left.contains("akhir diubah"),
+        subject == "Edit the first hunk"
+            && committed.contains("edited start")
+            && !committed.contains("edited end")
+            && left.contains("edited end"),
         format_args!("{subject:?}: {committed:?}"),
     );
     let (message, error) = (flow.message(&repos.root), flow.error());
@@ -402,14 +405,14 @@ async fn part_of_a_file(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Tombol panah ditekan lebih cepat daripada git membaca diff-nya.
 async fn arrows(flow: &mut Flow<'_>, repos: &Repos) {
-    let inti = &repos.inti;
+    let core_repo = &repos.core_repo;
     let names = ["b1.txt", "b2.txt", "b3.txt", "b4.txt"];
     for name in names {
-        fs::write(inti.join(name), format!("isi {name}\n")).expect("file uji");
+        fs::write(core_repo.join(name), format!("content {name}\n")).expect("test file");
     }
-    flow.select(inti);
+    flow.select(core_repo);
     flow.reload().await;
-    flow.slow_down(&["inti", " diff "]);
+    flow.slow_down(&["core", " diff "]);
     for _ in names {
         flow.press("down");
     }
@@ -436,7 +439,7 @@ async fn arrows(flow: &mut Flow<'_>, repos: &Repos) {
         format_args!("{before:?} → {after:?}"),
     );
     for name in names {
-        fs::remove_file(inti.join(name)).expect("file uji");
+        fs::remove_file(core_repo.join(name)).expect("test file");
     }
     flow.select(&repos.root);
     flow.reload().await;
@@ -444,7 +447,7 @@ async fn arrows(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Yang selesai dibaca setelah pengguna berpindah tidak boleh muncul.
 async fn late_results(flow: &mut Flow<'_>, repos: &Repos) {
-    flow.slow_down(&["proyek ", " log "]);
+    flow.slow_down(&["project ", " log "]);
     flow.with(|this, _, cx| this.show_page(Page::History, cx));
     flow.slow_started().await;
     let before = flow.listing();
@@ -455,11 +458,11 @@ async fn late_results(flow: &mut Flow<'_>, repos: &Repos) {
     let after = flow.listing();
     flow.check(
         "a late history does not replace another repository",
-        before == "unread" && shown.contains("Awal auth") && shown == after,
+        before == "unread" && shown.contains("Initial auth") && shown == after,
         format_args!("{before} → {shown} → {after}"),
     );
 
-    flow.slow_down(&["proyek ", " log "]);
+    flow.slow_down(&["project ", " log "]);
     flow.select(&repos.root);
     flow.slow_started().await;
     flow.with(|this, _, cx| this.show_page(Page::Branches, cx));
@@ -474,8 +477,8 @@ async fn late_results(flow: &mut Flow<'_>, repos: &Repos) {
     );
 
     flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
-    flow.slow_down(&["proyek ", " diff "]);
-    flow.open_file(Path::new("panjang.txt"));
+    flow.slow_down(&["project ", " diff "]);
+    flow.open_file(Path::new("long.txt"));
     flow.slow_started().await;
     let is_open = |this: &mut Gitok| this.navigation.tab().file.is_some();
     let before = flow.with(|this, _, _| is_open(this));
@@ -490,7 +493,7 @@ async fn late_results(flow: &mut Flow<'_>, repos: &Repos) {
 
     flow.with(|this, _, cx| this.show_page(Page::Worktrees, cx));
     flow.slow_down(&["rev-parse"]);
-    let other = repos.inti.clone();
+    let other = repos.core_repo.clone();
     flow.with(|this, window, cx| this.open_worktree(other, window, cx));
     flow.slow_started().await;
     flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
@@ -504,16 +507,16 @@ async fn late_results(flow: &mut Flow<'_>, repos: &Repos) {
 }
 
 async fn drafts(flow: &mut Flow<'_>, repos: &Repos) {
-    flow.write(&repos.root, "pesan induk");
-    flow.write(&repos.auth, "pesan auth");
-    for repo in [&repos.root, &repos.inti, &repos.auth, &repos.root] {
+    flow.write(&repos.root, "parent message");
+    flow.write(&repos.auth, "auth message");
+    for repo in [&repos.root, &repos.core_repo, &repos.auth, &repos.root] {
         flow.select(repo);
         flow.pause(PAUSE).await;
     }
-    let all = [&repos.root, &repos.auth, &repos.inti].map(|repo| flow.message(repo));
+    let all = [&repos.root, &repos.auth, &repos.core_repo].map(|repo| flow.message(repo));
     flow.check(
         "every repository keeps its own message",
-        all == ["pesan induk", "pesan auth", ""],
+        all == ["parent message", "auth message", ""],
         format_args!("{all:?}"),
     );
 }
@@ -552,13 +555,13 @@ async fn refusals(flow: &mut Flow<'_>, repos: &Repos) {
 async fn failed_commits(flow: &mut Flow<'_>, repos: &Repos) {
     let root = &repos.root;
     let before = head(root);
-    hook(root, "pre-commit", "echo ditolak hook >&2; exit 1");
+    hook(root, "pre-commit", "echo rejected by hook >&2; exit 1");
     flow.stage(root).await;
     flow.commit().await;
     let (message, error) = (flow.message(root), flow.error());
     flow.check(
         "a refused commit keeps its message",
-        message == "pesan induk" && error.contains("ditolak hook") && head(root) == before,
+        message == "parent message" && error.contains("rejected by hook") && head(root) == before,
         format_args!("{message:?}, error {error:?}"),
     );
 
@@ -571,7 +574,7 @@ async fn failed_commits(flow: &mut Flow<'_>, repos: &Repos) {
         let (message, staged) = (flow.message(root), flow.status(root).staged.len());
         flow.check(
             "a cancelled commit keeps its message",
-            message == "pesan induk" && staged > 0 && head(root) == before,
+            message == "parent message" && staged > 0 && head(root) == before,
             format_args!("{message:?}, {staged} staged"),
         );
     } else {
@@ -581,13 +584,13 @@ async fn failed_commits(flow: &mut Flow<'_>, repos: &Repos) {
     // Berpindah dan menulis lagi selagi commit-nya berjalan.
     hook(root, "pre-commit", "sleep 1");
     flow.with(|this, window, cx| this.commit(window, cx));
-    flow.write(root, "pesan berikutnya");
+    flow.write(root, "next message");
     flow.select(&repos.auth);
     flow.idle().await;
     let (next, other) = (flow.message(root), flow.message(&repos.auth));
     flow.check(
         "a commit leaves newer and other messages alone",
-        next == "pesan berikutnya" && other == "pesan auth" && head(root) != before,
+        next == "next message" && other == "auth message" && head(root) != before,
         format_args!("{next:?}, {other:?}"),
     );
     hook(root, "pre-commit", "exit 0");
@@ -597,24 +600,24 @@ async fn failed_commits(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Git yang terhenti meninggalkan kunci; setelah dihapus, semuanya bisa lagi.
 async fn locked(flow: &mut Flow<'_>, repos: &Repos) {
-    let inti = &repos.inti;
-    flow.select(inti);
-    fs::write(inti.join("a.txt"), "satu\ndua\ntiga\nempat\n").expect("file uji");
+    let core_repo = &repos.core_repo;
+    flow.select(core_repo);
+    fs::write(core_repo.join("a.txt"), "one\ntwo\nthree\nfour\n").expect("test file");
     flow.reload().await;
-    let lock = git_dir(inti).join("index.lock");
-    fs::write(&lock, "").expect("kunci uji");
-    flow.stage(inti).await;
-    let (error, staged) = (flow.error(), flow.status(inti).staged.len());
+    let lock = git_dir(core_repo).join("index.lock");
+    fs::write(&lock, "").expect("test lock");
+    flow.stage(core_repo).await;
+    let (error, staged) = (flow.error(), flow.status(core_repo).staged.len());
     let is_reported = error.contains("index.lock") && staged == 0;
-    fs::remove_file(&lock).expect("kunci uji");
+    fs::remove_file(&lock).expect("test lock");
     flow.reload().await;
-    flow.stage(inti).await;
-    flow.write(inti, "Tambah empat");
+    flow.stage(core_repo).await;
+    flow.write(core_repo, "Add four");
     flow.commit().await;
-    let subject = git(inti, &["log", "-1", "--format=%s"]);
+    let subject = git(core_repo, &["log", "-1", "--format=%s"]);
     flow.check(
         "work continues after a lock is removed",
-        is_reported && subject == "Tambah empat",
+        is_reported && subject == "Add four",
         format_args!("{error:?}, then {subject:?}"),
     );
 }
@@ -622,87 +625,90 @@ async fn locked(flow: &mut Flow<'_>, repos: &Repos) {
 /// Tanpa AI. Tidak ada agent yang boleh dipanggil, dan yang menjalankan commit
 /// tetap pengguna.
 async fn auto_commit(flow: &mut Flow<'_>, repos: &Repos) {
-    const WRITTEN: &str = "Update 1 file, delete 1 file\n\n- Update a.txt\n- Delete panjang.txt";
+    const WRITTEN: &str = "Update 1 file, delete 1 file\n\n- Update a.txt\n- Delete long.txt";
     const UNDO: &str = if cfg!(target_os = "macos") {
         "cmd-z"
     } else {
         "ctrl-z"
     };
-    let inti = &repos.inti;
-    flow.select(inti);
-    flow.agent_answers(Duration::ZERO, 0, "tidak boleh dipakai");
-    fs::write(inti.join("a.txt"), "diubah\n").expect("file uji");
-    fs::remove_file(inti.join("panjang.txt")).expect("file uji");
-    fs::write(inti.join("baru.txt"), "baru\n").expect("file uji");
-    flow.write(inti, "draf saya");
+    let core_repo = &repos.core_repo;
+    flow.select(core_repo);
+    flow.agent_answers(Duration::ZERO, 0, "must not be used");
+    fs::write(core_repo.join("a.txt"), "modified\n").expect("test file");
+    fs::remove_file(core_repo.join("long.txt")).expect("test file");
+    fs::write(core_repo.join("new.txt"), "new\n").expect("test file");
+    flow.write(core_repo, "my draft");
     flow.reload().await;
-    let before = head(inti);
+    let before = head(core_repo);
     // Klik kedua datang sebelum tombolnya sempat dimatikan.
     flow.with(|this, window, cx| {
         for _ in 0..2 {
-            this.auto_commit(inti.clone(), this.settings.agent(), window, cx);
+            this.auto_commit(core_repo.clone(), this.settings.agent(), window, cx);
         }
     });
     flow.idle().await;
-    let (message, error) = (flow.message(inti), flow.error());
-    let staged = flow.status(inti).staged.len();
+    let (message, error) = (flow.message(core_repo), flow.error());
+    let staged = flow.status(core_repo).staged.len();
     flow.check(
         "Auto Commit only fills the message box, without an agent",
         message == WRITTEN
             && staged == 0
-            && head(inti) == before
+            && head(core_repo) == before
             && error.is_empty()
             && !flow.agent_has_started(),
         format_args!("{message:?}, {staged} staged, error {error:?}"),
     );
 
     flow.with(|this, window, cx| {
-        let draft = this.draft(inti, window, cx);
+        let draft = this.draft(core_repo, window, cx);
         draft.update(cx, |draft, cx| draft.focus(window, cx));
     });
     flow.press(UNDO);
-    let draft = flow.message(inti);
+    let draft = flow.message(core_repo);
     flow.check(
         "undo brings back what Auto Commit replaced",
-        draft == "draf saya",
+        draft == "my draft",
         format_args!("{draft:?}"),
     );
 
-    flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
+    flow.with(|this, window, cx| this.auto_commit(core_repo.clone(), None, window, cx));
     flow.idle().await;
-    let mut changes = flow.status(inti).unstaged;
-    changes.retain(|change| change.path != Path::new("baru.txt"));
+    let mut changes = flow.status(core_repo).unstaged;
+    changes.retain(|change| change.path != Path::new("new.txt"));
     flow.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
     flow.idle().await;
     flow.commit().await;
-    let written = git(inti, &["log", "-1", "--format=%B"]);
-    let (draft, left) = (flow.message(inti), flow.status(inti).unstaged.len());
+    let written = git(core_repo, &["log", "-1", "--format=%B"]);
+    let (draft, left) = (
+        flow.message(core_repo),
+        flow.status(core_repo).unstaged.len(),
+    );
     flow.check(
         "the user commits with that message",
         written.trim() == WRITTEN && draft.is_empty() && left == 1,
         format_args!("{written:?}, draft {draft:?}, {left} left"),
     );
 
-    flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
+    flow.with(|this, window, cx| this.auto_commit(core_repo.clone(), None, window, cx));
     let error = flow.error();
     flow.check(
         "Auto Commit explains that only new files are left",
         error.starts_with("Stage the new files first"),
         &error,
     );
-    fs::remove_file(inti.join("baru.txt")).expect("file uji");
+    fs::remove_file(core_repo.join("new.txt")).expect("test file");
 }
 
 async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
     const WRITING: Duration = Duration::from_millis(1500);
-    let inti = &repos.inti;
+    let core_repo = &repos.core_repo;
     flow.with(|this, _, cx| {
         this.open_settings(cx);
         this.choose_agent(Some(Agent::Claude), cx);
     });
     flow.draw();
     let saved = Settings::load(folders::settings()).0.agent();
-    flow.select(inti);
+    flow.select(core_repo);
     let is_closed = flow.with(|this, _, _| this.preferences.is_none());
     flow.check(
         "the chosen agent is saved",
@@ -711,21 +717,21 @@ async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
     );
 
     // Pengguna berpindah repo sebelum agent selesai menulis.
-    fs::write(inti.join("a.txt"), "untuk agent\n").expect("file uji");
+    fs::write(core_repo.join("a.txt"), "for the agent\n").expect("test file");
     flow.reload().await;
-    let before = head(inti);
-    flow.agent_answers(WRITING, 0, "Pesan dari agent");
-    flow.start_auto_commit(inti).await;
+    let before = head(core_repo);
+    flow.agent_answers(WRITING, 0, "Message from the agent");
+    flow.start_auto_commit(core_repo).await;
     flow.select(&repos.auth);
-    let writing = flow.progress(inti).await;
+    let writing = flow.progress(core_repo).await;
     flow.idle().await;
-    let (message, other) = (flow.message(inti), flow.message(&repos.auth));
+    let (message, other) = (flow.message(core_repo), flow.message(&repos.auth));
     let (done, runs) = (flow.done(), flow.agent_runs());
-    let expected = "libs/inti: The message is ready. Stage the changes, then commit";
+    let expected = "libs/core: The message is ready. Stage the changes, then commit";
     flow.check(
         "the agent's message waits in the repository it is for",
         writing == "Claude is writing the message..."
-            && message == "Pesan dari agent"
+            && message == "Message from the agent"
             && other.is_empty()
             && done == Some((Place::Footer, expected.to_owned()))
             && runs == 1,
@@ -735,68 +741,68 @@ async fn auto_commit_with_agent(flow: &mut Flow<'_>, repos: &Repos) {
     let error = flow.error();
     flow.check(
         "the agent reads the changes, and nothing is committed",
-        input.contains("+untuk agent") && error.is_empty() && head(inti) == before,
+        input.contains("+for the agent") && error.is_empty() && head(core_repo) == before,
         format_args!("error {error:?}, input {input:?}"),
     );
 
     // Menulis ulang, sambil men-stage selagi agent menulis.
-    flow.select(inti);
-    flow.agent_answers(WRITING, 0, "Pesan kedua");
-    flow.start_auto_commit(inti).await;
-    let changes = flow.status(inti).unstaged;
+    flow.select(core_repo);
+    flow.agent_answers(WRITING, 0, "Second message");
+    flow.start_auto_commit(core_repo).await;
+    let changes = flow.status(core_repo).unstaged;
     flow.with(|this, window, cx| this.act_here(Some(Action::Stage(changes)), window, cx));
     flow.idle().await;
-    let (message, error) = (flow.message(inti), flow.error());
-    let staged = flow.status(inti).staged.len();
+    let (message, error) = (flow.message(core_repo), flow.error());
+    let staged = flow.status(core_repo).staged.len();
     flow.check(
         "staging continues while the agent writes",
-        message == "Pesan kedua" && staged == 1 && error.is_empty(),
+        message == "Second message" && staged == 1 && error.is_empty(),
         format_args!("{message:?}, {staged} staged, error {error:?}"),
     );
 
-    flow.start_auto_commit(inti).await;
-    flow.write(inti, "tulisan saya");
+    flow.start_auto_commit(core_repo).await;
+    flow.write(core_repo, "my text");
     flow.idle().await;
-    let (message, error) = (flow.message(inti), flow.error());
+    let (message, error) = (flow.message(core_repo), flow.error());
     flow.check(
         "what the user writes in the meantime is kept",
-        message == "tulisan saya" && error.contains("your text was kept"),
+        message == "my text" && error.contains("your text was kept"),
         format_args!("{message:?}, error {error:?}"),
     );
 
-    flow.agent_answers(Duration::from_secs(30), 0, "terlambat");
-    flow.start_auto_commit(inti).await;
-    flow.with(|this, _, _| this.operations.cancel(inti));
+    flow.agent_answers(Duration::from_secs(30), 0, "late");
+    flow.start_auto_commit(core_repo).await;
+    flow.with(|this, _, _| this.operations.cancel(core_repo));
     flow.idle().await;
-    let (message, error) = (flow.message(inti), flow.error());
+    let (message, error) = (flow.message(core_repo), flow.error());
     flow.check(
         "Auto Commit can be cancelled while the agent writes",
-        message == "tulisan saya" && error.contains("cancelled"),
+        message == "my text" && error.contains("cancelled"),
         format_args!("{message:?}, error {error:?}"),
     );
 
-    flow.agent_answers(Duration::ZERO, 1, "kunci salah");
-    flow.start_auto_commit(inti).await;
+    flow.agent_answers(Duration::ZERO, 1, "invalid key");
+    flow.start_auto_commit(core_repo).await;
     flow.idle().await;
     let offers = flow.with(|this, _, _| {
         let kind = this.notice.as_ref().map(|notice| notice.kind.clone());
-        kind == Some(notice::Kind::NoMessage(inti.clone()))
+        kind == Some(notice::Kind::NoMessage(core_repo.clone()))
     });
-    let (kept, error) = (flow.message(inti), flow.error());
-    flow.with(|this, window, cx| this.auto_commit(inti.clone(), None, window, cx));
+    let (kept, error) = (flow.message(core_repo), flow.error());
+    flow.with(|this, window, cx| this.auto_commit(core_repo.clone(), None, window, cx));
     flow.idle().await;
-    let message = flow.message(inti);
+    let message = flow.message(core_repo);
     flow.check(
         "a failing agent leaves the choice to the user",
         offers
-            && kept == "tulisan saya"
-            && error.contains("kunci salah")
+            && kept == "my text"
+            && error.contains("invalid key")
             && message == "Update a.txt"
-            && head(inti) == before,
+            && head(core_repo) == before,
         format_args!("{kept:?}, error {error:?}, then {message:?}"),
     );
     flow.commit().await;
-    let (subject, draft) = (subject(inti), flow.message(inti));
+    let (subject, draft) = (subject(core_repo), flow.message(core_repo));
     flow.check(
         "the last message is the one that is committed",
         subject == "Update a.txt" && draft.is_empty(),
@@ -813,7 +819,7 @@ async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
     flow.listed().await;
     flow.with(|this, window, cx| {
         this.worktree_name
-            .update(cx, |input, cx| input.set_value("sampingan", window, cx));
+            .update(cx, |input, cx| input.set_value("side", window, cx));
         this.create_worktree(window, cx);
     });
     flow.idle().await;
@@ -828,7 +834,7 @@ async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
     .await;
     flow.check(
         "successful operations are announced briefly",
-        result == Some((Place::Footer, "Created worktree for sampingan".into())),
+        result == Some((Place::Footer, "Created worktree for side".into())),
         format_args!("{result:?}"),
     );
     let path = flow.with(|this, _, _| match &this.navigation.tab().listing {
@@ -838,23 +844,23 @@ async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
         }
         _ => None,
     });
-    let path = path.expect("worktree baru");
+    let path = path.expect("new worktree");
     let target = path.clone();
     flow.with(|this, window, cx| this.open_worktree(target, window, cx));
     flow.until("the new worktree", |this| {
         this.navigation.repo() == Some(&path) && this.selected_repo().is_some()
     })
     .await;
-    fs::write(path.join("sampingan.txt"), "isi\n").expect("file uji");
+    fs::write(path.join("side.txt"), "content\n").expect("test file");
     flow.reload().await;
     flow.stage(&path).await;
-    flow.write(&path, "Dari worktree");
+    flow.write(&path, "From worktree");
     flow.commit().await;
     let subject = git(&path, &["log", "-1", "--format=%s"]);
     let branch = git(&path, &["branch", "--show-current"]);
     flow.check(
         "a new worktree has its own branch and commits",
-        subject == "Dari worktree" && branch == "sampingan" && head(root) == before,
+        subject == "From worktree" && branch == "side" && head(root) == before,
         format_args!("{subject:?} on {branch:?}"),
     );
     flow.open_project(root).await;
@@ -872,27 +878,27 @@ async fn worktree(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Pull lalu push, sedangkan remote dan repo ini sama-sama punya commit baru.
 async fn sync(flow: &mut Flow<'_>, repos: &Repos) {
-    let (auth, friend) = (&repos.auth, repos.beside("teman"));
-    save(&friend, "teman.txt", "dari teman\n");
+    let (auth, friend) = (&repos.auth, repos.beside("friend"));
+    save(&friend, "friend.txt", "from friend\n");
     git(&friend, &["push", "--quiet"]);
-    save(auth, "sini.txt", "dari sini\n");
+    save(auth, "here.txt", "from here\n");
     flow.reload().await;
     flow.select(auth);
     flow.sync().await;
     let (error, remote) = (flow.error(), head(&repos.beside("auth.git")));
     flow.check(
         "Sync brings both sides together",
-        error.is_empty() && remote == head(auth) && auth.join("teman.txt").exists(),
+        error.is_empty() && remote == head(auth) && auth.join("friend.txt").exists(),
         format_args!("error {error:?}"),
     );
 }
 
 async fn sync_with_conflicts(flow: &mut Flow<'_>, repos: &Repos) {
-    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    let (auth, friend) = (&repos.auth, repos.beside("friend"));
     git(&friend, &["pull", "--quiet"]);
-    save(&friend, "a.txt", "versi teman\n");
+    save(&friend, "a.txt", "remote version\n");
     git(&friend, &["push", "--quiet"]);
-    save(auth, "a.txt", "versi sini\n");
+    save(auth, "a.txt", "local version\n");
     flow.reload().await;
     let remote = head(&repos.beside("auth.git"));
     flow.sync().await;
@@ -907,7 +913,7 @@ async fn sync_with_conflicts(flow: &mut Flow<'_>, repos: &Repos) {
         format_args!("{conflicts:?}, {message:?}, error {error:?}"),
     );
 
-    fs::write(auth.join("a.txt"), "versi berdua\n").expect("file uji");
+    fs::write(auth.join("a.txt"), "combined version\n").expect("test file");
     flow.with(|this, window, cx| this.act_here(Some(Action::Stage(conflicts)), window, cx));
     flow.idle().await;
     flow.commit().await;
@@ -926,26 +932,29 @@ async fn sync_with_conflicts(flow: &mut Flow<'_>, repos: &Repos) {
 /// Submodule dikirim lebih dulu, supaya induknya tidak menunjuk ke commit yang
 /// belum ada di remote.
 async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
-    let remotes = ["auth.git", "inti.git", "app.git"].map(|name| repos.beside(name));
-    let order = repos.beside("urutan");
+    let remotes = ["auth.git", "core.git", "app.git"].map(|name| repos.beside(name));
+    let order = repos.beside("order");
     for remote in &remotes {
         let name = remote.file_name().unwrap_or_default().display();
-        let script = format!("echo {name} >> ../urutan");
+        let script = format!("echo {name} >> ../order");
         write_hook(&remote.join("hooks/post-receive"), &script);
     }
-    save(&repos.auth, "akhir.txt", "akhir\n");
+    save(&repos.auth, "end.txt", "end\n");
     git(&repos.root, &["add", "libs"]);
-    git(&repos.root, &["commit", "--quiet", "-m", "Catat submodule"]);
+    git(
+        &repos.root,
+        &["commit", "--quiet", "-m", "Record submodules"],
+    );
     flow.reload().await;
     flow.select(&repos.auth);
 
     // Proyek lain juga punya sesuatu untuk dikirim. Tombol lama tidak
     // boleh menjalankan Push All di sana.
-    let other = repos.beside("awal-inti");
-    save(&other, "sendiri.txt", "belum dikirim\n");
+    let other = repos.beside("initial-core");
+    save(&other, "own.txt", "not pushed\n");
     let before = remotes.each_ref().map(|remote| head(remote));
     let refuse = remotes[0].join("hooks/pre-receive");
-    write_hook(&refuse, "sleep 1; echo ditolak remote >&2; exit 1");
+    write_hook(&refuse, "sleep 1; echo rejected by remote >&2; exit 1");
     flow.with(|this, window, cx| this.push_all(&repos.root, window, cx));
     flow.select(&repos.root);
     let progress = flow.progress(&repos.auth).await;
@@ -973,7 +982,7 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
         format_args!("kept {retained}, returned {returned}"),
     );
     // Kegagalannya harus tetap terlihat, dan menyebut repo yang gagal.
-    flow.select(&repos.inti);
+    flow.select(&repos.core_repo);
     flow.with(|this, _, cx| this.show_page(Page::History, cx));
     flow.with(|this, _, cx| this.open_settings(cx));
     flow.draw();
@@ -986,7 +995,7 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
     flow.check(
         "a refused push stops the repositories after it",
         error.contains("auth")
-            && error.contains("ditolak remote")
+            && error.contains("rejected by remote")
             && error.contains("Not pushed yet")
             && before[2] == sent[2],
         format_args!("error {error:?}"),
@@ -1000,12 +1009,12 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
         format_args!("{progress:?}, turn {turn:?}, error {error:?}, done {done:?}"),
     );
 
-    fs::remove_file(refuse).expect("hook uji");
+    fs::remove_file(refuse).expect("test hook");
     flow.with(|this, window, cx| this.push_all(&repos.root, window, cx));
     flow.idle().await;
     let (error, done) = (flow.error(), flow.done());
     let sent = remotes.each_ref().map(|remote| head(remote));
-    let local = [&repos.auth, &repos.inti, &repos.root].map(|repo| head(repo));
+    let local = [&repos.auth, &repos.core_repo, &repos.root].map(|repo| head(repo));
     let order = fs::read_to_string(order).unwrap_or_default();
     flow.check(
         "Push all sends every submodule before its parent",
@@ -1022,7 +1031,7 @@ async fn discard(flow: &mut Flow<'_>, repos: &Repos) {
     let root = &repos.root;
     flow.select(root);
     let known = "a.txt";
-    let before = fs::read_to_string(root.join(known)).expect("file uji");
+    let before = fs::read_to_string(root.join(known)).expect("test file");
     let (count, error) = flow.discard(root, known).await;
     let after = fs::read_to_string(root.join(known)).unwrap_or_default();
     flow.check(
@@ -1037,7 +1046,7 @@ async fn discard(flow: &mut Flow<'_>, repos: &Repos) {
         println!("skipped  {NAME} (only in CI)");
         return;
     }
-    let new = "buangan.txt";
+    let new = "discarded.txt";
     let (count, error) = flow.discard(root, new).await;
     flow.check(
         NAME,
@@ -1048,13 +1057,13 @@ async fn discard(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Ditekan lagi sebelum yang sebelumnya selesai.
 async fn in_a_hurry(flow: &mut Flow<'_>, repos: &Repos) {
-    let all = [&repos.root, &repos.inti, &repos.auth];
+    let all = [&repos.root, &repos.core_repo, &repos.auth];
     let own = |repo: &Path| {
         let name = repo.file_name().unwrap_or_default();
-        PathBuf::from(format!("milik-{}.txt", name.display()))
+        PathBuf::from(format!("owned-{}.txt", name.display()))
     };
     for repo in all {
-        fs::write(repo.join(own(repo)), "baru\n").expect("file uji");
+        fs::write(repo.join(own(repo)), "new\n").expect("test file");
     }
     flow.reload().await;
     flow.slow_down(&[" diff "]);
@@ -1080,7 +1089,7 @@ async fn in_a_hurry(flow: &mut Flow<'_>, repos: &Repos) {
     let count = |repo: &Path| git(repo, &["rev-list", "--count", "HEAD"]);
     let before = count(last);
     flow.stage(last).await;
-    flow.write(last, "Sekali saja");
+    flow.write(last, "Only once");
     for _ in 0..3 {
         flow.press(shortcuts::COMMIT);
     }
@@ -1092,8 +1101,8 @@ async fn in_a_hurry(flow: &mut Flow<'_>, repos: &Repos) {
         second == first + 1 && error.is_empty(),
         format_args!("{before} → {after}, error {error:?}"),
     );
-    for repo in [&repos.root, &repos.inti] {
-        fs::remove_file(repo.join(own(repo))).expect("file uji");
+    for repo in [&repos.root, &repos.core_repo] {
+        fs::remove_file(repo.join(own(repo))).expect("test file");
     }
     flow.reload().await;
 }
@@ -1102,10 +1111,10 @@ async fn in_a_hurry(flow: &mut Flow<'_>, repos: &Repos) {
 async fn long_list(flow: &mut Flow<'_>, repo: &Path) {
     /// Baris pertama adalah judulnya, jadi ini file ke-30.
     const START: usize = 30;
-    let folder = repo.join("panjang");
-    fs::create_dir(&folder).expect("folder uji");
+    let folder = repo.join("long");
+    fs::create_dir(&folder).expect("test folder");
     for ix in 1..=80 {
-        fs::write(folder.join(format!("{ix:02}.txt")), "baru\n").expect("file uji");
+        fs::write(folder.join(format!("{ix:02}.txt")), "new\n").expect("test file");
     }
     flow.select(repo);
     flow.reload().await;
@@ -1139,7 +1148,7 @@ async fn long_list(flow: &mut Flow<'_>, repo: &Path) {
     let after = flow.with(spot);
     let staged = git(repo, &["diff", "--cached", "--name-only"]);
     let staged = staged.lines().collect::<Vec<_>>();
-    let expected = (START..START + 5).map(|ix| format!("panjang/{ix}.txt"));
+    let expected = (START..START + 5).map(|ix| format!("long/{ix}.txt"));
     let error = flow.error();
     flow.check(
         "staging one by one keeps the list, and the focus, in place",
@@ -1159,26 +1168,26 @@ async fn long_list(flow: &mut Flow<'_>, repo: &Path) {
         format_args!("{staged} staged, {left} left, focus {has_focus}, error {error:?}"),
     );
     git(repo, &["reset", "--quiet"]);
-    fs::remove_dir_all(folder).expect("folder uji");
+    fs::remove_dir_all(folder).expect("test folder");
     flow.reload().await;
 }
 
 /// Berubah oleh editor atau terminal selagi Gitok dipakai.
 async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
-    let file = Path::new("luar.txt");
+    let file = Path::new("external.txt");
     let write = |changed: &[usize]| {
         let lines = (1..=80).map(|line| match changed.contains(&line) {
-            true => format!("baris {line}, diubah\n"),
-            false => format!("baris {line}\n"),
+            true => format!("line {line}, modified\n"),
+            false => format!("line {line}\n"),
         });
-        fs::write(repo.join(file), lines.collect::<String>()).expect("file uji");
+        fs::write(repo.join(file), lines.collect::<String>()).expect("test file");
     };
     write(&[]);
-    git(repo, &["add", "luar.txt"]);
-    git(repo, &["commit", "--quiet", "-m", "File dari luar"]);
+    git(repo, &["add", "external.txt"]);
+    git(repo, &["commit", "--quiet", "-m", "External file"]);
     // Supaya riwayatnya lebih panjang daripada jendelanya.
     for number in 1..=40 {
-        let subject = format!("Lama {number}");
+        let subject = format!("Old {number}");
         git(
             repo,
             &["commit", "--quiet", "--allow-empty", "-m", &subject],
@@ -1188,7 +1197,7 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
     flow.select(repo);
     flow.with(|this, _, cx| this.show_page(Page::Changes, cx));
     flow.reload().await;
-    flow.write(repo, "draf yang belum selesai");
+    flow.write(repo, "unfinished draft");
     flow.open_file(file);
     let parts = |count: usize| {
         move |this: &mut Gitok| {
@@ -1209,7 +1218,7 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
     let (message, error) = (flow.message(repo), flow.error());
     flow.check(
         "a change made elsewhere shows by itself, and the draft stays",
-        message == "draf yang belum selesai" && error.is_empty(),
+        message == "unfinished draft" && error.is_empty(),
         format_args!("{message:?}, error {error:?}"),
     );
 
@@ -1220,10 +1229,10 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
     // Yang tidak mungkin digulir akan dikembalikan ke atas di sini.
     flow.draw();
     let read = flow.top_commit();
-    git(repo, &["commit", "--quiet", "-am", "Dari terminal"]);
+    git(repo, &["commit", "--quiet", "-am", "From terminal"]);
     let is_listed = |this: &mut Gitok| match &this.navigation.tab().listing {
         Some(Ok(Listing::History { rows, .. })) => rows.iter().any(
-            |row| matches!(row, HistoryRow::Commit(commit) if commit.subject == "Dari terminal"),
+            |row| matches!(row, HistoryRow::Commit(commit) if commit.subject == "From terminal"),
         ),
         _ => false,
     };
@@ -1239,14 +1248,14 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
     // Sisa kabar dari commit tadi.
     flow.pause(Duration::from_secs(2)).await;
 
-    fs::write(repo.join(".git/info/exclude"), "keluaran/\n").expect("file uji");
+    fs::write(repo.join(".git/info/exclude"), "output/\n").expect("test file");
     flow.read_since(Instant::now() - PAUSE).await;
     flow.pause(Duration::from_secs(2)).await;
-    flow.count_git(&["proyek ", " status "]);
-    let folder = repo.join("keluaran");
-    fs::create_dir(&folder).expect("folder uji");
+    flow.count_git(&["project ", " status "]);
+    let folder = repo.join("output");
+    fs::create_dir(&folder).expect("test folder");
     for ix in 0..300 {
-        fs::write(folder.join(format!("{ix}.o")), "hasil").expect("file uji");
+        fs::write(folder.join(format!("{ix}.o")), "result").expect("test file");
     }
     flow.pause(Duration::from_secs(2)).await;
     let (during_build, _) = flow.slow_counts();
@@ -1264,8 +1273,8 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
         during_build == 0 && (1..=6).contains(&during_edits) && now.as_ref() == Some(&shown),
         format_args!("read {during_build} times, then {during_edits}: {shown:?}"),
     );
-    fs::remove_dir_all(folder).expect("folder uji");
-    git(repo, &["checkout", "--quiet", "--", "luar.txt"]);
+    fs::remove_dir_all(folder).expect("test folder");
+    git(repo, &["checkout", "--quiet", "--", "external.txt"]);
     flow.with(|this, _, _| {
         this.keeps_up = false;
         this.project.watching = None;
@@ -1277,9 +1286,9 @@ async fn from_outside(flow: &mut Flow<'_>, repo: &Path) {
 
 /// Commit baru diambil sendiri, tetapi selalu mengalah pada pengguna.
 async fn auto_fetch(flow: &mut Flow<'_>, repos: &Repos) {
-    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    let (auth, friend) = (&repos.auth, repos.beside("friend"));
     git(&friend, &["pull", "--quiet"]);
-    save(&friend, "otomatis.txt", "dari teman\n");
+    save(&friend, "automatic.txt", "from friend\n");
     git(&friend, &["push", "--quiet"]);
     flow.reload().await;
     flow.select(auth);
@@ -1302,13 +1311,13 @@ async fn auto_fetch(flow: &mut Flow<'_>, repos: &Repos) {
     // Putaran berikutnya tertahan di repo yang sedang dipakai.
     flow.choose_auto_fetch(None);
     flow.sync().await;
-    save(auth, "didahulukan.txt", "dari sini\n");
+    save(auth, "priority.txt", "from here\n");
     flow.reload().await;
     flow.slow_down_by(SLOW * 10, &["auth ", " fetch ", "--no-write-fetch-head"]);
     flow.fetch_again();
     flow.slow_started().await;
     let staged = {
-        fs::write(auth.join("lokal.txt"), "baru\n").expect("file uji");
+        fs::write(auth.join("local.txt"), "new\n").expect("test file");
         flow.reload().await;
         flow.stage(auth).await;
         flow.status(auth).staged.len()
@@ -1318,7 +1327,7 @@ async fn auto_fetch(flow: &mut Flow<'_>, repos: &Repos) {
     flow.with(|this, window, cx| {
         let status = this.selected_repo().and_then(|repo| repo.status());
         let target = status.and_then(|status| status.branch.push_target());
-        let target = target.expect("yang akan dikirim");
+        let target = target.expect("ready to push");
         this.act(auth.clone(), Action::Push(target), window, cx);
     });
     flow.idle().await;
@@ -1337,15 +1346,15 @@ async fn auto_fetch(flow: &mut Flow<'_>, repos: &Repos) {
     flow.fetched_everything().await;
 
     // Seperti saat jaringannya putus.
-    let (remote, away) = (repos.beside("auth.git"), repos.beside("jauh.git"));
-    fs::rename(&remote, &away).expect("remote uji");
+    let (remote, away) = (repos.beside("auth.git"), repos.beside("distant.git"));
+    fs::rename(&remote, &away).expect("test remote");
     flow.fetch_again();
     flow.fetched_everything().await;
     let (error, problem) = (flow.error(), flow.auto_fetch_problem(auth));
     flow.with(|this, _, cx| this.open_settings(cx));
     flow.draw();
     flow.with(|this, _, cx| this.close_settings(cx));
-    fs::rename(&away, &remote).expect("remote uji");
+    fs::rename(&away, &remote).expect("test remote");
     flow.with(|this, window, cx| this.act(auth.clone(), Action::Fetch, window, cx));
     flow.idle().await;
     let (still, now) = (flow.auto_fetch_problem(auth), flow.error());
@@ -1355,14 +1364,14 @@ async fn auto_fetch(flow: &mut Flow<'_>, repos: &Repos) {
         format_args!("error {error:?}, {problem:?}, then {still:?}, {now:?}"),
     );
     flow.choose_auto_fetch(None);
-    git(auth, &["rm", "--quiet", "--cached", "--force", "lokal.txt"]);
-    fs::remove_file(auth.join("lokal.txt")).expect("file uji");
+    git(auth, &["rm", "--quiet", "--cached", "--force", "local.txt"]);
+    fs::remove_file(auth.join("local.txt")).expect("test file");
     flow.reload().await;
 }
 
 async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
     let mut errors = Vec::new();
-    for repo in [&repos.root, &repos.auth, &repos.inti] {
+    for repo in [&repos.root, &repos.auth, &repos.core_repo] {
         flow.select(repo);
         for page in Page::ALL {
             flow.with(|this, _, cx| this.show_page(page, cx));
@@ -1383,11 +1392,94 @@ async fn pages(flow: &mut Flow<'_>, repos: &Repos) {
     );
 }
 
+/// Remote bisa ditambah, diubah alamatnya, lalu dihapus dari tab Remotes.
+async fn remotes(flow: &mut Flow<'_>, repos: &Repos) {
+    let repo = &repos.auth;
+    flow.select(repo);
+    flow.with(|this, _, cx| this.show_page(Page::Remotes, cx));
+    flow.listed().await;
+    let before = flow.listing();
+    flow.with(|this, window, cx| {
+        this.remote_name.update(cx, |input, cx| {
+            input.set_value("backup", window, cx);
+        });
+        this.remote_url.update(cx, |input, cx| {
+            input.set_value("https://example.org/backup.git", window, cx);
+        });
+        this.save_remote(window, cx);
+    });
+    flow.idle().await;
+    flow.until("the new remote", |this| {
+        matches!(&this.navigation.tab().listing, Some(Ok(Listing::Remotes(all))) if all.len() == 2)
+    })
+    .await;
+    let added = git(repo, &["remote"]).lines().any(|name| name == "backup");
+    let cleared = flow.with(|this, _, cx| typed(&this.remote_name, cx).is_empty());
+    let target = flow.with(|this, _, _| match &this.navigation.tab().listing {
+        Some(Ok(Listing::Remotes(all))) => {
+            all.iter().find(|remote| remote.name == "backup").cloned()
+        }
+        _ => None,
+    });
+    let target = target.expect("new remote");
+    flow.with(|this, window, cx| this.edit_remote(&target, window, cx));
+    flow.draw();
+    flow.with(|this, window, cx| {
+        this.remote_url.update(cx, |input, cx| {
+            input.set_value("https://example.org/new.git", window, cx);
+        });
+        this.save_remote(window, cx);
+    });
+    flow.press("escape");
+    let unchanged = git(repo, &["remote", "get-url", "backup"]) == target.fetch;
+    flow.with(|this, window, cx| this.save_remote(window, cx));
+    flow.press("tab");
+    flow.press("enter");
+    flow.idle().await;
+    flow.until("the changed address", |this| {
+        let listing = &this.navigation.tab().listing;
+        matches!(listing, Some(Ok(Listing::Remotes(all)))
+            if all.iter().any(|remote| remote.name == "backup"
+                && remote.fetch == "https://example.org/new.git"))
+    })
+    .await;
+    let changed = git(repo, &["remote", "get-url", "backup"]) == "https://example.org/new.git";
+    let updated = gitok_core::remotes(repo)
+        .unwrap()
+        .into_iter()
+        .find(|remote| remote.name == "backup")
+        .unwrap();
+    flow.with(|this, window, cx| this.confirm_remote_removal(&updated, window, cx));
+    flow.press("escape");
+    let kept = git(repo, &["remote", "get-url", "backup"]) == updated.fetch;
+    flow.check(
+        "cancelling address changes and remote removal keeps the remote",
+        unchanged && kept,
+        &updated.name,
+    );
+    flow.with(|this, window, cx| this.confirm_remote_removal(&updated, window, cx));
+    flow.press("tab");
+    flow.press("enter");
+    flow.idle().await;
+    flow.until("the remote to be gone", |this| {
+        matches!(&this.navigation.tab().listing, Some(Ok(Listing::Remotes(all))) if all.len() == 1)
+    })
+    .await;
+    let removed = !git(repo, &["remote"]).lines().any(|name| name == "backup");
+    flow.check(
+        "remotes can be added, changed, and removed",
+        before == "remotes: origin" && added && cleared && changed && removed,
+        format_args!(
+            "before {before:?}, added {added}, cleared {cleared}, changed {changed}, removed {removed}"
+        ),
+    );
+}
+
 /// Daftar proyek, termasuk yang foldernya dipindahkan dari luar.
 async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
     let root = &repos.root;
-    let (old, new) = (repos.beside("lain"), repos.beside("lain yang pindah"));
-    fs::create_dir(&old).expect("folder uji");
+    let (old, new) = (repos.beside("other"), repos.beside("relocated project"));
+    fs::create_dir(&old).expect("test folder");
     git(&old, &["init", "--quiet"]);
     flow.open_project(root).await;
     flow.with(|this, window, cx| this.open_chooser(window, cx));
@@ -1403,12 +1495,12 @@ async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
         "the project used last comes first, and favorites are saved",
         is_closed
             && error.is_empty()
-            && first[..2] == ["lain*", "proyek"]
-            && then[..2] == ["proyek", "lain*"],
+            && first[..2] == ["other*", "project"]
+            && then[..2] == ["project", "other*"],
         format_args!("closed {is_closed}, {first:?}, then {then:?}, error {error:?}"),
     );
 
-    fs::rename(&old, &new).expect("folder uji");
+    fs::rename(&old, &new).expect("test folder");
     flow.with(|this, window, cx| this.open_chooser(window, cx));
     flow.until("the missing project", |this| {
         this.chooser.missing.contains(&old)
@@ -1417,7 +1509,7 @@ async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
     flow.draw();
     flow.open_project(&old).await;
     let error = flow.error();
-    let is_listed = flow.projects().contains(&"lain*".to_owned());
+    let is_listed = flow.projects().contains(&"other*".to_owned());
     flow.check(
         "a project that was moved is explained and stays in the list",
         error.contains("was not found") && is_listed,
@@ -1430,7 +1522,7 @@ async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
     let found = flow.projects();
     flow.check(
         "a project that was located again keeps its star",
-        found[0] == "lain yang pindah*" && !found.contains(&"lain*".to_owned()),
+        found[0] == "relocated project*" && !found.contains(&"other*".to_owned()),
         format_args!("{found:?}"),
     );
     flow.with(|this, _, cx| this.forget_project(&new, cx));
@@ -1445,9 +1537,9 @@ async fn projects(flow: &mut Flow<'_>, repos: &Repos) {
 
 /// Folder atau file yang diseret dari pengelola file.
 async fn dropping(flow: &mut Flow<'_>, repos: &Repos) {
-    let friend = repos.beside("teman");
-    flow.select(&repos.inti);
-    flow.write(&repos.inti, "pesan inti");
+    let friend = repos.beside("friend");
+    flow.select(&repos.core_repo);
+    flow.write(&repos.core_repo, "core message");
     // Seperti setelah menulis pesan, tanpa menyentuh mouse.
     flow.press("escape");
     flow.drop_on_window(&friend.join("a.txt"));
@@ -1461,29 +1553,29 @@ async fn dropping(flow: &mut Flow<'_>, repos: &Repos) {
         error.is_empty(),
         &error,
     );
-    flow.write(&friend, "pesan teman");
+    flow.write(&friend, "friend's message");
     flow.drop_on_window(&repos.root.join("libs"));
     flow.until("the first project", |this| this.is_open_now(&repos.root))
         .await;
     flow.idle().await;
     let selected = flow.with(|this, _, _| this.navigation.repo().cloned());
-    let draft = flow.message(&repos.inti);
+    let draft = flow.message(&repos.core_repo);
     flow.check(
         "dropping a subfolder restores the project's repository and draft",
-        selected.as_ref() == Some(&repos.inti) && draft == "pesan inti",
+        selected.as_ref() == Some(&repos.core_repo) && draft == "core message",
         format_args!("selected {selected:?}, draft {draft:?}"),
     );
 }
 
 /// Commit-nya selesai di proyek lama selagi pengguna menulis di proyek baru.
 async fn switching_projects(flow: &mut Flow<'_>, repos: &Repos) {
-    let (auth, friend) = (&repos.auth, repos.beside("teman"));
+    let (auth, friend) = (&repos.auth, repos.beside("friend"));
     let before = head(&friend);
     flow.select(auth);
-    fs::write(auth.join("lokal.txt"), "uji proyek").expect("file uji");
+    fs::write(auth.join("local.txt"), "test project").expect("test file");
     flow.reload().await;
     flow.stage(auth).await;
-    flow.write(auth, "Hanya di auth");
+    flow.write(auth, "Only in auth");
     flow.slow_down(&[" commit --quiet"]);
     flow.with(|this, window, cx| this.commit(window, cx));
     flow.slow_started().await;
@@ -1493,7 +1585,7 @@ async fn switching_projects(flow: &mut Flow<'_>, repos: &Repos) {
     flow.until("the other project", |this| this.is_open_now(&friend))
         .await;
     let previous = flow.message(&friend);
-    flow.write(&friend, "Hanya di auth");
+    flow.write(&friend, "Only in auth");
     flow.progress(auth).await;
     flow.draw();
     let visible = flow.with(|this, _, _| {
@@ -1510,8 +1602,8 @@ async fn switching_projects(flow: &mut Flow<'_>, repos: &Repos) {
     flow.check(
         "a background commit stays visible and only changes its own repository",
         visible
-            && previous == "pesan teman"
-            && other == "Hanya di auth"
+            && previous == "friend's message"
+            && other == "Only in auth"
             && subject == other
             && head(&friend) == before
             && done
@@ -1525,11 +1617,11 @@ async fn switching_projects(flow: &mut Flow<'_>, repos: &Repos) {
     flow.idle().await;
     let restored = flow
         .with(|this, _, _| this.navigation.repo() == Some(auth) && this.other_jobs().is_empty());
-    let (committed, draft) = (flow.message(auth), flow.message(&repos.inti));
+    let (committed, draft) = (flow.message(auth), flow.message(&repos.core_repo));
     let staged = flow.status(auth).staged.len();
     flow.check(
         "the chooser returns to the last submodule with its current draft",
-        restored && committed.is_empty() && draft == "pesan inti" && staged == 0,
+        restored && committed.is_empty() && draft == "core message" && staged == 0,
         format_args!("restored {restored}, drafts {committed:?} {draft:?}"),
     );
 }
@@ -1658,7 +1750,7 @@ async fn outside(flow: &mut Flow<'_>, repos: &Repos) {
         // Di komputer ini tidak ada terminal yang dikenal.
         return;
     };
-    let gone = repos.beside("tidak ada");
+    let gone = repos.beside("missing");
     flow.with(|this, _, cx| this.open_outside(program, gone, cx));
     flow.until("an explanation", |this| this.notice.is_some())
         .await;
@@ -1747,14 +1839,14 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
 
     // Branch dengan satu commit sendiri, dibuat dari luar Gitok.
     let before = head(root);
-    git(root, &["switch", "--quiet", "--create", "topik"]);
-    fs::write(root.join("topik.txt"), "dari topik\n").expect("file topik");
-    git(root, &["add", "--", "topik.txt"]);
-    git(root, &["commit", "--quiet", "--message", "Topik"]);
+    git(root, &["switch", "--quiet", "--create", "topic"]);
+    fs::write(root.join("topic.txt"), "from topic\n").expect("topic file");
+    git(root, &["add", "--", "topic.txt"]);
+    git(root, &["commit", "--quiet", "--message", "Topic"]);
     git(root, &["switch", "--quiet", "main"]);
     flow.reload().await;
-    flow.until("the branch list to include topik", |this| {
-        has_branch(this, "topik")
+    flow.until("the branch list to include topic", |this| {
+        has_branch(this, "topic")
     })
     .await;
 
@@ -1766,12 +1858,12 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
             _ => None,
         })
     };
-    let Some(topik) = find(flow, "topik") else {
+    let Some(topic_branch) = find(flow, "topic") else {
         check::fail("the new branch was not listed");
     };
 
     // Dialognya terbuka dengan nama lamanya, dan digambar.
-    flow.with(|this, window, cx| this.open_rename(&topik, window, cx));
+    flow.with(|this, window, cx| this.open_rename(&topic_branch, window, cx));
     flow.until("the rename dialog to open", |this| {
         this.rename.as_ref().and_then(WeakEntity::upgrade).is_some()
     })
@@ -1780,75 +1872,80 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
         .with(|this, _, _| this.rename.as_ref().and_then(WeakEntity::upgrade))
         .expect("the rename dialog did not open");
     flow.draw();
-    let prefill = flow.with(|_, _, cx| view.read(cx).name.read(cx).value() == "topik");
+    let prefill = flow.with(|_, _, cx| view.read(cx).name.read(cx).value() == "topic");
     view.update_in(flow.cx, |view, window, cx| {
         view.name
-            .update(cx, |input, cx| input.set_value("topik-baru", window, cx));
+            .update(cx, |input, cx| input.set_value("topic-new", window, cx));
         view.submit(window, cx);
     })
     .unwrap();
     flow.idle().await;
     flow.until("the renamed branch to be listed", |this| {
-        has_branch(this, "topik-baru")
+        has_branch(this, "topic-new")
     })
     .await;
-    let renamed = find(flow, "topik-baru").is_some() && find(flow, "topik").is_none();
+    let renamed = find(flow, "topic-new").is_some() && find(flow, "topic").is_none();
     flow.check(
         "a rename keeps the commit and the branch you are on",
         prefill
             && renamed
-            && git(root, &["log", "-1", "--format=%s", "topik-baru"]) == "Topik"
+            && git(root, &["log", "-1", "--format=%s", "topic-new"]) == "Topic"
             && head(root) == before,
         format_args!("prefill {prefill}, renamed {renamed}"),
     );
 
     // Menggabungkannya ke main lewat tombol barisnya.
-    let tip = git(root, &["rev-parse", "topik-baru"]);
-    let Some(tergabung) = find(flow, "topik-baru") else {
+    let tip = git(root, &["rev-parse", "topic-new"]);
+    let Some(merged_branch) = find(flow, "topic-new") else {
         check::fail("the renamed branch was not listed");
     };
     flow.with(|this, window, cx| {
         this.act_here(
             Some(Action::Merge {
-                source: tergabung,
+                source: merged_branch,
                 into: "main".into(),
             }),
             window,
             cx,
         );
     });
+    // Pesan hanya tampil empat detik. Baca segera setelah merge, sebelum
+    // menunggu semua submodule dibaca ulang.
+    flow.until("the merge to finish", |this| this.operations.is_idle())
+        .await;
+    let done = flow.done();
     flow.idle().await;
     flow.draw();
-    let done = flow.done();
+    let error = flow.error();
     flow.check(
         "a fast-forward merge brings the branch in",
         head(root) == tip
-            && fs::read_to_string(root.join("topik.txt")).unwrap() == "dari topik\n"
+            && fs::read_to_string(root.join("topic.txt")).unwrap() == "from topic\n"
             && done
                 .as_ref()
                 .is_some_and(|(_, text)| text.contains("Fast-forwarded")),
-        format_args!("done {done:?}"),
+        format_args!("done {done:?}, error {error}"),
     );
 
     // Penghapusan menunggu persetujuan; keluar dari dialog membatalkannya.
     flow.reload().await;
-    let Some(tergabung) = find(flow, "topik-baru") else {
+    let Some(merged_branch) = find(flow, "topic-new") else {
         check::fail("the merged branch was not listed");
     };
     flow.with(|this, window, cx| {
         let question = Question {
-            title: "Delete branch topik-baru".into(),
+            title: "Delete branch topic-new".into(),
             description: format!(
                 "The local branch {} will be deleted. Git refuses while its commits \
                  are not merged anywhere yet.",
-                "topik-baru"
+                "topic-new"
             ),
             button: "Delete branch",
         };
         this.confirm(
             question,
             root.clone(),
-            Action::DeleteBranch(tergabung.clone()),
+            Action::DeleteBranch(merged_branch.clone()),
             window,
             cx,
         );
@@ -1856,48 +1953,53 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
     flow.draw();
     flow.press("escape");
     flow.draw();
-    let kept = find(flow, "topik-baru").is_some();
+    let kept = find(flow, "topic-new").is_some();
     // Menyetujuinya menghapus branch yang sudah tergabung.
     flow.with(|this, window, cx| {
-        this.act(root.clone(), Action::DeleteBranch(tergabung), window, cx);
+        this.act(
+            root.clone(),
+            Action::DeleteBranch(merged_branch),
+            window,
+            cx,
+        );
     });
     flow.idle().await;
     flow.until("the deleted branch to leave the list", |this| {
-        !has_branch(this, "topik-baru")
+        !has_branch(this, "topic-new")
     })
     .await;
-    let gone = find(flow, "topik-baru").is_none();
+    let gone = find(flow, "topic-new").is_none();
     flow.check(
         "a merged branch is deleted only after it is approved",
-        kept && gone && git(root, &["branch", "--list", "topik-baru"]).is_empty(),
+        kept && gone && git(root, &["branch", "--list", "topic-new"]).is_empty(),
         format_args!("kept {kept}"),
     );
 
     // Merge yang bentrok menunggu dibereskan, lalu commit biasa menyelesaikannya.
-    git(root, &["switch", "--quiet", "--create", "bermasalah"]);
-    fs::write(root.join("topik.txt"), "versi topik\n").expect("file topik");
+    git(root, &["switch", "--quiet", "--create", "conflicting"]);
+    fs::write(root.join("topic.txt"), "topic version\n").expect("topic file");
     git(
         root,
-        &["commit", "--quiet", "--all", "--message", "Bermasalah"],
+        &["commit", "--quiet", "--all", "--message", "Conflicting"],
     );
     git(root, &["switch", "--quiet", "main"]);
-    fs::write(root.join("topik.txt"), "versi main\n").expect("file topik");
+    fs::write(root.join("topic.txt"), "main version\n").expect("topic file");
     git(
         root,
-        &["commit", "--quiet", "--all", "--message", "Di main"],
+        &["commit", "--quiet", "--all", "--message", "On main"],
     );
     flow.reload().await;
     flow.until("the conflicting branch to be listed", |this| {
-        has_branch(this, "bermasalah")
+        has_branch(this, "conflicting")
     })
     .await;
-    let Some(bermasalah) = find(flow, "bermasalah") else {
+    let Some(conflicting_branch) = find(flow, "conflicting") else {
         check::fail("the conflicting branch was not listed");
     };
     flow.with(|this, window, cx| {
         this.act_here(
             Some(Action::Merge {
-                source: bermasalah,
+                source: conflicting_branch,
                 into: "main".into(),
             }),
             window,
@@ -1909,11 +2011,11 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
     let draft = flow.message(root);
     flow.check(
         "a conflicted merge waits to be resolved",
-        error.contains("both branches") && draft.contains("bermasalah"),
+        error.contains("both branches") && draft.contains("conflicting"),
         format_args!("error {error:?}, draft {draft:?}"),
     );
-    fs::write(root.join("topik.txt"), "gabungan\n").expect("file topik");
-    git(root, &["add", "--", "topik.txt"]);
+    fs::write(root.join("topic.txt"), "merged\n").expect("topic file");
+    git(root, &["add", "--", "topic.txt"]);
     // Konfliknya dibereskan di luar Gitok, jadi statusnya dibaca ulang dulu.
     flow.reload().await;
     flow.commit().await;
@@ -1925,7 +2027,7 @@ async fn branching(flow: &mut Flow<'_>, repos: &Repos) {
         "committing resolves the merge with both parents",
         parents == 3
             && git(root, &["status", "--porcelain"]).is_empty()
-            && fs::read_to_string(root.join("topik.txt")).unwrap() == "gabungan\n",
+            && fs::read_to_string(root.join("topic.txt")).unwrap() == "merged\n",
         format_args!("parents {parents}"),
     );
 }
@@ -2002,12 +2104,12 @@ async fn create_projects(flow: &mut Flow<'_>, repos: &Repos) {
             this.setup
                 .as_ref()
                 .and_then(WeakEntity::upgrade)
-                .expect("dialog proyek")
+                .expect("project dialog")
         })
     };
-    let folder = repos.beside("proyek baru");
+    let folder = repos.beside("new project");
     fs::create_dir(&folder).unwrap();
-    fs::write(folder.join("draft"), "belum siap").unwrap();
+    fs::write(folder.join("draft"), "not ready").unwrap();
     let init = open(flow, Mode::Init);
     flow.draw();
     init.update_in(flow.cx, |view, window, cx| {
@@ -2022,7 +2124,7 @@ async fn create_projects(flow: &mut Flow<'_>, repos: &Repos) {
         initial.branch.oid.is_none()
             && initial.staged.is_empty()
             && initial.unstaged.len() == 1
-            && flow.projects()[0] == "proyek baru",
+            && flow.projects()[0] == "new project",
         format_args!("{initial:?}"),
     );
     let clone = open(flow, Mode::Clone);
@@ -2045,17 +2147,17 @@ async fn create_projects(flow: &mut Flow<'_>, repos: &Repos) {
         "Clone refuses a nonempty folder and keeps the project list intact",
         kept && problem.contains("not empty")
             && before == flow.projects()
-            && fs::read(folder.join("draft")).unwrap() == b"belum siap",
+            && fs::read(folder.join("draft")).unwrap() == b"not ready",
         &problem,
     );
 
-    let target = repos.beside("salinan");
+    let target = repos.beside("copy");
     flow.slow_down(&[" clone "]);
     clone
         .update_in(flow.cx, |view, window, cx| {
             view.folder = target.parent().map(Path::to_owned);
             view.name
-                .update(cx, |input, cx| input.set_value("salinan", window, cx));
+                .update(cx, |input, cx| input.set_value("copy", window, cx));
             view.submit(window, cx);
             view.submit(window, cx);
         })
@@ -2084,8 +2186,147 @@ async fn create_projects(flow: &mut Flow<'_>, repos: &Repos) {
     let opened = flow.with(|this, _, _| this.is_open_now(&target) && !this.shows_chooser());
     flow.check(
         "retrying Clone opens the selected remote and remembers the clone",
-        opened && head(&target) == head(&source) && flow.projects()[0] == "salinan",
+        opened && head(&target) == head(&source) && flow.projects()[0] == "copy",
         format_args!("{:?}", flow.projects()),
+    );
+    flow.open_project(&repos.root).await;
+}
+
+/// Dialog workspace, pemindaian, penyimpanan dan navigasi antarrepositori.
+/// Seperti Clone, pilihan dialog folder sistem diberikan oleh tes.
+async fn workspaces(flow: &mut Flow<'_>, repos: &Repos) {
+    let open = |flow: &mut Flow<'_>, previous| {
+        flow.with(|this, window, cx| this.open_chooser(window, cx));
+        flow.draw();
+        flow.with(|this, window, cx| {
+            this.edit_workspace(previous, window, cx);
+            this.workspace_editor
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .expect("workspace dialog")
+        })
+    };
+    let folder = repos.beside("workspace candidates");
+    let included = folder.join("client");
+    let excluded = folder.join("server");
+    for path in [&included, &excluded] {
+        fs::create_dir_all(path).unwrap();
+        git(path, &["init", "-q", "-b", "main"]);
+    }
+    let copy = repos.beside("copy");
+    let view = open(flow, None);
+    flow.draw();
+    for (folders, scan) in [
+        (vec![copy.clone(), copy.clone()], false),
+        (vec![folder], true),
+    ] {
+        view.update_in(flow.cx, |view, _, cx| view.read_folders(folders, scan, cx))
+            .unwrap();
+        let started = Instant::now();
+        while flow.with(|_, _, cx| view.read(cx).is_reading()) {
+            if started.elapsed() > PATIENCE {
+                check::fail("workspace scan timed out");
+            }
+            flow.pause(PAUSE).await;
+        }
+        flow.draw();
+    }
+    view.update_in(flow.cx, |view, window, cx| {
+        view.name
+            .update(cx, |input, cx| input.set_value("Team", window, cx));
+        view.toggle(1, cx);
+        view.submit(window, cx);
+    })
+    .unwrap();
+    flow.idle().await;
+    flow.draw();
+    let saved = Projects::load(folders::settings())
+        .0
+        .last_workspace()
+        .cloned()
+        .expect("saved workspace");
+    let members = flow.with(|this, _, _| this.project.workspace().unwrap().folders());
+    flow.check(
+        "manual and scanned repositories open together without duplicates",
+        saved.name == "Team"
+            && saved.roots == [copy.clone(), included.clone()]
+            && members == saved.roots
+            && !members.contains(&excluded),
+        format_args!("{saved:?} {members:?}"),
+    );
+    // Dua sisi berbeda di clone sementara, tanpa mengubah remote sungguhan.
+    let incoming = git(
+        &copy,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Incoming"],
+    );
+    git(
+        &copy,
+        &["update-ref", "refs/remotes/origin/main", &incoming],
+    );
+    git(&copy, &["commit", "--allow-empty", "-qm", "Outgoing"]);
+    fs::write(included.join("draft.txt"), "first\n").unwrap();
+    git(&included, &["add", "draft.txt"]);
+    fs::write(included.join("draft.txt"), "first\nsecond\n").unwrap();
+    flow.reload().await;
+    flow.draw();
+    let summaries = flow.with(|this, _, _| this.project.summaries.clone());
+    let labels = summaries
+        .iter()
+        .map(|row| row.description.as_str())
+        .collect::<Vec<_>>();
+    let arrows = super::repositories::sync_label(&flow.status(&copy).branch);
+    flow.check(
+        "the sidebar separates incoming and outgoing commits and counts a partially staged file once",
+        labels == ["main, 0 changed paths, 1 to pull, 1 to push", "main, 1 changed path, no remote"]
+            && arrows.as_deref() == Some("↓1 ↑1"),
+        format_args!("{labels:?} {arrows:?}"),
+    );
+    flow.select(&included);
+    flow.draw();
+    let selected = flow.with(|this, _, _| this.selected_repo().unwrap().path.clone());
+    let edit = open(flow, Some(saved));
+    flow.draw();
+    edit.update_in(flow.cx, |view, window, cx| {
+        view.name
+            .update(cx, |input, cx| input.set_value("Client work", window, cx));
+        view.submit(window, cx);
+    })
+    .unwrap();
+    flow.idle().await;
+    let stored = Projects::load(folders::settings()).0;
+    let renamed = stored.last_workspace().unwrap().clone();
+    let stayed = flow.with(|this, _, _| this.navigation.repo() == Some(&included));
+    flow.check(
+        "renaming a workspace keeps its selected repository and membership",
+        stored.workspaces().len() == 1
+            && renamed.name == "Client work"
+            && selected == included
+            && stayed
+            && renamed.roots == members,
+        format_args!("{renamed:?}"),
+    );
+    let edit = open(flow, Some(renamed.clone()));
+    edit.update_in(flow.cx, |view, _, cx| view.toggle(0, cx))
+        .unwrap();
+    flow.draw();
+    flow.press("escape");
+    flow.open_project(&copy).await;
+    let alone =
+        flow.with(|this, _, _| this.project.saved.is_none() && !this.project.contains(&included));
+    flow.with(|this, window, cx| this.open_chooser(window, cx));
+    flow.draw();
+    flow.with(|this, window, cx| this.choose_workspace(renamed.clone(), window, cx));
+    flow.idle().await;
+    flow.reload().await;
+    let restored = flow.with(|this, _, _| {
+        this.project.saved.as_ref() == Some(&renamed)
+            && this.project.contains(&included)
+            && this.project.contains(&copy)
+    });
+    flow.check(
+        "cancelling edits keeps the workspace available after opening a single project",
+        alone && restored,
+        format_args!("single {alone}, restored {restored}"),
     );
     flow.open_project(&repos.root).await;
 }
@@ -2119,6 +2360,37 @@ async fn settings(flow: &mut Flow<'_>) {
         flow.draw();
     }
     flow.fetched_everything().await;
+    for pull in [Pull::Merge, Pull::Rebase, Pull::FastForward, Pull::Git] {
+        flow.with(|this, _, cx| this.choose_pull(pull, cx));
+        flow.draw();
+    }
+    let program = gitok_core::find_program("git").expect("git on PATH");
+    let choice = program.clone();
+    flow.with(|this, window, cx| {
+        this.check_git_program(async move { Ok(Some(choice)) }, window, cx)
+    });
+    flow.until("the selected Git program", |this| {
+        this.settings.git_program().is_some() || this.notice.is_some()
+    })
+    .await;
+    flow.draw();
+    let error = flow.error();
+    let saved = Settings::load(folders::settings()).0.git_program();
+    flow.check(
+        "Settings verifies and saves the chosen Git program",
+        saved == Some(program) && error.is_empty(),
+        &error,
+    );
+    flow.idle().await;
+    flow.with(|this, window, cx| this.reset_git_program(window, cx));
+    flow.idle().await;
+    let saved = Settings::load(folders::settings()).0.git_program();
+    flow.check(
+        "Use PATH clears the saved Git program",
+        saved.is_none(),
+        format_args!("{saved:?}"),
+    );
+    flow.draw();
     let error = flow.error();
     let was_open = flow.with(|this, _, cx| this.close_settings(cx));
     flow.check(
@@ -2190,7 +2462,7 @@ impl Flow<'_> {
 
     /// Sama, selagi fetch yang lambat berjalan; beserta keterangannya.
     async fn drawn_while_fetching(&mut self, repos: &Repos, time: Duration) -> (String, usize) {
-        self.slow_down(&["proyek ", " fetch "]);
+        self.slow_down(&["project ", " fetch "]);
         self.select(&repos.root);
         self.with(|this, window, cx| this.act_here(Some(Action::Fetch), window, cx));
         let progress = self.progress(&repos.root).await;
@@ -2257,7 +2529,7 @@ impl Flow<'_> {
                 .palette
                 .as_ref()
                 .and_then(WeakEntity::upgrade)
-                .expect("palet terbuka");
+                .expect("open palette");
             let state = palette.read(cx).state.clone();
             state.update(cx, |state, cx| state.set_query(query, window, cx));
         });
@@ -2282,7 +2554,7 @@ impl Flow<'_> {
     /// Tekan dan lepas sebuah tombol, seperti dari keyboard.
     fn press(&mut self, key: &'static str) {
         self.draw();
-        let keystroke = Keystroke::parse(key).expect("tombol uji");
+        let keystroke = Keystroke::parse(key).expect("test button");
         let down = KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
@@ -2365,7 +2637,7 @@ impl Flow<'_> {
     /// Ubah `name` di `repo` yang sedang tampil, lalu buang perubahannya.
     /// Mengembalikan jumlah perubahan yang ditemukan, dan masalahnya.
     async fn discard(&mut self, repo: &Path, name: &str) -> (usize, String) {
-        fs::write(repo.join(name), "dibuang\n").expect("file uji");
+        fs::write(repo.join(name), "discarded\n").expect("test file");
         self.reload().await;
         let mut found = self.status(repo).unstaged;
         found.retain(|change| change.path == Path::new(name));
@@ -2381,9 +2653,11 @@ impl Flow<'_> {
     }
 
     async fn sync(&mut self) {
+        let strategy = self.with(|this, _, _| this.settings.pull().strategy());
         let action = Action::Pull {
             branch: "main".into(),
             then_push: true,
+            strategy,
         };
         self.with(|this, window, cx| this.act_here(Some(action), window, cx));
         self.idle().await;
@@ -2470,6 +2744,10 @@ impl Flow<'_> {
             }
             Some(Ok(Listing::Stashes(all))) => format!("{} stashes", all.len()),
             Some(Ok(Listing::Worktrees(all))) => format!("{} worktrees", all.entries.len()),
+            Some(Ok(Listing::Remotes(all))) => {
+                let names = all.iter().map(|remote| remote.name.as_str());
+                format!("remotes: {}", names.collect::<Vec<_>>().join(", "))
+            }
         })
     }
 
@@ -2481,7 +2759,7 @@ impl Flow<'_> {
     fn slow_down_by(&mut self, time: Duration, parts: &[&str]) {
         let _ = fs::remove_file(self.slow_log());
         let rule = format!("{}\t{}", time.as_millis(), parts.join("\t"));
-        fs::write(&self.slow, rule).expect("aturan git lambat");
+        fs::write(&self.slow, rule).expect("slow Git rule");
     }
 
     /// Hitung perintah git yang memuat semua `parts`, tanpa memperlambatnya.
@@ -2551,7 +2829,7 @@ impl Flow<'_> {
     fn agent_answers(&self, after: Duration, code: u8, answer: &str) {
         let _ = fs::remove_file(self.agent.with_extension("input"));
         let rule = format!("{}\t{code}\t{answer}", after.as_millis());
-        fs::write(&self.agent, rule).expect("jawaban agent");
+        fs::write(&self.agent, rule).expect("agent response");
     }
 
     /// Berapa kali agent dijalankan sejak Auto Commit terakhir dimulai.
@@ -2649,9 +2927,9 @@ fn git_dir(repo: &Path) -> PathBuf {
 
 /// Tulis satu file lalu commit, seperti dari terminal.
 fn save(repo: &Path, name: &str, content: &str) {
-    fs::write(repo.join(name), content).expect("file uji");
+    fs::write(repo.join(name), content).expect("test file");
     git(repo, &["add", "--", name]);
-    git(repo, &["commit", "--quiet", "-m", &format!("Ubah {name}")]);
+    git(repo, &["commit", "--quiet", "-m", &format!("Edit {name}")]);
 }
 
 fn hook(repo: &Path, name: &str, script: &str) {
@@ -2663,10 +2941,10 @@ fn write_hook(path: &Path, script: &str) {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).expect("folder hook");
     }
-    fs::write(path, format!("#!/bin/sh\n{script}\n")).expect("hook uji");
+    fs::write(path, format!("#!/bin/sh\n{script}\n")).expect("test hook");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("izin hook");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("hook permissions");
     }
 }

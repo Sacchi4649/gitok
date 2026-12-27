@@ -13,7 +13,7 @@ fn entry(repo: &Path, name: &str) -> BranchEntry {
         .unwrap()
         .into_iter()
         .find(|branch| branch.name == name)
-        .unwrap_or_else(|| panic!("branch {name} tidak ada"))
+        .unwrap_or_else(|| panic!("branch {name} is missing"))
 }
 
 fn names(repo: &Path) -> Vec<String> {
@@ -27,51 +27,51 @@ fn names(repo: &Path) -> Vec<String> {
 
 #[test]
 fn checkout_detaches_without_moving_the_branch_or_losing_local_edits() {
-    let dir = repository(&[("a", b"awal"), ("b", b"awal")]);
+    let dir = repository(&[("a", b"initial"), ("b", b"initial")]);
     let repo = dir.path();
     let target = git(repo, &["rev-parse", "HEAD"]);
-    save(repo, "a", "baru");
+    save(repo, "a", "new");
     let from = status(repo).branch;
     write(repo, "b", "staged");
     git(repo, &["add", "b"]);
-    write(repo, "b", "lokal");
+    write(repo, "b", "local");
 
     checkout_commit(repo, &from, &target).unwrap();
     assert!(status(repo).branch.is_detached());
     assert_eq!(git(repo, &["rev-parse", "HEAD"]), target);
     assert_eq!(git(repo, &["rev-parse", "main"]), from.oid.unwrap());
-    assert_eq!(std::fs::read(repo.join("a")).unwrap(), b"awal");
+    assert_eq!(std::fs::read(repo.join("a")).unwrap(), b"initial");
     assert_eq!(git(repo, &["show", ":b"]), "staged");
-    assert_eq!(std::fs::read(repo.join("b")).unwrap(), b"lokal");
+    assert_eq!(std::fs::read(repo.join("b")).unwrap(), b"local");
     gitok_core::switch(repo, &entry(repo, "main")).unwrap();
     assert!(entry(repo, "main").is_current);
 }
 
 #[test]
 fn checkout_refuses_to_overwrite_local_or_ignored_files() {
-    let dir = repository(&[("a", b"awal"), ("data", b"lama")]);
+    let dir = repository(&[("a", b"initial"), ("data", b"old")]);
     let repo = dir.path();
     let target = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["rm", "data"]);
-    save(repo, "a", "baru");
+    save(repo, "a", "new");
     let from = status(repo).branch;
     write(repo, "a", "edit");
     checkout_commit(repo, &from, &target).unwrap_err();
     assert_eq!(std::fs::read(repo.join("a")).unwrap(), b"edit");
     git(repo, &["restore", "a"]);
     write(repo, ".gitignore", "data\n");
-    write(repo, "data", "pribadi");
+    write(repo, "data", "private");
     checkout_commit(repo, &from, &target).unwrap_err();
-    assert_eq!(std::fs::read(repo.join("data")).unwrap(), b"pribadi");
+    assert_eq!(std::fs::read(repo.join("data")).unwrap(), b"private");
     assert_eq!(status(repo).branch, from);
 }
 
 #[test]
 fn checkout_checks_the_original_head_and_requires_a_full_hash() {
-    let dir = repository(&[("a", b"awal")]);
+    let dir = repository(&[("a", b"initial")]);
     let repo = dir.path();
     let target = git(repo, &["rev-parse", "HEAD"]);
-    save(repo, "a", "baru");
+    save(repo, "a", "new");
     let from = status(repo).branch;
     for invalid in [
         "HEAD^",
@@ -81,51 +81,51 @@ fn checkout_checks_the_original_head_and_requires_a_full_hash() {
     ] {
         checkout_commit(repo, &from, invalid).unwrap_err();
     }
-    git(repo, &["switch", "-c", "lain"]);
+    git(repo, &["switch", "-c", "other"]);
     checkout_commit(repo, &from, &target).unwrap_err();
-    assert!(entry(repo, "lain").is_current);
+    assert!(entry(repo, "other").is_current);
     git(repo, &["switch", "main"]);
-    save(repo, "a", "lagi");
+    save(repo, "a", "again");
     checkout_commit(repo, &from, &target).unwrap_err();
     assert!(entry(repo, "main").is_current);
-    assert_eq!(git(repo, &["show", "HEAD:a"]), "lagi");
+    assert_eq!(git(repo, &["show", "HEAD:a"]), "again");
 }
 
 #[test]
 fn checkout_keeps_commits_made_while_detached() {
-    let dir = repository(&[("a", b"awal")]);
+    let dir = repository(&[("a", b"initial")]);
     let repo = dir.path();
     let target = git(repo, &["rev-parse", "HEAD"]);
     checkout_commit(repo, &status(repo).branch, &target).unwrap();
-    save(repo, "a", "sendiri");
+    save(repo, "a", "own");
     let here = status(repo).branch;
     let error = checkout_commit(repo, &here, &target).unwrap_err();
     assert!(error.to_string().contains("Create a branch first"));
     assert_eq!(status(repo).branch, here);
-    gitok_core::create_branch(repo, "simpan").unwrap();
+    gitok_core::create_branch(repo, "save").unwrap();
     checkout_commit(repo, &status(repo).branch, &target).unwrap();
-    assert_eq!(git(repo, &["rev-parse", "simpan"]), here.oid.unwrap());
+    assert_eq!(git(repo, &["rev-parse", "save"]), here.oid.unwrap());
 }
 
 #[test]
 fn rename_changes_the_name_and_follows_the_branch_you_are_on() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "lama"]);
-    save(repo, "b.txt", "di lama\n");
+    git(repo, &["switch", "-c", "old"]);
+    save(repo, "b.txt", "on old\n");
     git(repo, &["switch", "main"]);
-    let tip = git(repo, &["rev-parse", "lama"]);
-    rename_branch(repo, &entry(repo, "lama"), "baru").unwrap();
-    assert!(!names(repo).contains(&"lama".into()));
-    assert_eq!(git(repo, &["rev-parse", "baru"]), tip);
+    let tip = git(repo, &["rev-parse", "old"]);
+    rename_branch(repo, &entry(repo, "old"), "new").unwrap();
+    assert!(!names(repo).contains(&"old".into()));
+    assert_eq!(git(repo, &["rev-parse", "new"]), tip);
 
-    rename_branch(repo, &entry(repo, "main"), "utama").unwrap();
-    assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "utama");
+    rename_branch(repo, &entry(repo, "main"), "primary").unwrap();
+    assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "primary");
     assert!(
         branches(repo)
             .unwrap()
             .iter()
-            .all(|branch| { !branch.is_current || branch.name == "utama" })
+            .all(|branch| { !branch.is_current || branch.name == "primary" })
     );
 }
 
@@ -133,29 +133,29 @@ fn rename_changes_the_name_and_follows_the_branch_you_are_on() {
 fn rename_refuses_a_name_that_exists_and_a_branch_that_is_gone() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "fitur"]);
+    git(repo, &["switch", "-c", "feature"]);
     git(repo, &["switch", "main"]);
-    rename_branch(repo, &entry(repo, "main"), "fitur").unwrap_err();
+    rename_branch(repo, &entry(repo, "main"), "feature").unwrap_err();
     assert!(names(repo).contains(&"main".into()));
 
     let gone = BranchEntry {
-        name: "hilang".into(),
+        name: "missing".into(),
         is_remote: false,
         is_current: false,
         worktree: None,
         updated: String::new(),
         subject: String::new(),
     };
-    rename_branch(repo, &gone, "baru").unwrap_err();
-    assert!(!names(repo).contains(&"baru".into()));
+    rename_branch(repo, &gone, "new").unwrap_err();
+    assert!(!names(repo).contains(&"new".into()));
 }
 
 #[test]
 fn a_branch_of_another_worktree_cannot_be_renamed_or_deleted() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "di-sana"]);
-    save(repo, "b.txt", "di sana\n");
+    git(repo, &["switch", "-c", "over-there"]);
+    save(repo, "b.txt", "over there\n");
     git(repo, &["switch", "main"]);
     let elsewhere = tempfile::TempDir::new().unwrap();
     git(
@@ -164,17 +164,17 @@ fn a_branch_of_another_worktree_cannot_be_renamed_or_deleted() {
             "worktree",
             "add",
             elsewhere.path().to_str().unwrap(),
-            "di-sana",
+            "over-there",
         ],
     );
-    let branch = entry(repo, "di-sana");
+    let branch = entry(repo, "over-there");
     assert!(branch.worktree.is_some());
-    rename_branch(repo, &branch, "berpindah").unwrap_err();
+    rename_branch(repo, &branch, "switching").unwrap_err();
     delete_branch(repo, &branch).unwrap_err();
-    assert!(names(repo).contains(&"di-sana".into()));
+    assert!(names(repo).contains(&"over-there".into()));
     assert_eq!(
         git(elsewhere.path(), &["symbolic-ref", "--short", "HEAD"]),
-        "di-sana"
+        "over-there"
     );
 }
 
@@ -182,18 +182,18 @@ fn a_branch_of_another_worktree_cannot_be_renamed_or_deleted() {
 fn delete_removes_a_merged_branch_and_keeps_the_rest() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "topik"]);
-    save(repo, "b.txt", "topik\n");
+    git(repo, &["switch", "-c", "topic"]);
+    save(repo, "b.txt", "topic\n");
     git(repo, &["switch", "main"]);
-    git(repo, &["merge", "--ff-only", "topik"]);
-    delete_branch(repo, &entry(repo, "topik")).unwrap();
-    assert!(!names(repo).contains(&"topik".into()));
+    git(repo, &["merge", "--ff-only", "topic"]);
+    delete_branch(repo, &entry(repo, "topic")).unwrap();
+    assert!(!names(repo).contains(&"topic".into()));
 
-    git(repo, &["switch", "-c", "sendiri"]);
-    save(repo, "c.txt", "sendiri\n");
+    git(repo, &["switch", "-c", "own"]);
+    save(repo, "c.txt", "own\n");
     git(repo, &["switch", "main"]);
-    delete_branch(repo, &entry(repo, "sendiri")).unwrap_err();
-    assert!(names(repo).contains(&"sendiri".into()));
+    delete_branch(repo, &entry(repo, "own")).unwrap_err();
+    assert!(names(repo).contains(&"own".into()));
 
     delete_branch(repo, &entry(repo, "main")).unwrap_err();
     assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "main");
@@ -203,18 +203,18 @@ fn delete_removes_a_merged_branch_and_keeps_the_rest() {
 fn merge_fast_forwards_and_reports_when_nothing_is_new() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "topik"]);
-    save(repo, "b.txt", "topik\n");
+    git(repo, &["switch", "-c", "topic"]);
+    save(repo, "b.txt", "topic\n");
     git(repo, &["switch", "main"]);
-    let tip = git(repo, &["rev-parse", "topik"]);
+    let tip = git(repo, &["rev-parse", "topic"]);
 
     assert_eq!(
-        merge(repo, &entry(repo, "topik"), "main").unwrap(),
+        merge(repo, &entry(repo, "topic"), "main").unwrap(),
         Merged::FastForward
     );
     assert_eq!(git(repo, &["rev-parse", "main"]), tip);
     assert_eq!(
-        merge(repo, &entry(repo, "topik"), "main").unwrap(),
+        merge(repo, &entry(repo, "topic"), "main").unwrap(),
         Merged::Unchanged
     );
     assert_eq!(git(repo, &["rev-list", "--count", "main"]), "2");
@@ -224,20 +224,20 @@ fn merge_fast_forwards_and_reports_when_nothing_is_new() {
 fn merge_makes_a_commit_when_both_sides_moved() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "topik"]);
-    save(repo, "b.txt", "topik\n");
+    git(repo, &["switch", "-c", "topic"]);
+    save(repo, "b.txt", "topic\n");
     git(repo, &["switch", "main"]);
     save(repo, "c.txt", "main\n");
-    let tip = git(repo, &["rev-parse", "topik"]);
+    let tip = git(repo, &["rev-parse", "topic"]);
 
     assert_eq!(
-        merge(repo, &entry(repo, "topik"), "main").unwrap(),
+        merge(repo, &entry(repo, "topic"), "main").unwrap(),
         Merged::Committed
     );
     assert_eq!(
         git(repo, &["rev-parse", "HEAD^2"]),
         tip,
-        "induk keduanya harus topik"
+        "the second parent should be topic"
     );
     assert!(repo.join("b.txt").exists());
     assert!(repo.join("c.txt").exists());
@@ -245,24 +245,24 @@ fn merge_makes_a_commit_when_both_sides_moved() {
 
 #[test]
 fn merge_stops_at_conflicts_until_a_commit_finishes_it() {
-    let dir = repository(&[("a", b"awal\n")]);
+    let dir = repository(&[("a", b"initial\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "topik"]);
-    write(repo, "a", "topik\n");
-    git(repo, &["commit", "-qam", "topik"]);
+    git(repo, &["switch", "-c", "topic"]);
+    write(repo, "a", "topic\n");
+    git(repo, &["commit", "-qam", "topic"]);
     git(repo, &["switch", "main"]);
     write(repo, "a", "main\n");
     git(repo, &["commit", "-qam", "main"]);
-    let tip = git(repo, &["rev-parse", "topik"]);
+    let tip = git(repo, &["rev-parse", "topic"]);
 
-    let Merged::Conflicts { message } = merge(repo, &entry(repo, "topik"), "main").unwrap() else {
-        panic!("harus berhenti di bentrok");
+    let Merged::Conflicts { message } = merge(repo, &entry(repo, "topic"), "main").unwrap() else {
+        panic!("expected a merge conflict");
     };
-    assert!(message.contains("topik"), "pesannya: {message}");
+    assert!(message.contains("topic"), "message: {message}");
     // Operasi yang sama tidak boleh dimulai lagi selagi menunggu commit.
-    merge(repo, &entry(repo, "topik"), "main").unwrap_err();
+    merge(repo, &entry(repo, "topic"), "main").unwrap_err();
 
-    write(repo, "a", "gabungan\n");
+    write(repo, "a", "merged\n");
     git(repo, &["add", "a"]);
     commit(repo, &message).unwrap();
     assert_eq!(git(repo, &["rev-parse", "HEAD^2"]), tip);
@@ -273,16 +273,16 @@ fn merge_stops_at_conflicts_until_a_commit_finishes_it() {
 fn merge_refuses_when_the_active_branch_has_changed() {
     let dir = repository(&[("a", b"a\n")]);
     let repo = dir.path();
-    git(repo, &["switch", "-c", "topik"]);
-    save(repo, "b.txt", "topik\n");
+    git(repo, &["switch", "-c", "topic"]);
+    save(repo, "b.txt", "topic\n");
     git(repo, &["switch", "main"]);
-    git(repo, &["switch", "-c", "lain"]);
-    save(repo, "c.txt", "lain\n");
+    git(repo, &["switch", "-c", "other"]);
+    save(repo, "c.txt", "other\n");
 
-    let error = merge(repo, &entry(repo, "topik"), "main")
+    let error = merge(repo, &entry(repo, "topic"), "main")
         .unwrap_err()
         .to_string();
-    assert!(error.contains("lain"), "pesannya: {error}");
-    assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "lain");
-    assert!(!repo.join("b.txt").exists(), "tidak ada yang bergabung");
+    assert!(error.contains("other"), "message: {error}");
+    assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "other");
+    assert!(!repo.join("b.txt").exists(), "nothing was merged");
 }

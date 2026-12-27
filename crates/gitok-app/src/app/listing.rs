@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gitok_core::{BranchEntry, GitError, RepoStatus, Stash, Worktrees};
+use gitok_core::{BranchEntry, GitError, RemoteEntry, RepoStatus, Stash, Worktrees};
 use gpui_kit::{AppContext as _, Context, Task};
 
 use super::{
@@ -25,6 +25,7 @@ pub(super) enum Listing {
     Branches(Arc<Vec<BranchEntry>>),
     Stashes(Arc<Vec<Stash>>),
     Worktrees(Arc<Worktrees>),
+    Remotes(Arc<Vec<RemoteEntry>>),
 }
 
 fn history_of(listing: &Option<Result<Listing, GitError>>) -> Option<&[HistoryRow]> {
@@ -42,8 +43,12 @@ impl Gitok {
             let has_commits = repo.status()?.branch.oid.is_some();
             Some((repo.path.clone(), has_commits))
         });
-        let root = self.project.workspace();
-        let root = root.map(|all| all.root().path.clone());
+        let root = repo.as_ref().and_then(|(path, _)| {
+            self.project
+                .workspace()?
+                .root_for(path)
+                .map(ToOwned::to_owned)
+        });
         let (Some((repo, has_commits)), Some(root)) = (repo, root) else {
             self.navigation.set_listing(None);
             self.navigation.read(Task::ready(()));
@@ -75,6 +80,7 @@ impl Gitok {
                         Page::Worktrees => {
                             Listing::Worktrees(Arc::new(gitok_core::worktrees(&root, &repo)?))
                         }
+                        Page::Remotes => Listing::Remotes(Arc::new(gitok_core::remotes(&repo)?)),
                     })
                 })
                 .await;
@@ -136,6 +142,7 @@ impl Gitok {
             }
             Some(Ok(Listing::Stashes(all))) => plural(all.len(), "stash", "stashes"),
             Some(Ok(Listing::Worktrees(all))) => plural(all.entries.len(), "worktree", "worktrees"),
+            Some(Ok(Listing::Remotes(all))) => plural(all.len(), "remote", "remotes"),
             _ => String::new(),
         }
     }

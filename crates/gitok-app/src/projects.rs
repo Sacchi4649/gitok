@@ -1,4 +1,4 @@
-//! Proyek yang pernah dibuka dan favorit pengguna, disimpan di `projects.json`.
+//! Workspace, proyek terakhir, dan favorit pengguna di `projects.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +21,21 @@ pub(crate) struct Entry {
     others: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedWorkspace {
+    pub(crate) name: String,
+    pub(crate) roots: Vec<PathBuf>,
+    #[serde(flatten)]
+    others: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Content {
     /// Yang terakhir dibuka lebih dulu.
     projects: Vec<Entry>,
+    workspaces: Vec<SavedWorkspace>,
+    last_workspace: Option<String>,
     #[serde(flatten)]
     others: Map<String, Value>,
 }
@@ -62,6 +72,85 @@ impl Projects {
         &self.content.projects
     }
 
+    pub(crate) fn refresh_workspaces(&mut self) {
+        let Some(folder) = self.folder.as_deref() else {
+            return;
+        };
+        if let Ok(latest) = storage::read::<Content>(folder, FILE) {
+            self.content.workspaces = latest.workspaces;
+            self.content.last_workspace = latest.last_workspace;
+        }
+    }
+
+    pub(crate) fn workspaces(&self) -> &[SavedWorkspace] {
+        &self.content.workspaces
+    }
+
+    pub(crate) fn last_workspace(&self) -> Option<&SavedWorkspace> {
+        let last = self.content.last_workspace.as_ref()?;
+        self.workspaces()
+            .iter()
+            .find(|item| item.name == *last && !item.roots.is_empty())
+    }
+
+    /// Hanya ganti versi yang ditinjau pengguna. Jendela lain bisa saja
+    /// menambah atau mengubah workspace selama dialognya terbuka.
+    pub(crate) fn save_workspace(
+        &mut self,
+        previous: Option<&SavedWorkspace>,
+        name: &str,
+        roots: &[PathBuf],
+    ) -> Result<SavedWorkspace, String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(char::is_control) {
+            return Err("Enter a workspace name on one line.".into());
+        }
+        if roots.is_empty() || roots.iter().any(|path| !path.is_absolute()) {
+            return Err("Choose at least one repository.".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let roots = roots
+            .iter()
+            .filter(|path| seen.insert(*path))
+            .cloned()
+            .collect();
+        let saved = SavedWorkspace {
+            name: name.into(),
+            roots,
+            others: previous.map(|item| item.others.clone()).unwrap_or_default(),
+        };
+        self.change(|content| {
+            let workspaces = &mut content.workspaces;
+            if let Some(original) = previous {
+                let index = workspaces.iter().position(|item| item == original).ok_or(
+                    "This workspace changed in another window. Open it again before editing.",
+                )?;
+                workspaces.remove(index);
+            }
+            let key = name.to_lowercase();
+            if workspaces
+                .iter()
+                .any(|item| item.name.to_lowercase() == key)
+            {
+                return Err("A workspace with this name already exists.".into());
+            }
+            workspaces.insert(0, saved.clone());
+            content.last_workspace = Some(saved.name.clone());
+            Ok(())
+        })?;
+        Ok(saved)
+    }
+
+    pub(crate) fn opened_workspace(&mut self, workspace: &SavedWorkspace) -> Result<(), String> {
+        self.change(|content| {
+            if !content.workspaces.contains(workspace) {
+                return Err("This workspace changed in another window. Reopen Projects.".into());
+            }
+            content.last_workspace = Some(workspace.name.clone());
+            Ok(())
+        })
+    }
+
     /// Yang terakhir dibuka.
     pub(crate) fn last(&self) -> Option<&Path> {
         self.all().first().map(|entry| entry.path.as_path())
@@ -89,33 +178,52 @@ impl Projects {
                 entry.is_favorite || others <= REMEMBERED
             });
         };
-        if self.change(change).is_err() {
+        if self
+            .change(|content| {
+                content.last_workspace = None;
+                change(&mut content.projects);
+                Ok(())
+            })
+            .is_err()
+        {
+            self.content.last_workspace = None;
             change(&mut self.content.projects);
         }
     }
 
     pub(crate) fn set_favorite(&mut self, path: &Path, is_favorite: bool) -> Result<(), String> {
-        self.change(|projects| {
-            for entry in projects.iter_mut().filter(|entry| entry.path == path) {
+        self.change(|content| {
+            for entry in content
+                .projects
+                .iter_mut()
+                .filter(|entry| entry.path == path)
+            {
                 entry.is_favorite = is_favorite;
             }
+            Ok(())
         })
     }
 
     /// Hanya dari daftar; foldernya tidak disentuh.
     pub(crate) fn forget(&mut self, path: &Path) -> Result<(), String> {
-        self.change(|projects| projects.retain(|entry| entry.path != path))
+        self.change(|content| {
+            content.projects.retain(|entry| entry.path != path);
+            Ok(())
+        })
     }
 
     /// Yang gagal disimpan tidak berlaku.
-    fn change(&mut self, change: impl Fn(&mut Vec<Entry>)) -> Result<(), String> {
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Content) -> Result<(), String>,
+    ) -> Result<(), String> {
         let failed = |error| format!("Your projects could not be saved. {error}");
         let folder = self.folder.as_deref();
         let folder = folder.ok_or_else(|| failed("The settings folder is unknown.".into()))?;
         // Gitok yang lain bisa sudah mengubahnya sejak dibaca di sini.
         let mut content: Content =
             storage::read(folder, FILE).map_err(|error| failed(error.to_string()))?;
-        change(&mut content.projects);
+        change(&mut content)?;
         storage::write(folder, FILE, &content).map_err(|error| failed(error.to_string()))?;
         self.content = content;
         Ok(())
@@ -166,24 +274,24 @@ mod tests {
     fn favorites_are_never_pushed_out() {
         let temp = tempfile::TempDir::new().unwrap();
         let mut projects = load(temp.path());
-        projects.opened("favorit".as_ref(), None);
-        projects.set_favorite("favorit".as_ref(), true).unwrap();
+        projects.opened("favorite".as_ref(), None);
+        projects.set_favorite("favorite".as_ref(), true).unwrap();
         for number in 0..REMEMBERED + 5 {
             projects.opened(number.to_string().as_ref(), None);
         }
         assert_eq!(projects.all().len(), REMEMBERED + 1);
-        assert!(listed(&projects).ends_with(" 5 favorit*"));
+        assert!(listed(&projects).ends_with(" 5 favorite*"));
     }
 
     #[test]
     fn a_moved_project_stays_a_favorite() {
         let temp = tempfile::TempDir::new().unwrap();
         let mut projects = load(temp.path());
-        projects.opened("lama".as_ref(), None);
-        projects.set_favorite("lama".as_ref(), true).unwrap();
-        projects.opened("lain".as_ref(), None);
-        projects.opened("baru".as_ref(), Some("lama".as_ref()));
-        assert_eq!(listed(&load(temp.path())), "baru* lain");
+        projects.opened("old".as_ref(), None);
+        projects.set_favorite("old".as_ref(), true).unwrap();
+        projects.opened("other".as_ref(), None);
+        projects.opened("new".as_ref(), Some("old".as_ref()));
+        assert_eq!(listed(&load(temp.path())), "new* other");
     }
 
     #[test]
@@ -205,7 +313,7 @@ mod tests {
             let (mut projects, problem) = Projects::load(Some(temp.path().to_owned()));
             assert!(problem.unwrap().contains("could not be read"), "{broken}");
             projects.opened("a".as_ref(), None);
-            assert_eq!(listed(&projects), "a", "tetap bisa dipakai");
+            assert_eq!(listed(&projects), "a", "still usable");
             assert!(projects.set_favorite("a".as_ref(), true).is_err());
             assert_eq!(listed(&projects), "a");
             assert_eq!(fs::read_to_string(&file).unwrap(), broken);
@@ -216,11 +324,58 @@ mod tests {
     fn what_another_version_wrote_is_kept() {
         let temp = tempfile::TempDir::new().unwrap();
         let file = temp.path().join(FILE);
-        let text = r#"{"groups": 2, "projects": [{"path": "a", "color": "biru"}]}"#;
+        let text = r#"{"groups": 2, "projects": [{"path": "a", "color": "blue"}]}"#;
         fs::write(&file, text).unwrap();
         load(temp.path()).opened("a".as_ref(), None);
         let saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(saved["groups"], 2);
-        assert_eq!(saved["projects"][0]["color"], "biru");
+        assert_eq!(saved["projects"][0]["color"], "blue");
+    }
+
+    #[test]
+    fn a_saved_workspace_reopens_with_its_new_name_and_distinct_members() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("first");
+        let b = temp.path().join("second");
+        let mut projects = load(temp.path());
+        projects.opened(&a, None);
+        projects.set_favorite(&a, true).unwrap();
+        let original = projects
+            .save_workspace(None, " Team ", &[a.clone(), b.clone(), a.clone()])
+            .unwrap();
+        assert_eq!(original.name, "Team");
+        assert_eq!(original.roots, [a.clone(), b.clone()]);
+        assert_eq!(load(temp.path()).last_workspace(), Some(&original));
+        let renamed = projects
+            .save_workspace(Some(&original), "Client", std::slice::from_ref(&b))
+            .unwrap();
+        let mut again = load(temp.path());
+        assert_eq!(again.workspaces(), std::slice::from_ref(&renamed));
+        assert!(again.all()[0].is_favorite);
+        again.opened(&b, None);
+        assert!(load(temp.path()).last_workspace().is_none());
+        again.opened_workspace(&renamed).unwrap();
+        assert_eq!(load(temp.path()).last_workspace(), Some(&renamed));
+    }
+
+    #[test]
+    fn duplicate_empty_and_stale_workspace_edits_leave_the_file_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = [temp.path().join("repo")];
+        let mut projects = load(temp.path());
+        let team = projects.save_workspace(None, "Team", &roots).unwrap();
+        let mut other = load(temp.path());
+        other.save_workspace(Some(&team), "Team A", &roots).unwrap();
+        let file = temp.path().join(FILE);
+        let before = fs::read(&file).unwrap();
+        assert!(projects.save_workspace(None, " team A ", &roots).is_err());
+        assert!(projects.save_workspace(None, " ", &roots).is_err());
+        assert!(projects.save_workspace(None, "Empty", &[]).is_err());
+        assert!(
+            projects
+                .save_workspace(Some(&team), "Team B", &roots)
+                .is_err()
+        );
+        assert_eq!(fs::read(file).unwrap(), before);
     }
 }

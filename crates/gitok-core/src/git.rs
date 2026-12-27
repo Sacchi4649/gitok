@@ -4,6 +4,7 @@ use std::{
     io::{ErrorKind, Read as _},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{Mutex, OnceLock},
     thread,
     time::Duration,
 };
@@ -53,9 +54,71 @@ impl fmt::Display for GitError {
 
 impl std::error::Error for GitError {}
 
+static PROGRAM: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+/// Program git untuk semua perintah. `None` berarti `git` yang pertama di PATH.
+pub fn set_git_program(program: Option<PathBuf>) {
+    let slot = PROGRAM.get_or_init(|| Mutex::new(None));
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = program;
+}
+
+fn program() -> Option<PathBuf> {
+    let slot = PROGRAM.get()?;
+    let slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    slot.clone()
+}
+
+/// Periksa keluaran `--version` dari program tepercaya pilihan pengguna.
+pub fn git_version(program: &Path) -> Result<String, GitError> {
+    if !program.is_absolute() || program.to_str().is_none() {
+        return Err(GitError::Failed(
+            "Choose an absolute UTF-8 path to Git.".into(),
+        ));
+    }
+    let not_git = || {
+        GitError::Failed(format!(
+            "{} is not Git. Choose the git program itself, not another file.",
+            program.display()
+        ))
+    };
+    let mut command = Command::new(program);
+    command
+        .arg("--version")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null());
+    if let Some(path) = environment::path() {
+        command.env("PATH", path);
+    }
+    environment::detach(&mut command);
+    environment::refuse_questions(&mut command);
+    environment::own_group(&mut command);
+    let ran = process::run(command, &[], None, Some(Duration::from_secs(5))).map_err(|error| {
+        GitError::Failed(format!("{} could not be run. {error}", program.display()))
+    })?;
+    if ran.timed_out {
+        return Err(GitError::Failed(
+            "Git did not report its version within 5 seconds.".into(),
+        ));
+    }
+    let output = ran.output;
+    if !output.status.success() {
+        return Err(not_git());
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !text.starts_with("git version ") || text.lines().count() != 1 {
+        return Err(not_git());
+    }
+    Ok(text)
+}
+
 /// Perintah git di dalam `dir`, terisolasi dari environment pemanggil.
 fn command(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = match program() {
+        Some(program) => Command::new(program),
+        None => Command::new("git"),
+    };
     command
         .arg("--no-pager")
         .arg("-C")

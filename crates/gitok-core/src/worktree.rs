@@ -165,7 +165,7 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), GitErr
         ],
     )
     .unwrap_or_default();
-    // Pola tanpa `*` juga cocok dengan isinya: `fitur` menemukan `fitur/a`.
+    // Pola tanpa `*` juga cocok dengan isinya. `feature` menemukan `feature/a`.
     let known = String::from_utf8_lossy(&found)
         .lines()
         .any(|name| name == local || name.starts_with("refs/remotes/"));

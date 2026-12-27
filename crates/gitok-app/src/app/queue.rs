@@ -11,8 +11,8 @@ use std::{
 };
 
 use gitok_core::{
-    Agent, Branch, BranchEntry, Cancel, Change, GitError, Hunk, Merged, Ongoing, Pulled,
-    PushTarget, RepoNode, Restored, Revision, Scope, Stash,
+    Agent, Branch, BranchEntry, Cancel, Change, GitError, Hunk, Merged, Ongoing, PullStrategy,
+    Pulled, PushTarget, RemoteEntry, RepoNode, Restored, Revision, Scope, Stash,
 };
 
 use super::auto_commit::compose;
@@ -49,6 +49,8 @@ pub(super) enum Action {
     Pull {
         branch: String,
         then_push: bool,
+        /// Cara menggabungkan commit remote; `None` berarti pengaturan git.
+        strategy: Option<PullStrategy>,
     },
     Push(PushTarget),
     Switch(BranchEntry),
@@ -87,6 +89,16 @@ pub(super) enum Action {
     ApplyStash(Stash),
     PopStash(Stash),
     DropStash(Stash),
+    /// Daftar dan alamat remote, yang disimpan di dalam `.git/config`.
+    AddRemote {
+        name: String,
+        url: String,
+    },
+    SetRemoteUrl {
+        remote: RemoteEntry,
+        url: String,
+    },
+    RemoveRemote(RemoteEntry),
 }
 
 /// Akhir dari tindakan yang tidak gagal.
@@ -139,6 +151,8 @@ pub(super) enum Kind {
     Edit,
     /// Menyusun pesan untuk Auto Commit. Repo hanya dibaca.
     Compose,
+    /// Menambah, mengubah, atau menghapus remote.
+    Config,
     Commit,
     Rewrite,
     /// Memindahkan HEAD ke branch atau commit lain.
@@ -176,6 +190,7 @@ impl Kind {
             Self::Worktree => Lane::Worktrees,
             Self::Compose => Lane::Message,
             Self::Create
+            | Self::Config
             | Self::Edit
             | Self::Commit
             | Self::Rewrite
@@ -203,11 +218,11 @@ impl Kind {
     fn excludes(self, new: Self) -> bool {
         // Persetujuan berlaku hanya untuk HEAD, index, dan remote yang
         // ditinjau. Jangan mengantrekan operasi lain di sela-selanya.
-        if matches!(self, Self::Rewrite | Self::Create) {
+        if matches!(self, Self::Rewrite | Self::Create | Self::Config) {
             return true;
         }
         match new {
-            Self::Rewrite | Self::Create => true,
+            Self::Rewrite | Self::Create | Self::Config => true,
             Self::Edit => false,
             // Yang dibaca harus sudah termasuk semua yang diminta sebelumnya.
             Self::Compose => matches!(self.lane(), Lane::Files | Lane::Message),
@@ -227,6 +242,7 @@ impl Kind {
             Self::Create => "Wait for the repository to be created",
             Self::Edit => "Wait for your last change to finish",
             Self::Compose => "Wait for Auto Commit to finish",
+            Self::Config => "Wait for the remote change to finish",
             Self::Rewrite => "Wait for the last commit to be updated",
             Self::Commit => "Wait for the commit to finish",
             Self::Checkout => "Wait for the checkout to finish",
@@ -271,6 +287,9 @@ impl Action {
             Self::Fetch => Kind::Fetch,
             Self::Push(_) => Kind::Push,
             Self::AddWorktree { .. } | Self::RemoveWorktree(_) => Kind::Worktree,
+            Self::AddRemote { .. } | Self::SetRemoteUrl { .. } | Self::RemoveRemote(_) => {
+                Kind::Config
+            }
         }
     }
 
@@ -282,7 +301,7 @@ impl Action {
     /// Amend dan Undo juga memerlukan status publikasi yang stabil selama
     /// pemeriksaan terakhir, walau tidak menghubungi remote.
     pub(super) fn blocks_auto_fetch(&self) -> bool {
-        self.exchanges() || self.kind() == Kind::Rewrite
+        self.exchanges() || matches!(self.kind(), Kind::Rewrite | Kind::Config)
     }
 
     /// Menghentikan yang lain bisa meninggalkan file setengah jadi.
@@ -314,8 +333,10 @@ impl Action {
             }
             Self::Compose { scope, agent, .. } => return compose(repo, *scope, *agent, cancel),
             Self::Fetch => gitok_core::fetch(repo, cancel),
-            Self::Pull { branch, .. } => {
-                return gitok_core::pull(repo, branch, cancel).map(Outcome::from);
+            Self::Pull {
+                branch, strategy, ..
+            } => {
+                return gitok_core::pull(repo, branch, *strategy, cancel).map(Outcome::from);
             }
             Self::Push(target) => gitok_core::push(repo, target, cancel),
             Self::Switch(branch) => gitok_core::switch(repo, branch),
@@ -336,6 +357,9 @@ impl Action {
             }
             Self::PopStash(stash) => return gitok_core::pop_stash(repo, stash).map(Outcome::from),
             Self::DropStash(stash) => gitok_core::drop_stash(repo, stash),
+            Self::AddRemote { name, url } => gitok_core::add_remote(repo, name, url),
+            Self::SetRemoteUrl { remote, url } => gitok_core::set_remote_url(repo, remote, url),
+            Self::RemoveRemote(remote) => gitok_core::remove_remote(repo, remote),
         }
         .map(|()| Outcome::Done)
     }
@@ -373,6 +397,9 @@ impl Action {
             Self::Stash(_) => "Stashing changes",
             Self::ApplyStash(_) | Self::PopStash(_) => "Bringing changes back",
             Self::DropStash(_) => "Deleting stash",
+            Self::AddRemote { .. } => "Adding remote",
+            Self::SetRemoteUrl { .. } => "Changing remote",
+            Self::RemoveRemote(_) => "Removing remote",
         }
     }
 
@@ -405,6 +432,9 @@ impl Action {
             Self::ApplyStash(_) => "apply stash",
             Self::PopStash(_) => "pop stash",
             Self::DropStash(_) => "delete stash",
+            Self::AddRemote { .. } => "add remote",
+            Self::SetRemoteUrl { .. } => "change remote",
+            Self::RemoveRemote(_) => "remove remote",
         }
     }
 }
@@ -501,8 +531,20 @@ impl Job {
                 format!("Created worktree for {branch}")
             }
             (Action::RemoveWorktree(_), Outcome::Done) => "Removed worktree".into(),
+            (Action::AddRemote { name, .. }, Outcome::Done) => format!("Added remote {name}"),
+            (Action::SetRemoteUrl { remote, .. }, Outcome::Done) => {
+                format!("Changed remote {}", remote.name)
+            }
+            (Action::RemoveRemote(remote), Outcome::Done) => {
+                format!("Removed remote {}", remote.name)
+            }
             (Action::Fetch, _) => "Fetched from the remote".into(),
-            (Action::Pull { branch, then_push }, Outcome::Pulled(_)) if !then_push => {
+            (
+                Action::Pull {
+                    branch, then_push, ..
+                },
+                Outcome::Pulled(_),
+            ) if !then_push => {
                 format!("Pulled {branch} from the remote")
             }
             (Action::Push(target), _) if self.is_sync => {
@@ -622,7 +664,7 @@ impl Operations {
         if self.is_closing {
             return Some(IS_CLOSING);
         }
-        if (new.uses_remote() || matches!(new, Kind::Rewrite | Kind::Create))
+        if (new.uses_remote() || matches!(new, Kind::Rewrite | Kind::Create | Kind::Config))
             && self.push_all.iter().any(|(waiting, _)| waiting == repo)
         {
             return Some(IN_PUSH_ALL);
@@ -639,7 +681,7 @@ impl Operations {
 
     /// `new` akan memakai keadaan `repo` yang sudah tidak berlaku.
     pub(super) fn is_outdated(&self, repo: &Path, new: Kind) -> bool {
-        let uses_it = new.moves_head() || matches!(new, Kind::Push | Kind::Compose);
+        let uses_it = new.moves_head() || matches!(new, Kind::Push | Kind::Compose | Kind::Config);
         uses_it && self.outdated.contains_key(repo)
     }
 
@@ -725,7 +767,7 @@ impl Operations {
             // karena yang terlihat sudah tidak berlaku.
             finished.is_stale = kind != Kind::Compose || has_stopped;
         }
-        if !has_stopped && (kind.moves_head() || kind == Kind::Push) {
+        if !has_stopped && (kind.moves_head() || matches!(kind, Kind::Push | Kind::Config)) {
             self.outdated.insert(job.repo.clone(), Instant::now());
         }
         match (&job.action, ending) {

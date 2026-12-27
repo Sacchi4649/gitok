@@ -1,8 +1,11 @@
 use std::{path::PathBuf, sync::Arc};
 
-use gitok_core::{Branch, BranchEntry, Change, ChangeKind, Head, PushTarget, Worktrees};
+use gitok_core::{
+    Branch, BranchEntry, Change, ChangeKind, Head, PushTarget, RemoteEntry, Worktrees,
+};
 
 use super::*;
+use crate::app::listing::Listing;
 
 fn change(path: &str) -> Change {
     Change {
@@ -108,12 +111,12 @@ fn conflicts_come_before_everything_else() {
 #[test]
 fn a_commit_needs_changes_and_a_message() {
     let mut status = clean();
-    assert_eq!(alone(&status, &commit("pesan")), Some(NOTHING_STAGED));
+    assert_eq!(alone(&status, &commit("message")), Some(NOTHING_STAGED));
     status.unstaged = vec![change("a")];
-    assert_eq!(alone(&status, &commit("pesan")), Some(NOTHING_STAGED));
+    assert_eq!(alone(&status, &commit("message")), Some(NOTHING_STAGED));
     status.staged = vec![change("a")];
     assert_eq!(alone(&status, &commit(" \n")), Some(NO_MESSAGE));
-    assert_eq!(alone(&status, &commit("pesan")), None);
+    assert_eq!(alone(&status, &commit("message")), None);
 }
 
 #[test]
@@ -124,7 +127,7 @@ fn a_merge_is_committed_even_without_changes() {
     assert_eq!(alone(&status, &commit("Merge")), None);
     // Yang lain tidak menghasilkan commit bila tidak ada isinya.
     status.ongoing = Some(Ongoing::CherryPick { is_paused: false });
-    assert_eq!(alone(&status, &commit("pesan")), Some(NOTHING_STAGED));
+    assert_eq!(alone(&status, &commit("message")), Some(NOTHING_STAGED));
 }
 
 #[test]
@@ -176,7 +179,7 @@ fn a_new_branch_needs_a_name_of_its_own() {
         updated: String::new(),
         subject: String::new(),
     };
-    let all = vec![branch("main", false), branch("origin/fitur/b", true)];
+    let all = vec![branch("main", false), branch("origin/feature/b", true)];
     let all = Listing::Branches(Arc::new(all));
     let refusal = |name: &str| {
         let action = Action::CreateBranch(name.into());
@@ -185,8 +188,8 @@ fn a_new_branch_needs_a_name_of_its_own() {
     assert_eq!(refusal(""), Some(NO_BRANCH_NAME));
     assert_eq!(refusal("main"), Some(BRANCH_EXISTS));
     // Membuatnya dari commit ini akan bertabrakan dengan yang di remote.
-    assert_eq!(refusal("fitur/b"), Some(BRANCH_EXISTS));
-    assert_eq!(refusal("fitur"), None);
+    assert_eq!(refusal("feature/b"), Some(BRANCH_EXISTS));
+    assert_eq!(refusal("feature"), None);
     // Selama daftarnya belum terbaca, git yang memeriksa namanya.
     let action = Action::CreateBranch("main".into());
     assert_eq!(alone(&clean(), &action), None);
@@ -202,7 +205,7 @@ fn renaming_needs_a_fresh_local_name() {
         updated: String::new(),
         subject: String::new(),
     };
-    let mut fitur = branch("fitur");
+    let mut feature_branch = branch("feature");
     let remote = |name: &str| BranchEntry {
         name: name.into(),
         is_remote: true,
@@ -211,7 +214,11 @@ fn renaming_needs_a_fresh_local_name() {
         updated: String::new(),
         subject: String::new(),
     };
-    let all = vec![branch("main"), fitur.clone(), remote("origin/remote")];
+    let all = vec![
+        branch("main"),
+        feature_branch.clone(),
+        remote("origin/remote"),
+    ];
     let all = Listing::Branches(Arc::new(all));
     let refusal = |branch: &BranchEntry, to: &str| {
         let action = Action::RenameBranch {
@@ -220,9 +227,9 @@ fn renaming_needs_a_fresh_local_name() {
         };
         incomplete(&clean(), Some(&all), &action)
     };
-    assert_eq!(refusal(&fitur, ""), Some(NO_NEW_NAME));
-    assert_eq!(refusal(&fitur, "fitur"), Some(SAME_BRANCH_NAME));
-    assert_eq!(refusal(&fitur, "main"), Some(BRANCH_EXISTS));
+    assert_eq!(refusal(&feature_branch, ""), Some(NO_NEW_NAME));
+    assert_eq!(refusal(&feature_branch, "feature"), Some(SAME_BRANCH_NAME));
+    assert_eq!(refusal(&feature_branch, "main"), Some(BRANCH_EXISTS));
     // Remote bukan milik repo ini.
     assert_eq!(
         refusal(&remote("origin/remote"), "remote"),
@@ -230,11 +237,11 @@ fn renaming_needs_a_fresh_local_name() {
     );
 
     // Branch lain yang memakainya tetap bisa berganti nama sendiri.
-    assert_eq!(refusal(&branch("main"), "utama"), None);
+    assert_eq!(refusal(&branch("main"), "primary"), None);
 
     // Dipakai worktree lain: dilindungi, tanpa memandang namanya.
-    fitur.worktree = Some(PathBuf::from("/kapan pun"));
-    assert_eq!(refusal(&fitur, "baru"), Some(WORKTREE_HAS_IT));
+    feature_branch.worktree = Some(PathBuf::from("/any time"));
+    assert_eq!(refusal(&feature_branch, "new"), Some(WORKTREE_HAS_IT));
 }
 
 #[test]
@@ -258,10 +265,10 @@ fn deleting_keeps_the_branches_that_are_still_needed() {
     let action = |branch: &BranchEntry| Action::DeleteBranch(branch.clone());
     assert_eq!(alone(&clean(), &action(&current)), Some(CURRENT_BRANCH));
     assert_eq!(alone(&clean(), &action(&remote)), Some(REMOTE_BRANCH));
-    let mut elsewhere = branch("fitur");
-    elsewhere.worktree = Some(PathBuf::from("/kapan pun"));
+    let mut elsewhere = branch("feature");
+    elsewhere.worktree = Some(PathBuf::from("/any time"));
     assert_eq!(alone(&clean(), &action(&elsewhere)), Some(WORKTREE_HAS_IT));
-    assert_eq!(alone(&clean(), &action(&branch("fitur"))), None);
+    assert_eq!(alone(&clean(), &action(&branch("feature"))), None);
 }
 
 #[test]
@@ -293,17 +300,20 @@ fn merging_needs_a_branch_other_than_this_one() {
 #[test]
 fn a_new_worktree_needs_a_commit_and_a_branch() {
     let add = |branch: &str| Action::AddWorktree {
-        path: PathBuf::from("lain"),
+        path: PathBuf::from("other"),
         branch: branch.into(),
     };
-    assert_eq!(alone(&unborn(), &add("fitur")), Some(WORKTREE_NEEDS_COMMIT));
+    assert_eq!(
+        alone(&unborn(), &add("feature")),
+        Some(WORKTREE_NEEDS_COMMIT)
+    );
     assert_eq!(alone(&clean(), &add("")), Some(NO_WORKTREE_BRANCH));
-    assert_eq!(alone(&clean(), &add("fitur")), None);
+    assert_eq!(alone(&clean(), &add("feature")), None);
 }
 
 #[test]
 fn some_worktrees_must_stay() {
-    let mut all = ["utama", "terbuka", "terkunci", "biasa"].map(worktree);
+    let mut all = ["primary", "open", "locked", "ordinary"].map(worktree);
     all[0].is_main = true;
     all[1].is_current = true;
     all[2].is_locked = true;
@@ -329,7 +339,7 @@ fn a_stash_needs_a_commit_and_changes() {
     assert_eq!(alone(&status, &stash), Some(STASH_NEEDS_COMMIT));
     let mut status = clean();
     assert_eq!(alone(&status, &stash), Some(NOTHING_TO_STASH));
-    status.unstaged = vec![submodule("modul")];
+    status.unstaged = vec![submodule("module")];
     assert_eq!(alone(&status, &stash), Some(NOTHING_TO_STASH));
     status.unstaged.push(change("a"));
     assert_eq!(alone(&status, &stash), None);
@@ -338,8 +348,8 @@ fn a_stash_needs_a_commit_and_changes() {
 #[test]
 fn a_partly_staged_file_counts_once() {
     let mut status = clean();
-    status.staged = vec![change("a"), submodule("modul")];
-    status.unstaged = vec![change("a"), change("b"), submodule("lain")];
+    status.staged = vec![change("a"), submodule("module")];
+    status.unstaged = vec![change("a"), change("b"), submodule("other")];
     assert_eq!(stashable(&status), 3);
 }
 
@@ -359,7 +369,7 @@ fn auto_commit_explains_why_it_is_off() {
 
     status.unstaged = vec![Change {
         kind: ChangeKind::Untracked,
-        ..change("baru")
+        ..change("new")
     }];
     assert!(reason(&status).unwrap().contains("Stage the new files"));
     status.unstaged.push(submodule("lib"));
@@ -377,4 +387,45 @@ fn auto_commit_explains_why_it_is_off() {
     status.ongoing = None;
     status.conflicts = vec![change("a")];
     assert_eq!(reason(&status), Some(HAS_CONFLICTS));
+}
+
+#[test]
+fn a_remote_needs_a_name_and_an_address_of_its_own() {
+    let status = clean();
+    let add = |name: &str, url: &str| Action::AddRemote {
+        name: name.into(),
+        url: url.into(),
+    };
+    assert_eq!(alone(&status, &add("", "https://x")), Some(NO_REMOTE_NAME));
+    assert_eq!(alone(&status, &add("origin", "")), Some(NO_REMOTE_URL));
+    assert_eq!(alone(&status, &add("origin", "https://x")), None);
+    let existing = RemoteEntry {
+        name: "origin".into(),
+        fetch: "https://x".into(),
+        push: None,
+    };
+    let listing = Listing::Remotes(Arc::new(vec![existing.clone()]));
+    let taken = add("origin", "https://y");
+    assert_eq!(
+        incomplete(&status, Some(&listing), &taken),
+        Some(REMOTE_NAME_TAKEN)
+    );
+    let same = Action::SetRemoteUrl {
+        remote: existing.clone(),
+        url: "https://x".into(),
+    };
+    assert_eq!(
+        incomplete(&status, Some(&listing), &same),
+        Some(REMOTE_UNCHANGED)
+    );
+    let changed = Action::SetRemoteUrl {
+        remote: existing.clone(),
+        url: "https://y".into(),
+    };
+    assert_eq!(incomplete(&status, Some(&listing), &changed), None);
+    let remove = Action::RemoveRemote(existing);
+    assert_eq!(alone(&status, &remove), None);
+    let stale = Listing::Remotes(Arc::new(vec![]));
+    assert!(incomplete(&status, Some(&stale), &changed).is_some());
+    assert!(incomplete(&status, Some(&stale), &remove).is_some());
 }

@@ -36,7 +36,7 @@ fn everything(dir: &Path) -> [String; 4] {
 
 fn three_files() -> TempDir {
     repository(&[
-        ("a.txt", b"satu\ndua\ntiga\n"),
+        ("a.txt", b"one\ntwo\nthree\n"),
         ("b.txt", b"b\n"),
         ("src/c.rs", b"c\n"),
     ])
@@ -61,14 +61,14 @@ fn one_edited_file() {
 fn edits_and_deletions_without_the_new_files() {
     let temp = three_files();
     let dir = temp.path();
-    write(dir, ".gitignore", "abaikan\n");
+    write(dir, ".gitignore", "ignore\n");
     git(dir, &["add", ".gitignore"]);
-    git(dir, &["commit", "-qm", "abaikan"]);
-    write(dir, "a.txt", "ubah\n");
+    git(dir, &["commit", "-qm", "ignore"]);
+    write(dir, "a.txt", "edit\n");
     fs::remove_file(dir.join("b.txt")).unwrap();
     write(dir, "src/c.rs", "c2\n");
-    write(dir, "baru.txt", "baru\n");
-    write(dir, "abaikan", "x\n");
+    write(dir, "new.txt", "new\n");
+    write(dir, "ignore", "x\n");
 
     let proposal = Proposal::new(dir).unwrap();
     assert_eq!(proposal.scope(), Scope::Tracked);
@@ -84,20 +84,20 @@ fn a_staged_rename() {
     let temp = three_files();
     let dir = temp.path();
     git(dir, &["mv", "a.txt", "z.txt"]);
-    write(dir, "b.txt", "tidak ikut\n");
+    write(dir, "b.txt", "excluded\n");
     assert_eq!(message(dir).unwrap(), "Rename a.txt to z.txt");
 }
 
 #[test]
 fn odd_names_are_not_patterns() {
-    let files = ODD_NAMES.map(|name| (name, b"awal\n".as_slice()));
+    let files = ODD_NAMES.map(|name| (name, b"initial\n".as_slice()));
     let temp = repository(&files);
     let dir = temp.path();
-    write(dir, "lain.txt", "lain\n");
-    git(dir, &["add", "lain.txt"]);
-    git(dir, &["commit", "-qm", "lain"]);
+    write(dir, "other.txt", "other\n");
+    git(dir, &["add", "other.txt"]);
+    git(dir, &["commit", "-qm", "other"]);
     for name in ODD_NAMES {
-        write(dir, name, "ubah\n");
+        write(dir, name, "edit\n");
     }
     let message = message(dir).unwrap();
     assert!(message.starts_with("Update 5 files\n\n"), "{message}");
@@ -109,9 +109,9 @@ fn odd_names_are_not_patterns() {
 fn a_file_marked_to_be_added_later_is_included() {
     let temp = three_files();
     let dir = temp.path();
-    write(dir, "baru.txt", "baru\n");
-    git(dir, &["add", "--intent-to-add", "baru.txt"]);
-    assert_eq!(message(dir).unwrap(), "Add baru.txt");
+    write(dir, "new.txt", "new\n");
+    git(dir, &["add", "--intent-to-add", "new.txt"]);
+    assert_eq!(message(dir).unwrap(), "Add new.txt");
 }
 
 #[test]
@@ -119,8 +119,8 @@ fn the_first_commit() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
     git(dir, &["init", "-qb", "main"]);
-    git(dir, &["config", "user.name", "Tes"]);
-    git(dir, &["config", "user.email", "tes@example.invalid"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.invalid"]);
     assert!(failure(Proposal::new(dir)).contains("nothing to commit"));
     write(dir, "a.txt", "a\n");
     assert!(failure(Proposal::new(dir)).contains("Stage the new files first"));
@@ -139,17 +139,17 @@ fn a_submodule_is_only_included_when_it_was_staged() {
     git(dir, &["submodule", "add", "-q", url, "lib"]);
     git(dir, &["commit", "-qm", "submodule"]);
     let inner = dir.join("lib");
-    git(&inner, &["config", "user.name", "Tes"]);
-    git(&inner, &["config", "user.email", "tes@example.invalid"]);
+    git(&inner, &["config", "user.name", "Test"]);
+    git(&inner, &["config", "user.email", "test@example.invalid"]);
     save(&inner, "lib.txt", "2\n");
     let reason = failure(Proposal::new(dir));
     assert!(reason.contains("Stage the submodule first"), "{reason}");
 
-    write(dir, "a.txt", "ubah\n");
+    write(dir, "a.txt", "edit\n");
     assert_eq!(message(dir).unwrap(), "Update a.txt");
 
     git(dir, &["add", "lib"]);
-    write(&inner, "lib.txt", "belum di-commit\n");
+    write(&inner, "lib.txt", "not committed\n");
     assert_eq!(message(dir).unwrap(), "Update submodule lib");
 }
 
@@ -157,19 +157,19 @@ fn a_submodule_is_only_included_when_it_was_staged() {
 fn refused_while_something_else_is_unfinished() {
     let temp = three_files();
     let dir = temp.path();
-    git(dir, &["switch", "-qc", "lain"]);
-    save(dir, "a.txt", "lain\n");
+    git(dir, &["switch", "-qc", "other"]);
+    save(dir, "a.txt", "other\n");
     git(dir, &["switch", "-q", "main"]);
     save(dir, "a.txt", "main\n");
     let merge = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["merge", "-q", "lain"])
+        .args(["merge", "-q", "other"])
         .output();
     assert!(!merge.unwrap().status.success());
     assert!(failure(message(dir)).contains("Resolve the conflicts first"));
 
-    write(dir, "a.txt", "selesai\n");
+    write(dir, "a.txt", "finished\n");
     git(dir, &["add", "a.txt"]);
     assert!(failure(message(dir)).contains("operation in progress"));
 }
@@ -202,7 +202,7 @@ fn an_edit_right_after_the_last_commit_is_included() {
     stamp(".git/index");
     write(dir, "b.txt", "B\n");
     stamp("b.txt");
-    write(dir, "src/c.rs", "lebih panjang\n");
+    write(dir, "src/c.rs", "longer\n");
 
     // Tidak lewat `message`: `git status` akan memperbarui area stage-nya, dan
     // yang diuji tidak terjadi lagi.
@@ -221,30 +221,30 @@ fn only_what_is_staged_is_described() {
     // Konfigurasi pengguna tidak ikut mengubahnya.
     git(dir, &["config", "color.ui", "always"]);
     git(dir, &["config", "diff.external", "false"]);
-    write(dir, "a.txt", "SATU\ndua\ntiga\n");
-    fs::write(dir.join("gambar.bin"), [0, 159, 146, 150, 0, 1]).unwrap();
-    write(dir, "besar.txt", "baris panjang\n".repeat(20_000));
-    git(dir, &["add", "a.txt", "gambar.bin", "besar.txt"]);
-    write(dir, "a.txt", "SATU\ndua\nRAHASIA\n");
-    write(dir, "b.txt", "RAHASIA\n");
-    write(dir, "baru.txt", "RAHASIA\n");
+    write(dir, "a.txt", "ONE\ntwo\nthree\n");
+    fs::write(dir.join("image.bin"), [0, 159, 146, 150, 0, 1]).unwrap();
+    write(dir, "big.txt", "long line\n".repeat(20_000));
+    git(dir, &["add", "a.txt", "image.bin", "big.txt"]);
+    write(dir, "a.txt", "ONE\ntwo\nSECRET\n");
+    write(dir, "b.txt", "SECRET\n");
+    write(dir, "new.txt", "SECRET\n");
 
     let proposal = Proposal::new(dir).unwrap();
     assert_eq!(proposal.scope(), Scope::Staged);
     assert_eq!(
         message(dir).unwrap(),
-        "Add 2 files, update 1 file\n\n- Update a.txt\n- Add besar.txt\n- Add gambar.bin"
+        "Add 2 files, update 1 file\n\n- Update a.txt\n- Add big.txt\n- Add image.bin"
     );
     let details = proposal.details(dir).unwrap();
     for part in [
-        "Changed files:\n- Update a.txt\n- Add besar.txt\n- Add gambar.bin\n",
-        "-satu\n+SATU\n",
-        "Binary files /dev/null and b/gambar.bin differ",
+        "Changed files:\n- Update a.txt\n- Add big.txt\n- Add image.bin\n",
+        "-one\n+ONE\n",
+        "Binary files /dev/null and b/image.bin differ",
         "[the rest of this file is not shown]",
     ] {
         assert!(details.contains(part), "{part}: {details}");
     }
-    assert!(!details.contains("RAHASIA") && !details.contains('\u{1b}'));
+    assert!(!details.contains("SECRET") && !details.contains('\u{1b}'));
     assert!(details.len() < 10_000, "{}", details.len());
 }
 
@@ -253,9 +253,9 @@ fn only_what_is_staged_is_described() {
 fn works_in_a_worktree() {
     let temp = three_files();
     let other = TempDir::new().unwrap();
-    let dir = other.path().join("pohon lain");
+    let dir = other.path().join("other tree");
     let path = dir.to_str().unwrap();
-    git(temp.path(), &["worktree", "add", "-qb", "lain", path]);
-    write(&dir, "a.txt", "ubah\n");
+    git(temp.path(), &["worktree", "add", "-qb", "other", path]);
+    write(&dir, "a.txt", "edit\n");
     assert_eq!(message(&dir).unwrap(), "Update a.txt");
 }
