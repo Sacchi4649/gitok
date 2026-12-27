@@ -26,6 +26,7 @@ mod search;
 mod stash;
 mod status;
 mod submodule;
+mod submodule_sync;
 pub mod update;
 mod versions;
 mod watch;
@@ -60,6 +61,9 @@ pub use stash::{
 };
 pub use status::{Area, Branch, Change, ChangeKind, Head, RepoStatus, Snapshot};
 pub use submodule::update as update_submodule;
+pub use submodule_sync::{
+    PointerUpdate, SyncPlan, SyncStep, plan as plan_submodule_sync, run as run_submodule_sync,
+};
 pub use versions::{FileContent, commit_versions, versions};
 pub use watch::{Changed, News, Watch};
 pub use workspace::{Drift, RepoKind, RepoNode, RepoState, Workspace, repository_root};
