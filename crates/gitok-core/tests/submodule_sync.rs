@@ -141,7 +141,7 @@ fn a_step_stops_when_its_target_has_changed() {
 
 #[test]
 fn the_plan_refuses_a_submodule_that_is_behind_its_parent() {
-    let (remotes, app, sub) = nested();
+    let (_remotes, app, sub) = nested();
     // Induk mencatat commit yang tidak dimiliki submodule lokal.
     save(&sub, "b.txt", "new\n");
     git(&app, &["add", "libs"]);
@@ -157,7 +157,7 @@ fn the_plan_refuses_a_submodule_that_is_behind_its_parent() {
 
 #[test]
 fn the_plan_refuses_a_detached_head_with_commits_to_push() {
-    let (remotes, app, sub) = nested();
+    let (_remotes, app, sub) = nested();
     save(&sub, "b.txt", "new\n");
     // Submodule terlepas sesudah commit-nya dibuat.
     git(&sub, &["checkout", "-q", "--detach"]);
