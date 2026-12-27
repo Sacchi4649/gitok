@@ -8,7 +8,9 @@ judulnya menjadi nomor versi dan tanggal, lalu buat bagian kosong yang baru.
 
 ## Belum dirilis
 
-Ini akan menjadi rilis pertama, v0.1.0.
+## [0.0.1] - 2026-12-27
+
+Rilis pertama.
 
 ### Ditambahkan
 
