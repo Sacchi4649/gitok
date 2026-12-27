@@ -36,7 +36,7 @@ Versi di bawah merupakan target awal. Centang pekerjaan di bagian masing-masing 
 | v0.9.0 | FEAT-17 | Agent Worktrees |
 | v1.0.0 | Rilis stabil | Performa, keandalan, signing, dan distribusi |
 
-Mulai `UX-01` hingga `UX-04` pada komponen yang sudah ada di v0.2.0. Terapkan `UX-05` hingga `UX-17` saat fitur terkait tersedia. `FEAT-19` hingga `FEAT-35` adalah kandidat tanpa target versi. Prioritaskan `FEAT-19` dan `FEAT-20` saat mengevaluasi perluasan roadmap.
+Mulai `UX-01` hingga `UX-04` pada komponen yang sudah ada di v0.2.0. Terapkan `UX-05` hingga `UX-18` saat fitur terkait tersedia. `FEAT-19` hingga `FEAT-35` adalah kandidat tanpa target versi. Prioritaskan `FEAT-19` dan `FEAT-20` saat mengevaluasi perluasan roadmap.
 
 ## Persiapan repo
 
@@ -327,6 +327,7 @@ Contohnya, untuk `https://github.com/srctool/gitok.git` dan folder induk `~/Deve
 - [ ] `UX-15` **Back dan Forward**: Telusuri kembali repo, commit, dan diff yang pernah dibuka tanpa mengubah branch atau working tree.
 - [ ] `UX-16` **Focus Mode**: Perluas diff dengan menyembunyikan panel lain. Pulihkan tata letak dan posisi baca saat keluar.
 - [ ] `UX-17` **Pembaca layar**: Uji nama kontrol, urutan fokus, status pilihan, progres, dan pesan gagal dengan VoiceOver, Narrator, dan Orca.
+- [ ] `UX-18` **Alur stage, commit, dan push yang ringkas**: Kurangi perpindahan tab dan jarak tombol untuk pekerjaan yang paling sering berurutan. Arahkan pengguna dari baris perubahan ke stage, lalu ke Commit dan Push, tanpa harus mencari tombolnya di sisi lain jendela. Ukur langkah klik dan jarak pointer pada alur pilih repo → buka diff → stage → commit → push, di jendela terlebar maupun tersempit.
 
 ## Kandidat fitur tambahan
 
@@ -402,6 +403,7 @@ Untuk pemulihan, pelajari [reflog di Tower](https://www.git-tower.com/help/guide
 - [ ] `ENG-10` **Lisensi**: Inventarisasi lisensi dependensi, ikon, font, dan aset yang ikut dikirim. Periksa setiap paket distribusi beserta pemberitahuan lisensinya.
 - [ ] `ENG-11` **Update dan rollback**: Verifikasi paket sesuai kanal, OS, dan arsitektur. Uji unduhan terputus, instalasi gagal, dan kembali ke versi sebelumnya tanpa kehilangan konfigurasi.
 - [ ] `ENG-12` **Privasi AI**: Sebelum merilis mode AI, jelaskan data yang diteruskan ke agent dan cakupannya. Sediakan pengecualian file sensitif, hindari menyimpan diff di log, dan verifikasi bahwa pembuatan pesan lokal tidak memanggil agent atau jaringan.
+- [ ] `ENG-13` **Update di dalam aplikasi**: Tombol Update pada penanda versi baru mengunduh paket yang sesuai kanal, OS, dan arsitektur, memverifikasinya, lalu mengganti aplikasi dan menjalankan ulang tanpa langkah manual. Bila unduhan atau pemasangan gagal, versi lama tetap terpakai dan pengguna diberi tahu alasannya. Periksa juga bahwa versi yang sama tidak pernah ditawarkan sebagai update.
 
 ### Target performa
 

@@ -14,6 +14,35 @@ Yang sudah bisa dilakukan:
 - menelusuri riwayat commit, mengganti atau membuat branch;
 - memakai worktree dan stash.
 
+## Tampilan
+
+![Gitok menampilkan perubahan repo app beserta submodule packages/ui](docs/images/changes.png)
+
+Perubahan repo induk dan submodule terlihat di satu sidebar. File yang sudah
+di-stage dipisahkan dari yang belum, dan tombol Commit serta Auto Commit berada
+di bawah daftar file.
+
+### Diff
+
+![Diff README.md dengan tombol Discard this part dan Stage this part](docs/images/diff.png)
+
+Diff tampil berdampingan dengan penanda tambah dan hapus. Bagian yang dipilih
+bisa di-stage atau dibuang tanpa menyentuh perubahan lain di file yang sama.
+
+### Riwayat
+
+![Tab History berisi daftar commit repo app](docs/images/history.png)
+
+Tab History menampilkan commit per tanggal, lengkap dengan branch yang
+menunjuk ke commit tersebut dan jumlah commit di footer.
+
+### Pengaturan
+
+![Panel Settings dengan bagian General, Git, Appearance, dan Open repositories in](docs/images/settings.png)
+
+Pengaturan mencakup autofetch, program Git, strategi pull, tema, ukuran font,
+dan aplikasi terminal atau editor yang dibuka dari Gitok.
+
 Bawaannya, Auto Commit tidak memakai AI dan tidak mengirim apa pun. Bila Anda memilih
 agent di **Settings**, nama dan diff file yang dijelaskan dikirim ke agent itu.
 
