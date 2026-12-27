@@ -12,8 +12,8 @@ use super::{
     Gitok,
     chooser::project_name,
     fetching::make_way,
-    notice::{self, Done, Notice, Place, PushFailure},
-    queue::{Action, Ending, Finished, Job, Kind, LaneKey, Outcome},
+    notice::{self, Batch, BatchFailure, Done, Notice, Place},
+    queue::{Action, Ending, Finished, Job, Kind, LaneKey, Outcome, Turn},
     repositories::short_path,
     rules,
 };
@@ -173,7 +173,7 @@ impl Gitok {
             self.settle(repo, &job.action, window, cx);
         }
         self.celebrate(job, &result, &finished, cx);
-        if self.keep_push_failure(job, &result, &finished) {
+        if self.keep_batch_failure(job, &result, &finished) {
             self.quit_when_done(true, window, cx);
             cx.notify();
             return;
@@ -206,6 +206,8 @@ impl Gitok {
                 finished.dropped.join(", "),
             ),
             ("Not pushed yet", self.repo_names(&finished.not_pushed)),
+            ("Not fetched yet", self.repo_names(&finished.not_fetched)),
+            ("Not filled yet", self.repo_names(&finished.not_composed)),
         ];
         let left = left.iter().filter(|(_, names)| !names.is_empty());
         let left = left.map(|(label, names)| format!("{label}: {names}"));
@@ -224,8 +226,9 @@ impl Gitok {
         cx.notify();
     }
 
-    /// Ganti keterangan proses `job` dengan hasilnya, bila berhasil. Push All
-    /// baru disebut berhasil setelah yang terakhir.
+    /// Ganti keterangan proses `job` dengan hasilnya, bila berhasil. Push All,
+    /// Fetch All, dan Auto Commit all baru disebut berhasil setelah yang
+    /// terakhir.
     fn celebrate(
         &mut self,
         job: &Job,
@@ -233,12 +236,58 @@ impl Gitok {
         finished: &Finished,
         cx: &mut Context<Self>,
     ) {
+        if job.is_batch && job.action.kind() == Kind::Compose {
+            // Gagal di satu repo tidak menghentikan repo lain, jadi hasilnya
+            // dirangkum di akhir. Kotak pesannya sendiri diisi `fill`.
+            let worked = matches!(result, Ok(Outcome::Composed(_)));
+            if !worked {
+                let reason = match result {
+                    Err(error) => error.to_string(),
+                    Ok(_) => "No message".to_owned(),
+                };
+                let reason = reason.lines().next().unwrap_or_default().to_owned();
+                self.compose_failures.push((job.repo.clone(), reason));
+            }
+            if finished.turn.is_some_and(Turn::is_last) {
+                let total = finished.turn.map_or(1, |turn| turn.total);
+                let filled = total - self.compose_failures.len();
+                let mut text = match (filled, total) {
+                    (1, 1) => "The message is ready for 1 repository".to_owned(),
+                    (filled, total) => {
+                        format!("The messages are ready for {filled} of {total} repositories")
+                    }
+                };
+                if !self.compose_failures.is_empty() {
+                    let failed = self
+                        .compose_failures
+                        .iter()
+                        .map(|(repo, _)| self.repo_name(repo))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    text.push_str(&format!(".\nWithout a message: {failed}"));
+                }
+                self.compose_failures.clear();
+                self.done = Some(match self.is_open_now(&job.project) {
+                    true => Done::new(Place::ComposeAll, text, cx),
+                    false => Done::new(
+                        Place::Footer,
+                        format!("{}: {text}", short_path(&job.project)),
+                        cx,
+                    ),
+                });
+            }
+            return;
+        }
         let Some(text) = result.as_ref().ok().and_then(|ok| job.success(ok)) else {
             return;
         };
-        let failure = self.push_failure.as_ref();
-        if job.action.kind() == Kind::Push && failure.is_some_and(|one| one.repo == job.repo) {
-            self.push_failure = None;
+        if matches!(job.action.kind(), Kind::Push | Kind::Fetch)
+            && self
+                .batch_failure
+                .as_ref()
+                .is_some_and(|one| one.repo == job.repo)
+        {
+            self.batch_failure = None;
         }
         self.done = Some(match finished.turn {
             None => {
@@ -246,12 +295,19 @@ impl Gitok {
                 Done::new(Place::Footer, text, cx)
             }
             Some(turn) if turn.is_last() => {
-                let text = match turn.total {
-                    1 => "Pushed 1 repo".to_owned(),
-                    total => format!("Pushed {total} repos"),
+                // Teks sukses yang singkat tidak perlu diulang per repo.
+                let text = match (job.action.kind(), turn.total) {
+                    (Kind::Fetch, 1) => "Fetched 1 repo".to_owned(),
+                    (Kind::Fetch, total) => format!("Fetched {total} repos"),
+                    (_, 1) => "Pushed 1 repo".to_owned(),
+                    (_, total) => format!("Pushed {total} repos"),
                 };
                 if self.is_open_now(&job.project) {
-                    Done::new(Place::PushAll, text, cx)
+                    let place = match job.action.kind() {
+                        Kind::Fetch => Place::FetchAll,
+                        _ => Place::PushAll,
+                    };
+                    Done::new(place, text, cx)
                 } else {
                     Done::new(
                         Place::Footer,
@@ -264,9 +320,9 @@ impl Gitok {
         });
     }
 
-    /// Simpan kegagalan Push All sampai pengguna menanganinya. `false` bila
-    /// bukan itu yang terjadi.
-    fn keep_push_failure(
+    /// Simpan kegagalan Push All atau Fetch All sampai pengguna menanganinya.
+    /// `false` bila bukan itu yang terjadi.
+    fn keep_batch_failure(
         &mut self,
         job: &Job,
         result: &Result<Outcome, GitError>,
@@ -275,10 +331,27 @@ impl Gitok {
         let (Some(turn), Err(error)) = (finished.turn, result) else {
             return false;
         };
+        if !job.is_batch || !matches!(job.action.kind(), Kind::Push | Kind::Fetch) {
+            return false;
+        }
         // Pengguna sendiri yang menghentikannya.
         if matches!(error, GitError::Cancelled(_)) {
             return false;
         }
+        let (batch, verb, label, left_over) = match job.action.kind() {
+            Kind::Fetch => (
+                Batch::Fetch,
+                "fetched",
+                "Not fetched yet",
+                &finished.not_fetched,
+            ),
+            _ => (
+                Batch::Push,
+                "pushed",
+                "Not pushed yet",
+                &finished.not_pushed,
+            ),
+        };
         let repo = &job.repo;
         // Pesan ini juga dibaca setelah berpindah. Nama proyek ditambahkan
         // oleh tampilan saat pengguna berada di proyek lain.
@@ -287,21 +360,21 @@ impl Gitok {
             _ => project_name(path),
         };
         let name = name_in_project(repo);
-        let mut text = format!("{name} could not be pushed ({turn}).");
+        let mut text = format!("{name} could not be {verb} ({turn}).");
         // Sebelum pesan git, yang bisa panjang.
-        if !finished.not_pushed.is_empty() {
-            let left = finished
-                .not_pushed
+        if !left_over.is_empty() {
+            let left = left_over
                 .iter()
                 .map(|path| name_in_project(path))
                 .collect::<Vec<_>>()
                 .join(", ");
-            text.push_str(&format!(" Not pushed yet: {left}"));
+            text.push_str(&format!(" {label}: {left}"));
         }
-        self.push_failure = Some(PushFailure {
+        self.batch_failure = Some(BatchFailure {
             project: job.project.clone(),
             repo: repo.to_owned(),
             text: format!("{text}\n{error}").into(),
+            batch,
         });
         true
     }
@@ -404,14 +477,20 @@ impl Gitok {
 
     /// Yang akan dikirim oleh Push All, sesuai urutannya.
     pub(super) fn push_all_targets(&self) -> Vec<(PathBuf, PushTarget)> {
-        // Push All masih terbatas pada satu proyek beserta submodule-nya.
-        if self.project.saved.is_some() {
-            return Vec::new();
-        }
         let targets = self.project.workspace().map(|all| all.push_targets());
         let targets = targets.unwrap_or_default().into_iter();
         targets
             .map(|(repo, target)| (repo.path.clone(), target))
+            .collect()
+    }
+
+    /// Yang akan diambil oleh Fetch All, sesuai urutannya.
+    pub(super) fn fetch_all_targets(&self) -> Vec<PathBuf> {
+        let all = self.project.workspace().map(|all| all.repos.iter());
+        all.into_iter()
+            .flatten()
+            .filter(|repo| repo.status().is_some_and(|status| status.branch.has_remote))
+            .map(|repo| repo.path.clone())
             .collect()
     }
 
@@ -424,6 +503,16 @@ impl Gitok {
             let reason = self.refusal_of(repo, &Action::Push(target.clone()))?;
             Some((repo.as_path(), reason))
         })
+    }
+
+    /// Repo pertama yang belum bisa diambil, dan alasannya.
+    pub(super) fn fetch_all_refusal<'a>(
+        &self,
+        repos: &'a [PathBuf],
+    ) -> Option<(&'a Path, &'static str)> {
+        repos
+            .iter()
+            .find_map(|repo| Some((repo.as_path(), self.refusal_of(repo, &Action::Fetch)?)))
     }
 
     pub(super) fn push_all(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,14 +531,86 @@ impl Gitok {
         }
         if let Some((repo, action)) = self.operations.push_all(targets) {
             self.clear_news();
-            if self
-                .push_failure
-                .as_ref()
-                .is_some_and(|failure| failure.project == project)
-            {
-                self.push_failure = None;
+            self.forget_batch_failure(project, Batch::Push);
+            let lane = self.operations.enqueue(Job::batch(project, repo, action));
+            self.work(lane, window, cx);
+        }
+    }
+
+    /// Ambil semua repo workspace satu per satu.
+    pub(super) fn fetch_all(
+        &mut self,
+        project: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Tombol bisa berasal dari gambar sebelum pengguna berpindah.
+        if !self.is_open_now(project) || self.operations.fetching_all().is_some() {
+            return;
+        }
+        let repos = self.fetch_all_targets();
+        if let Some((repo, reason)) = self.fetch_all_refusal(&repos) {
+            // Klik kedua sebelum tombolnya sempat dimatikan bukan kesalahan.
+            if !self.operations.is_outdated(repo, Kind::Fetch) {
+                self.report(repo, format!("{reason}."));
+                cx.notify();
             }
-            let lane = self.operations.enqueue(Job::new(project, repo, action));
+            return;
+        }
+        if let Some((repo, action)) = self.operations.start_fetch_all(repos) {
+            self.clear_news();
+            self.forget_batch_failure(project, Batch::Fetch);
+            let lane = self.operations.enqueue(Job::batch(project, repo, action));
+            self.work(lane, window, cx);
+        }
+    }
+
+    /// Buang keterangan kegagalannya bila aksi massalnya diulang.
+    fn forget_batch_failure(&mut self, project: &Path, batch: Batch) {
+        if self
+            .batch_failure
+            .as_ref()
+            .is_some_and(|failure| failure.project == project && failure.batch == batch)
+        {
+            self.batch_failure = None;
+        }
+    }
+
+    /// Susun pesan commit untuk repo-repo terpilih, satu per satu. Hanya kotak
+    /// pesannya yang diisi; commit tetap ditekan pengguna sendiri.
+    pub(super) fn compose_all(
+        &mut self,
+        project: &Path,
+        requests: Vec<(PathBuf, Action)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_open_now(project) || self.operations.composing_all().is_some() {
+            return;
+        }
+        // Keadaan bisa berubah sejak dialognya dibuka.
+        let mut refused = None;
+        let requests = requests
+            .into_iter()
+            .filter(|(repo, action)| match self.refusal_of(repo, action) {
+                None => true,
+                Some(reason) => {
+                    refused.get_or_insert((repo.clone(), reason));
+                    false
+                }
+            })
+            .collect::<Vec<_>>();
+        if requests.is_empty() {
+            if let Some((repo, reason)) = refused {
+                self.report(&repo, format!("{reason}."));
+                cx.notify();
+            }
+            return;
+        }
+        if let Some((repo, action)) = self.operations.start_compose_all(requests) {
+            self.clear_news();
+            self.compose_failures.clear();
+            let lane = self.operations.enqueue(Job::batch(project, repo, action));
             self.work(lane, window, cx);
         }
     }

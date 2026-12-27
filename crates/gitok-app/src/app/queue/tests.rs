@@ -9,6 +9,10 @@ impl Operations {
     fn add(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
         self.enqueue(Job::new(Path::new("project"), repo, action))
     }
+
+    fn add_batch(&mut self, repo: PathBuf, action: Action) -> Option<LaneKey> {
+        self.enqueue(Job::batch(Path::new("project"), repo, action))
+    }
 }
 
 fn target(branch: &str) -> PushTarget {
@@ -396,6 +400,116 @@ fn push_all_can_be_stopped() {
     let (repo, action) = all.push_all(targets.to_vec()).unwrap();
     let lane = all.add(repo, action).unwrap();
     assert!(all.finish(&lane, Ending::Done).then.is_some());
+}
+
+#[test]
+fn fetch_all_goes_one_by_one_and_stops_at_a_failure() {
+    let mut all = Operations::default();
+    let repos = ["core", "libs", "app"].map(PathBuf::from);
+    let (repo, action) = all.start_fetch_all(repos.to_vec()).unwrap();
+    assert_eq!(repo, Path::new("core"));
+    assert!(matches!(action, Action::Fetch));
+    let first = all.add_batch(repo, action).unwrap();
+    let turn = |all: &Operations| {
+        let (repo, turn) = all.fetching_all()?;
+        Some(format!("{} {turn}", repo.display()))
+    };
+    assert_eq!(turn(&all).unwrap(), "core 1 of 3");
+    assert!(all.start_fetch_all(vec!["other".into()]).is_none());
+    assert_eq!(all.waiting(), 2);
+    // Yang menunggu giliran tidak boleh didahului.
+    assert_eq!(all.refusal("app".as_ref(), Kind::Pull), Some(IN_FETCH_ALL));
+    assert_eq!(
+        all.refusal("app".as_ref(), Kind::Rewrite),
+        Some(IN_FETCH_ALL)
+    );
+    assert_eq!(all.refusal("app".as_ref(), Kind::Edit), None);
+
+    let finished = all.finish(&first, Ending::Done);
+    assert!(!finished.turn.unwrap().is_last());
+    let then = finished.then.unwrap();
+    assert_eq!(then.repo, Path::new("libs"));
+    assert!(then.is_batch);
+    let second = all.enqueue(then).unwrap();
+    assert_eq!(turn(&all).unwrap(), "libs 2 of 3");
+    let finished = all.finish(&second, Ending::Stopped);
+    assert_eq!(finished.turn.unwrap().to_string(), "2 of 3");
+    assert!(finished.then.is_none());
+    assert_eq!(finished.not_fetched, [Path::new("app")]);
+    assert!(all.is_idle() && all.fetching_all().is_none());
+    assert_eq!(all.refusal("app".as_ref(), Kind::Pull), None);
+}
+
+#[test]
+fn fetch_all_can_be_stopped() {
+    let mut all = Operations::default();
+    let repos = ["libs", "app"].map(PathBuf::from);
+    let (repo, action) = all.start_fetch_all(repos.to_vec()).unwrap();
+    let lane = all.add(repo, action).unwrap();
+    assert!(!all.is_stopping_fetch());
+    all.stop_fetch_all();
+    assert!(all.is_stopping_fetch());
+    assert!(all.next(&lane).unwrap().cancel.is_requested());
+    // Permintaannya terlambat: yang ini terambil, tetapi sisanya tidak.
+    let finished = all.finish(&lane, Ending::Done);
+    assert!(finished.then.is_none());
+    assert_eq!(finished.not_fetched, [Path::new("app")]);
+    assert!(!all.is_stopping_fetch());
+}
+
+#[test]
+fn compose_all_continues_when_a_repository_has_no_message() {
+    let mut all = Operations::default();
+    let requests = ["core", "libs", "app"].map(|repo| (repo.into(), auto_commit(None)));
+    let (repo, action) = all.start_compose_all(requests.to_vec()).unwrap();
+    assert_eq!(repo, Path::new("core"));
+    let first = all.add_batch(repo, action).unwrap();
+    let turn = |all: &Operations| {
+        let (repo, turn) = all.composing_all()?;
+        Some(format!("{} {turn}", repo.display()))
+    };
+    assert_eq!(turn(&all).unwrap(), "core 1 of 3");
+    assert!(all.start_compose_all(requests.to_vec()).is_none());
+    assert_eq!(all.waiting(), 2);
+    // Yang sedang disusun tidak menerima permintaan kedua di repo yang sama.
+    assert!(all.refusal("core".as_ref(), Kind::Compose).is_some());
+    // Repo ini tetap bisa di-stage selagi agent menulis.
+    let editing = begin(&mut all, "core", stage());
+    all.finish(&editing, Ending::Done);
+
+    let finished = all.finish(&first, Ending::Done);
+    assert!(!finished.turn.unwrap().is_last());
+    let then = finished.then.unwrap();
+    assert_eq!(then.repo, Path::new("libs"));
+    assert!(then.is_batch);
+    let second = all.enqueue(then).unwrap();
+    // Gagal di satu repo tidak menghentikan yang lain.
+    let finished = all.finish(&second, Ending::Stopped);
+    assert_eq!(finished.turn.unwrap().to_string(), "2 of 3");
+    assert!(finished.not_composed.is_empty());
+    let third = all.enqueue(finished.then.unwrap()).unwrap();
+    assert_eq!(turn(&all).unwrap(), "app 3 of 3");
+    let finished = all.finish(&third, Ending::Done);
+    assert!(finished.turn.unwrap().is_last());
+    assert!(finished.then.is_none());
+    assert!(all.composing_all().is_none(), "compose deque not empty");
+    assert!(all.is_idle(), "lanes: {}", all.lanes.len());
+}
+
+#[test]
+fn compose_all_can_be_stopped() {
+    let mut all = Operations::default();
+    let requests = ["libs", "app"].map(|repo| (repo.into(), auto_commit(None)));
+    let (repo, action) = all.start_compose_all(requests.to_vec()).unwrap();
+    let lane = all.add_batch(repo, action).unwrap();
+    assert!(!all.is_stopping_compose());
+    all.stop_compose_all();
+    assert!(all.is_stopping_compose());
+    assert!(all.next(&lane).unwrap().cancel.is_requested());
+    let finished = all.finish(&lane, Ending::Done);
+    assert!(finished.then.is_none());
+    assert_eq!(finished.not_composed, [Path::new("app")]);
+    assert!(!all.is_stopping_compose());
 }
 
 #[test]

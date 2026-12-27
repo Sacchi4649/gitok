@@ -46,6 +46,10 @@ Ini akan menjadi rilis pertama, v0.1.0.
 - Keterangan tahap yang sedang berjalan, lalu hasilnya di tempat yang sama:
   misalnya hash commit yang baru dibuat. Push all menyebut urutannya, dan
   kegagalannya tetap terlihat sampai Anda menanganinya.
+- Fetch all, Push all, dan Auto Commit all untuk semua repo di workspace, lewat
+  tombol ikon di sidebar. Auto Commit all menampilkan repo mana saja yang siap,
+  membiarkan pilihannya diubah, dan mengisi pesan yang dipilih saja. Repo yang
+  gagal atau belum terisi disebut namanya.
 - Perubahan dari editor atau terminal muncul sendiri, tanpa memindahkan file yang
   dibuka, posisi baca, atau pesan yang sedang ditulis.
 - Auto Fetch, bila dinyalakan di Settings, memeriksa commit baru setiap 5, 15, atau

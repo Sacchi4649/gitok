@@ -21,6 +21,7 @@ use gpui_kit::{
 use super::{
     Gitok,
     navigation::Page,
+    notice,
     queue::{Action, Kind},
     revision::Edit,
 };
@@ -46,6 +47,8 @@ enum Choice {
     Review(Edit),
     File(PathBuf, Option<Area>),
     Commit(Box<Commit>),
+    /// Aksi massal untuk seluruh workspace.
+    Batch(notice::Batch),
 }
 
 struct Entry {
@@ -192,6 +195,35 @@ impl Gitok {
         if self.project.folder().is_some() {
             entries.push(Entry::new("Refresh", Choice::Refresh).key(shortcuts::REFRESH));
         }
+        if let Some(all) = self.project.workspace()
+            && all.repos.len() > 1
+        {
+            let push = self.push_all_targets();
+            let blocked = self.push_all_refusal(&push);
+            entries.push(
+                Entry::new("Push all", Choice::Batch(notice::Batch::Push))
+                    .detail(format!("{} repositories", push.len()))
+                    .blocked(blocked.map(|(_, reason)| reason)),
+            );
+            let fetch = self.fetch_all_targets();
+            let blocked = self.fetch_all_refusal(&fetch);
+            entries.push(
+                Entry::new("Fetch all", Choice::Batch(notice::Batch::Fetch))
+                    .detail(format!("{} repositories", fetch.len()))
+                    .blocked(blocked.map(|(_, reason)| reason)),
+            );
+            let ready = all
+                .repos
+                .iter()
+                .filter(|repo| repo.status().is_some())
+                .count();
+            if ready > 0 {
+                entries.push(
+                    Entry::new("Auto Commit all", Choice::Batch(notice::Batch::Compose))
+                        .detail(format!("{ready} repositories")),
+                );
+            }
+        }
         let Some(repo) = selected else { return entries };
         let git = |name: &str, action: Action| {
             let reason = self.refusal_of(&repo.path, &action);
@@ -298,6 +330,21 @@ impl Palette {
                 Choice::Commit(commit) => {
                     app.show_page(Page::History, owner);
                     app.open_details(*commit, None, owner);
+                }
+                Choice::Batch(notice::Batch::Push) => {
+                    if let Some(root) = app.project.root() {
+                        let root = root.to_owned();
+                        app.push_all(&root, window, owner);
+                    }
+                }
+                Choice::Batch(notice::Batch::Fetch) => {
+                    if let Some(root) = app.project.root() {
+                        let root = root.to_owned();
+                        app.fetch_all(&root, window, owner);
+                    }
+                }
+                Choice::Batch(notice::Batch::Compose) => {
+                    app.edit_compose_all(window, owner);
                 }
                 Choice::Find(_) => unreachable!(),
             }

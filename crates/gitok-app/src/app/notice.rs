@@ -42,14 +42,23 @@ impl From<String> for Notice {
     }
 }
 
-/// Push All yang berhenti karena sebuah repo gagal dikirim. Berbeda dari
-/// [`Notice`], ini tetap tampil di semua halaman sampai pengguna menutupnya,
-/// mengulangi Push All, atau berhasil mengirim repo itu.
+/// Push All atau Fetch All yang berhenti karena sebuah repo gagal. Berbeda
+/// dari [`Notice`], ini tetap tampil di semua halaman sampai pengguna
+/// menutupnya, mengulangi aksi massalnya, atau berhasil mengerjakan repo itu.
 #[derive(Clone, Debug)]
-pub(super) struct PushFailure {
+pub(super) struct BatchFailure {
     pub(super) project: PathBuf,
     pub(super) repo: PathBuf,
     pub(super) text: SharedString,
+    pub(super) batch: Batch,
+}
+
+/// Aksi massal yang berhenti karena kegagalan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Batch {
+    Push,
+    Fetch,
+    Compose,
 }
 
 /// Tempat keterangan proses yang digantikan oleh hasilnya.
@@ -59,6 +68,10 @@ pub(super) enum Place {
     Footer,
     /// Tombol Push All di sidebar.
     PushAll,
+    /// Tombol Fetch All di sidebar.
+    FetchAll,
+    /// Tombol Auto Commit all di sidebar.
+    ComposeAll,
 }
 
 /// Kabar singkat. Menggantinya juga membatalkan pengatur waktu yang lama.
@@ -98,8 +111,8 @@ impl Gitok {
     }
 
     pub(super) fn render_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let failure = self.push_failure.as_ref();
-        let failure = failure.map(|failure| self.render_push_failure(failure, cx));
+        let failure = self.batch_failure.as_ref();
+        let failure = failure.map(|failure| self.render_batch_failure(failure, cx));
         failure.into_iter().chain(self.render_notice(cx)).collect()
     }
 
@@ -112,7 +125,7 @@ impl Gitok {
         Some(problem("error", text, choices, cx))
     }
 
-    fn render_push_failure(&self, failure: &PushFailure, cx: &mut Context<Self>) -> AnyElement {
+    fn render_batch_failure(&self, failure: &BatchFailure, cx: &mut Context<Self>) -> AnyElement {
         let repo = &failure.repo;
         let here = self.is_open_now(&failure.project);
         let show =
@@ -130,10 +143,27 @@ impl Gitok {
                     }),
                 )
             });
-        let again =
-            here.then(|| self.push_all_targets())
-                .filter(|targets| !targets.is_empty())
-                .map(|targets| {
+        let again = here.then(|| match failure.batch {
+            Batch::Fetch => {
+                let targets = self.fetch_all_targets();
+                (!targets.is_empty()).then(|| {
+                    let blocked = self.fetch_all_refusal(&targets);
+                    let again = button("fetch-again", "Fetch all again", blocked.is_none(), cx);
+                    let again = outlined(again, cx);
+                    let project = failure.project.clone();
+                    match blocked {
+                        None => again.on_click(cx.listener(move |this, _, window, cx| {
+                            this.fetch_all(&project, window, cx)
+                        })),
+                        Some((repo, reason)) => {
+                            hint(again, format!("{}: {reason}", self.repo_name(repo)))
+                        }
+                    }
+                })
+            }
+            Batch::Push => {
+                let targets = self.push_all_targets();
+                (!targets.is_empty()).then(|| {
                     let blocked = self.push_all_refusal(&targets);
                     let again = button("push-again", "Push all again", blocked.is_none(), cx);
                     let again = outlined(again, cx);
@@ -146,10 +176,24 @@ impl Gitok {
                             hint(again, format!("{}: {reason}", self.repo_name(repo)))
                         }
                     }
-                });
+                })
+            }
+            Batch::Compose => (self
+                .project
+                .workspace()
+                .is_some_and(|all| all.repos.len() > 1))
+            .then(|| {
+                outlined(button("compose-again", "Fill messages again", true, cx), cx).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.batch_failure = None;
+                        this.edit_compose_all(window, cx);
+                    }),
+                )
+            }),
+        });
         let close = icon_button("close-failure", IconName::X, "Close", cx).on_click(cx.listener(
             |this, _, _, cx| {
-                this.push_failure = None;
+                this.batch_failure = None;
                 cx.notify();
             },
         ));
@@ -157,10 +201,10 @@ impl Gitok {
             .flex_none()
             .gap(px(6.))
             .children(show)
-            .children(again)
+            .children(again.flatten())
             .child(close);
         problem(
-            "push-failure",
+            "batch-failure",
             if here {
                 failure.text.clone()
             } else {

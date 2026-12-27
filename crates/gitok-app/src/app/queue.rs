@@ -258,6 +258,7 @@ impl Kind {
 
 const IS_CLOSING: &str = "Gitok is about to quit";
 const IN_PUSH_ALL: &str = "Wait for Push all to finish";
+const IN_FETCH_ALL: &str = "Wait for Fetch all to finish";
 const OUTDATED: &str = "Reading what has changed";
 
 impl Action {
@@ -449,6 +450,8 @@ pub(super) struct Job {
     asked: Instant,
     /// Lanjutan dari pull yang diminta lewat Sync.
     is_sync: bool,
+    /// Bagian dari Push All, Fetch All, atau Auto Commit all.
+    pub(super) is_batch: bool,
     cancel: Cancel,
     started: OnceLock<Instant>,
 }
@@ -467,8 +470,17 @@ impl Job {
             action,
             asked: Instant::now(),
             is_sync: false,
+            is_batch: false,
             cancel: Cancel::default(),
             started: OnceLock::new(),
+        }
+    }
+
+    /// Bagian pertama dari Push All, Fetch All, atau Auto Commit all.
+    pub(super) fn batch(project: &Path, repo: PathBuf, action: Action) -> Self {
+        Self {
+            is_batch: true,
+            ..Self::new(project, repo, action)
         }
     }
 
@@ -477,6 +489,7 @@ impl Job {
     fn followed_by(&self, repo: PathBuf, action: Action) -> Self {
         Self {
             asked: self.asked,
+            is_batch: self.is_batch,
             ..Self::new(&self.project, repo, action)
         }
     }
@@ -633,10 +646,14 @@ pub(super) struct Finished {
     pub(super) then: Option<Job>,
     /// Tidak jadi dikerjakan, karena mengandalkan yang baru saja gagal.
     pub(super) dropped: Vec<&'static str>,
-    /// Urutannya, bila push ini bagian dari Push All.
+    /// Urutannya, bila ini bagian dari Push All, Fetch All, atau Auto Commit all.
     pub(super) turn: Option<Turn>,
     /// Sisa Push All yang tidak jadi dikirim.
     pub(super) not_pushed: Vec<PathBuf>,
+    /// Sisa Fetch All yang tidak jadi diambil.
+    pub(super) not_fetched: Vec<PathBuf>,
+    /// Sisa Auto Commit all yang tidak jadi diisi pesannya.
+    pub(super) not_composed: Vec<PathBuf>,
 }
 
 /// Semua tindakan yang belum selesai.
@@ -650,6 +667,18 @@ pub(super) struct Operations {
     push_all_total: usize,
     /// Jangan lanjutkan Push All setelah yang sedang dikirim ini.
     stops_push_all: bool,
+    /// Sisa Fetch All; yang terdepan sedang diambil.
+    fetch_all: VecDeque<PathBuf>,
+    /// Jumlahnya saat Fetch All dimulai.
+    fetch_all_total: usize,
+    /// Jangan lanjutkan Fetch All setelah yang sedang diambil ini.
+    stops_fetch_all: bool,
+    /// Sisa Auto Commit all beserta tindakannya; yang terdepan sedang disusun.
+    compose_all: VecDeque<(PathBuf, Action)>,
+    /// Jumlahnya saat Auto Commit all dimulai.
+    compose_all_total: usize,
+    /// Jangan lanjutkan Auto Commit all setelah yang sedang disusun ini.
+    stops_compose_all: bool,
     /// Repo yang commit-nya baru berubah, sedangkan isinya belum dibaca ulang.
     /// Yang terlihat pengguna masih keadaan sebelumnya.
     /// Beserta kapan tindakan terakhirnya selesai.
@@ -664,10 +693,13 @@ impl Operations {
         if self.is_closing {
             return Some(IS_CLOSING);
         }
-        if (new.uses_remote() || matches!(new, Kind::Rewrite | Kind::Create | Kind::Config))
-            && self.push_all.iter().any(|(waiting, _)| waiting == repo)
-        {
-            return Some(IN_PUSH_ALL);
+        if new.uses_remote() || matches!(new, Kind::Rewrite | Kind::Create | Kind::Config) {
+            if self.push_all.iter().any(|(waiting, _)| waiting == repo) {
+                return Some(IN_PUSH_ALL);
+            }
+            if self.fetch_all.iter().any(|waiting| waiting == repo) {
+                return Some(IN_FETCH_ALL);
+            }
         }
         if new == Kind::Initialize && self.kinds(None).any(|kind| kind == Kind::Initialize) {
             // Semuanya menulis ke konfigurasi induk yang sama.
@@ -798,10 +830,44 @@ impl Operations {
                 let next = self.next_push();
                 finished.then = next.map(|(repo, action)| job.followed_by(repo, action));
             }
+            (Action::Fetch, _) if self.fetch_all.front() == Some(&job.repo) => {
+                finished.turn = self.fetching_all().map(|(_, turn)| turn);
+                self.fetch_all.pop_front();
+                if has_stopped || self.stops_fetch_all {
+                    let rest = self.fetch_all.drain(..);
+                    finished.not_fetched = rest.collect();
+                }
+                let next = self.next_fetch();
+                finished.then = next.map(|(repo, action)| job.followed_by(repo, action));
+            }
+            (Action::Compose { .. }, _)
+                if job.is_batch
+                    && self
+                        .compose_all
+                        .front()
+                        .is_some_and(|front| front.0 == job.repo) =>
+            {
+                // Gagal di satu repo tidak menghentikan repo lain: pekerjaannya
+                // saling bebas.
+                finished.turn = self.composing_all().map(|(_, turn)| turn);
+                self.compose_all.pop_front();
+                if self.stops_compose_all {
+                    let rest = self.compose_all.drain(..);
+                    finished.not_composed = rest.map(|(repo, _)| repo).collect();
+                }
+                let next = self.next_compose();
+                finished.then = next.map(|(repo, action)| job.followed_by(repo, action));
+            }
             _ => {}
         }
         if self.push_all.is_empty() {
             self.stops_push_all = false;
+        }
+        if self.fetch_all.is_empty() {
+            self.stops_fetch_all = false;
+        }
+        if self.compose_all.is_empty() {
+            self.stops_compose_all = false;
         }
         finished
     }
@@ -847,6 +913,99 @@ impl Operations {
         if let Some((repo, _)) = self.push_all.front() {
             let lane = (repo.clone(), Lane::Remote);
             self.stops_push_all = true;
+            if let Some(job) = self.lanes.get(&lane).and_then(|queue| queue.front()) {
+                job.cancel.request();
+            }
+        }
+    }
+
+    /// Ambil semuanya sesuai urutannya. Mengembalikan yang pertama.
+    pub(super) fn start_fetch_all(&mut self, repos: Vec<PathBuf>) -> Option<(PathBuf, Action)> {
+        if !self.fetch_all.is_empty() {
+            return None;
+        }
+        self.fetch_all_total = repos.len();
+        self.fetch_all = repos.into();
+        self.next_fetch()
+    }
+
+    fn next_fetch(&self) -> Option<(PathBuf, Action)> {
+        let repo = self.fetch_all.front()?.clone();
+        Some((repo, Action::Fetch))
+    }
+
+    /// Repo yang sedang diambil oleh Fetch All, dan urutannya.
+    pub(super) fn fetching_all(&self) -> Option<(&Path, Turn)> {
+        let repo = self.fetch_all.front()?;
+        let total = self.fetch_all_total;
+        let number = total + 1 - self.fetch_all.len();
+        Some((repo, Turn { number, total }))
+    }
+
+    /// Yang menunggu giliran di belakangnya.
+    pub(super) fn waiting_to_fetch(&self) -> impl Iterator<Item = &Path> {
+        self.fetch_all.iter().skip(1).map(PathBuf::as_path)
+    }
+
+    /// Fetch All sudah diminta berhenti, tetapi yang berjalan belum selesai.
+    pub(super) fn is_stopping_fetch(&self) -> bool {
+        self.stops_fetch_all
+    }
+
+    /// Hentikan Fetch All, termasuk yang sedang diambil bila masih bisa.
+    pub(super) fn stop_fetch_all(&mut self) {
+        if let Some(repo) = self.fetch_all.front() {
+            let lane = (repo.clone(), Lane::Remote);
+            self.stops_fetch_all = true;
+            if let Some(job) = self.lanes.get(&lane).and_then(|queue| queue.front()) {
+                job.cancel.request();
+            }
+        }
+    }
+
+    /// Susun pesannya satu per satu. Mengembalikan yang pertama.
+    pub(super) fn start_compose_all(
+        &mut self,
+        requests: Vec<(PathBuf, Action)>,
+    ) -> Option<(PathBuf, Action)> {
+        if !self.compose_all.is_empty() {
+            return None;
+        }
+        self.compose_all_total = requests.len();
+        self.compose_all = requests.into();
+        self.next_compose()
+    }
+
+    fn next_compose(&self) -> Option<(PathBuf, Action)> {
+        self.compose_all.front().cloned()
+    }
+
+    /// Repo yang pesannya sedang disusun oleh Auto Commit all, dan urutannya.
+    pub(super) fn composing_all(&self) -> Option<(&Path, Turn)> {
+        let (repo, _) = self.compose_all.front()?;
+        let total = self.compose_all_total;
+        let number = total + 1 - self.compose_all.len();
+        Some((repo, Turn { number, total }))
+    }
+
+    /// Yang menunggu giliran di belakangnya.
+    pub(super) fn waiting_to_compose(&self) -> impl Iterator<Item = &Path> {
+        self.compose_all
+            .iter()
+            .skip(1)
+            .map(|(repo, _)| repo.as_path())
+    }
+
+    /// Auto Commit all sudah diminta berhenti, tetapi yang berjalan belum selesai.
+    pub(super) fn is_stopping_compose(&self) -> bool {
+        self.stops_compose_all
+    }
+
+    /// Hentikan Auto Commit all, termasuk yang sedang disusun bila masih bisa.
+    pub(super) fn stop_compose_all(&mut self) {
+        if let Some((repo, _)) = self.compose_all.front() {
+            let lane = (repo.clone(), Lane::Message);
+            self.stops_compose_all = true;
             if let Some(job) = self.lanes.get(&lane).and_then(|queue| queue.front()) {
                 job.cancel.request();
             }
@@ -906,7 +1065,14 @@ impl Operations {
     /// Jumlah yang sudah diterima tetapi belum mulai.
     pub(super) fn waiting(&self) -> usize {
         let queued = self.lanes.values().map(|queue| queue.len() - 1);
-        queued.sum::<usize>() + self.push_all.len().saturating_sub(1)
+        // Yang berjalan tidak dihitung: masing-masing ada di depan deque.
+        let batches = [
+            self.push_all.len(),
+            self.fetch_all.len(),
+            self.compose_all.len(),
+        ]
+        .map(|len| len.saturating_sub(1));
+        queued.sum::<usize>() + batches.iter().sum::<usize>()
     }
 
     /// Selesaikan yang sudah diterima, dan tolak yang baru.

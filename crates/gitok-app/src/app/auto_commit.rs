@@ -62,7 +62,7 @@ fn ask(agent: Agent, changes: &str, cancel: &Cancel) -> Result<String, AgentErro
 }
 
 /// Yang disebut di pesannya, atau alasan belum bisa.
-fn coverage(status: &RepoStatus) -> &'static str {
+pub(super) fn coverage(status: &RepoStatus) -> &'static str {
     match Scope::of(status) {
         Ok(Scope::Staged) => "Auto Commit describes only what is staged",
         Ok(Scope::Tracked) => "Auto Commit describes every change except new files",
@@ -99,6 +99,17 @@ impl Gitok {
         }
     }
 
+    /// Keterangan untuk baris pratinjau Auto Commit all.
+    pub(super) fn compose_detail(&self, repo: &Path) -> String {
+        let status = self
+            .project
+            .workspace()
+            .and_then(|all| all.find(repo))
+            .and_then(|repo| repo.status());
+        let coverage = status.map_or("This repository is not ready", coverage);
+        format!("{coverage}. {}", self.writer())
+    }
+
     /// Masukkan pesan dari `job` ke kotak pesan reponya, yang belum tentu
     /// sedang ditampilkan. Mengembalikan alasannya bila tidak jadi.
     pub(super) fn fill(
@@ -118,6 +129,11 @@ impl Gitok {
         let is_filled = self.drafts.fill(&job.repo, replaces, message, window, cx);
         if !is_filled {
             return Some(KEPT.to_owned());
+        }
+        // Hasil Auto Commit all dirangkum di slot sidebar-nya; kotak pesannya
+        // tetap diisi.
+        if job.is_batch {
+            return None;
         }
         let next = match scope {
             Scope::Staged => "Check it, then commit",

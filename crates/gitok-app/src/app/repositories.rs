@@ -21,7 +21,7 @@ use super::{
     Gitok,
     chooser::project_name,
     navigation::step,
-    notice::Place,
+    notice::{Batch, Place},
     queue::{Action, Job},
     updates,
 };
@@ -158,7 +158,7 @@ impl Gitok {
                     .child(scrollbar(&self.repositories_place.scroll)),
             )
             .children(self.render_other_jobs(cx))
-            .children(self.render_push_all(cx))
+            .children(self.render_batches(cx))
             .children(marker)
             .child(self.render_project(cx))
     }
@@ -250,95 +250,223 @@ impl Gitok {
         }
     }
 
-    /// Kirim semua repo sekaligus. Hanya muncul bila ada yang bisa dikirim dan
-    /// proyeknya punya submodule.
-    fn render_push_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Di mode terang, warna tombol sama dengan warna sidebar.
-        let outlined = |id, label: String, enabled| outlined(button(id, label, enabled, cx), cx);
-        let content = if let Some((repo, turn)) = self.operations.pushing_all() {
-            let is_stopping = self.operations.is_stopping();
+    /// Aksi massal di sidebar. Saat diam semuanya sebaris sebagai tombol
+    /// ringkas; yang sedang berjalan atau barunya selesai mendapat barisnya
+    /// sendiri, supaya tetap terlihat.
+    fn render_batches(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for lane in [Batch::Push, Batch::Fetch, Batch::Compose] {
+            rows.extend(self.render_batch(cx, lane));
+        }
+        rows.extend(self.render_batch_buttons(cx));
+        rows
+    }
+
+    /// Baris proses atau hasil untuk `lane`, bila ada.
+    fn render_batch(&self, cx: &mut Context<Self>, lane: Batch) -> Option<AnyElement> {
+        let (running, stopping, waiting, stop, done) = match lane {
+            Batch::Push => (
+                self.operations.pushing_all(),
+                self.operations.is_stopping(),
+                self.operations.waiting_to_push().collect::<Vec<_>>(),
+                Batch::Push,
+                Place::PushAll,
+            ),
+            Batch::Fetch => (
+                self.operations.fetching_all(),
+                self.operations.is_stopping_fetch(),
+                self.operations.waiting_to_fetch().collect::<Vec<_>>(),
+                Batch::Fetch,
+                Place::FetchAll,
+            ),
+            Batch::Compose => (
+                self.operations.composing_all(),
+                self.operations.is_stopping_compose(),
+                self.operations.waiting_to_compose().collect::<Vec<_>>(),
+                Batch::Compose,
+                Place::ComposeAll,
+            ),
+        };
+        let (verb, stop_id, stop_hint) = match lane {
+            Batch::Push => (
+                "Pushing",
+                "stop-push-all",
+                "Stop pushing. What has already been sent stays on the remote",
+            ),
+            Batch::Fetch => (
+                "Fetching",
+                "stop-fetch-all",
+                "Stop fetching. What has already been fetched stays local",
+            ),
+            Batch::Compose => (
+                "Filling the message of",
+                "stop-compose-all",
+                "Stop filling. Messages already filled stay",
+            ),
+        };
+        let content = if let Some((repo, turn)) = running {
             let name = self.repo_name(repo);
             let shown = if self.project.contains(repo) {
                 name.clone()
             } else {
                 project_name(repo)
             };
-            let next = self.operations.waiting_to_push();
-            let next = next.map(|repo| self.repo_name(repo)).collect::<Vec<_>>();
+            let next = waiting
+                .iter()
+                .map(|repo| self.repo_name(repo))
+                .collect::<Vec<_>>();
             let rest = if next.is_empty() {
                 "This is the last one".to_owned()
             } else {
                 format!("Next: {}", next.join(", then "))
             };
             let progress = div()
-                .id("pushing")
+                .id("batching")
                 .role(Role::Status)
-                .aria_label(format!("Pushing {name}, {turn}"))
+                .aria_label(format!("{verb} {name}, {turn}"))
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(theme::COMPACT)
                 .text_color(cx.theme().muted_foreground)
-                .child(if is_stopping {
+                .child(if stopping {
                     "Stopping...".to_owned()
                 } else {
                     format!("{turn}: {shown}")
                 });
+            let stopping_hint = match lane {
+                Batch::Push => format!("Pushing {name}. {rest}"),
+                Batch::Fetch => format!("Fetching {name}. {rest}"),
+                Batch::Compose => format!("Filling the message of {name}. {rest}"),
+            };
             h_flex()
                 .gap(px(6.))
-                .child(hint(progress, format!("Pushing {name}. {rest}")))
+                .child(hint(progress, stopping_hint))
                 .child(hint(
-                    outlined("stop-push-all", "Stop".into(), !is_stopping).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.operations.stop_push_all();
+                    outlined(button(stop_id, "Stop".to_owned(), !stopping, cx), cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            match stop {
+                                Batch::Push => this.operations.stop_push_all(),
+                                Batch::Fetch => this.operations.stop_fetch_all(),
+                                Batch::Compose => this.operations.stop_compose_all(),
+                            };
                             cx.notify();
-                        },
-                    )),
-                    "Stop pushing. What has already been sent stays on the remote",
+                        }),
+                    ),
+                    stop_hint,
                 ))
                 .into_any_element()
-        } else if let Some(done) = self.render_done(Place::PushAll, cx) {
-            div()
-                .text_size(theme::COMPACT)
-                .text_color(cx.theme().muted_foreground)
-                .child(done)
-                .into_any_element()
         } else {
-            let workspace = self.project.workspace()?;
-            let targets = self.push_all_targets();
-            if workspace.repos.len() < 2 || targets.is_empty() {
-                return None;
-            }
-            let blocked = self.push_all_refusal(&targets);
-            let label = format!("Push all ({})", targets.len());
-            let order = targets.iter().map(|(repo, _)| self.repo_name(repo));
-            let tip = match blocked {
-                Some((repo, reason)) => format!("{}: {reason}", self.repo_name(repo)),
-                None => format!(
-                    "Submodules first: {}",
-                    order.collect::<Vec<_>>().join(", then ")
-                ),
-            };
-            let project = workspace.root().path.clone();
-            let button =
-                outlined("push-all", label, blocked.is_none()).when(blocked.is_none(), |this| {
-                    this.on_click(
-                        cx.listener(move |this, _, window, cx| this.push_all(&project, window, cx)),
-                    )
-                });
-            hint(button, tip).into_any_element()
+            self.render_done(done, cx)?
         };
         Some(
             div()
                 .flex_none()
-                // Sama tinggi selama proses, setelah berhasil, dan saat berupa
-                // tombol, supaya daftar di atasnya tidak bergeser.
-                .h(px(41.))
+                // Sama tinggi untuk semua barisnya, supaya daftar repo di
+                // atasnya tidak bergeser saat isinya berganti.
+                .h(px(ROW))
                 .flex()
                 .flex_col()
                 .justify_center()
                 .px_2()
                 .child(content)
+                .into_any_element(),
+        )
+    }
+
+    /// Tombol ikon sebaris untuk tiap aksi massal yang tidak sedang
+    /// berjalan. Ikannya cuma ikon supaya muat di sidebar yang sempit;
+    /// jumlah dan urutannya ada di petunjuknya.
+    fn render_batch_buttons(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let workspace = self.project.workspace()?;
+        if workspace.repos.len() < 2 {
+            return None;
+        }
+        let project = workspace.root().path.clone();
+        let push_project = project.clone();
+        let mut buttons = Vec::new();
+        if self.operations.pushing_all().is_none() {
+            let targets = self.push_all_targets();
+            if !targets.is_empty() {
+                let blocked = self.push_all_refusal(&targets);
+                let order = targets.iter().map(|(repo, _)| self.repo_name(repo));
+                let tip = match blocked {
+                    Some((repo, reason)) => {
+                        format!("Push all. {}: {reason}", self.repo_name(repo))
+                    }
+                    None => format!(
+                        "Push all. {} repositories, submodules first: {}",
+                        targets.len(),
+                        order.collect::<Vec<_>>().join(", then ")
+                    ),
+                };
+                let button = icon_button("push-all", IconName::ArrowUp, tip, cx).when(
+                    blocked.is_none(),
+                    |this| {
+                        this.on_click(cx.listener(move |this, _, window, cx| {
+                            this.push_all(&push_project, window, cx)
+                        }))
+                    },
+                );
+                buttons.push(button.into_any_element());
+            }
+        }
+        if self.operations.fetching_all().is_none() {
+            let targets = self.fetch_all_targets();
+            if !targets.is_empty() {
+                let blocked = self.fetch_all_refusal(&targets);
+                let order = targets.iter().map(|repo| self.repo_name(repo));
+                let tip = match blocked {
+                    Some((repo, reason)) => {
+                        format!("Fetch all. {}: {reason}", self.repo_name(repo))
+                    }
+                    None => format!(
+                        "Fetch all. {} repositories, one by one: {}",
+                        targets.len(),
+                        order.collect::<Vec<_>>().join(", then ")
+                    ),
+                };
+                let button = icon_button("fetch-all", IconName::ArrowDown, tip, cx).when(
+                    blocked.is_none(),
+                    |this| {
+                        this.on_click(cx.listener(move |this, _, window, cx| {
+                            this.fetch_all(&project, window, cx)
+                        }))
+                    },
+                );
+                buttons.push(button.into_any_element());
+            }
+        }
+        // Setiap repo yang sudah terbaca bisa diberi pesan.
+        let ready = workspace
+            .repos
+            .iter()
+            .filter(|repo| repo.status().is_some())
+            .count();
+        if ready > 0 && self.operations.composing_all().is_none() {
+            let tip = "Auto Commit all. Fill the message of each repository. Nothing is committed until you choose Commit";
+            let button = icon_button("compose-all", IconName::Sparkles, tip, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.edit_compose_all(window, cx)));
+            buttons.push(button.into_any_element());
+        }
+        if buttons.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex_none()
+                .h(px(ROW))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .px_2()
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .min_w_0()
+                        .children(buttons)
+                        .into_any_element(),
+                )
                 .into_any_element(),
         )
     }

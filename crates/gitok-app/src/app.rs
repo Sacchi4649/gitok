@@ -6,6 +6,7 @@ mod branches;
 mod changes;
 mod chooser;
 mod closing;
+mod compose_all;
 mod dialog;
 mod diff;
 mod discard;
@@ -70,7 +71,7 @@ use crate::{
 use chooser::Chooser;
 use drafts::Drafts;
 use navigation::{Navigation, Page};
-use notice::{Done, Notice, PushFailure};
+use notice::{BatchFailure, Done, Notice};
 use outside::Outside;
 use preferences::Preferences;
 use project::Project;
@@ -99,7 +100,10 @@ pub(crate) struct Gitok {
     closing_dialog: Option<DialogId>,
     notice: Option<Notice>,
     done: Option<Done>,
-    push_failure: Option<PushFailure>,
+    batch_failure: Option<BatchFailure>,
+    /// Repo yang pesannya gagal disusun oleh Auto Commit all, sampai
+    /// ringkasannya tampil.
+    compose_failures: Vec<(std::path::PathBuf, String)>,
     settings: Settings,
     /// Halaman Settings; `None` bila tidak sedang terbuka.
     preferences: Option<Preferences>,
@@ -110,6 +114,7 @@ pub(crate) struct Gitok {
     rename: Option<gpui_kit::WeakEntity<branches::Rename>>,
     setup: Option<gpui_kit::WeakEntity<setup::Setup>>,
     workspace_editor: Option<gpui_kit::WeakEntity<workspaces::WorkspaceEditor>>,
+    compose_all_editor: Option<gpui_kit::WeakEntity<compose_all::ComposeAll>>,
     palette: Option<gpui_kit::WeakEntity<palette::Palette>>,
     /// Proyek dibaca ulang sendiri saat berubah dari luar.
     keeps_up: bool,
@@ -266,7 +271,8 @@ impl Gitok {
             closing_dialog: None,
             notice: None,
             done: None,
-            push_failure: None,
+            batch_failure: None,
+            compose_failures: Vec::new(),
             settings,
             preferences: None,
             chooser: Chooser::new(projects),
@@ -276,6 +282,7 @@ impl Gitok {
             rename: None,
             setup: None,
             workspace_editor: None,
+            compose_all_editor: None,
             keeps_up: true,
             update: None,
             repositories_place: ListPlace::default(),

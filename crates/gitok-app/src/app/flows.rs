@@ -14,7 +14,7 @@ use std::{
 
 use gitok_core::{Agent, Area, Change, RepoStatus, Workspace};
 use gpui_kit::{
-    AsyncWindowContext, Context, ExternalPaths, FileDropEvent, Focusable as _, KeyDownEvent,
+    App, AsyncWindowContext, Context, ExternalPaths, FileDropEvent, Focusable as _, KeyDownEvent,
     KeyUpEvent, Keystroke, MouseButton, MouseUpEvent, PlatformInput, ScrollStrategy, WeakEntity,
     Window,
     base::{ReduceMotionPreference, set_reduce_motion_preference},
@@ -30,7 +30,7 @@ use super::{
     history::HistoryRow,
     listing::Listing,
     navigation::Page,
-    notice::{self, Place},
+    notice::{self, Batch, Place},
     operations::typed,
     queue::Action,
     revision::Edit,
@@ -99,6 +99,8 @@ pub(crate) fn start(window: &mut Window, cx: &mut Context<Gitok>) {
         sync(&mut flow, &repos).await;
         sync_with_conflicts(&mut flow, &repos).await;
         push_all(&mut flow, &repos).await;
+        fetch_all(&mut flow, &repos).await;
+        auto_commit_all(&mut flow, &repos).await;
         discard(&mut flow, &repos).await;
         in_a_hurry(&mut flow, &repos).await;
         long_list(&mut flow, &repos.core_repo).await;
@@ -966,7 +968,7 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
     let retained = flow.with(|this, window, cx| {
         let targets = this.push_all_targets();
         this.push_all(&repos.root, window, cx);
-        this.push_failure
+        this.batch_failure
             .as_ref()
             .is_some_and(|failure| failure.project == repos.root && failure.repo == repos.auth)
             && this.operations.is_idle()
@@ -1024,6 +1026,197 @@ async fn push_all(flow: &mut Flow<'_>, repos: &Repos) {
             && done == Some((Place::PushAll, "Pushed 3 repos".into())),
         format_args!("order {order:?}, error {error:?}, done {done:?}"),
     );
+}
+
+/// Semua repo workspace diambil satu per satu. Yang remote-nya tidak bisa
+/// dijangkau menghentikan yang di belakangnya, dan ulangannya menyapu semuanya.
+async fn fetch_all(flow: &mut Flow<'_>, repos: &Repos) {
+    let (auth, core) = (&repos.auth, &repos.core_repo);
+    let remotes = ["auth.git", "core.git", "app.git"].map(|name| repos.beside(name));
+
+    // Orang lain mengirim commit baru ke auth dan core.
+    let friend = repos.beside("friend");
+    git(&friend, &["pull", "--quiet"]);
+    save(&friend, "their.txt", "from friend\n");
+    git(&friend, &["push", "--quiet"]);
+    let pal = repos.beside("core-friend");
+    let _ = fs::remove_dir_all(&pal);
+    let core_git = repos.beside("core.git");
+    git(
+        &repos.root,
+        &[
+            "clone",
+            "--quiet",
+            core_git.to_str().unwrap(),
+            pal.to_str().unwrap(),
+        ],
+    );
+    save(&pal, "their.txt", "from pal\n");
+    git(&pal, &["push", "--quiet"]);
+
+    flow.reload().await;
+    flow.with(|this, window, cx| this.fetch_all(&repos.root, window, cx));
+    flow.idle().await;
+    let (error, done) = (flow.error(), flow.done());
+    // Ref yang mengikuti remote hanya berubah setelah pengambilannya selesai.
+    let (tracked_auth, tracked_core) = (
+        git(auth, &["rev-parse", "origin/main"]),
+        git(core, &["rev-parse", "origin/main"]),
+    );
+    flow.check(
+        "Fetch all takes every remote, and counts its repositories",
+        error.is_empty()
+            && done == Some((Place::FetchAll, "Fetched 3 repos".into()))
+            && tracked_auth == head(&remotes[0])
+            && tracked_core == head(&remotes[1]),
+        format_args!("error {error:?}, done {done:?}"),
+    );
+
+    // Seperti saat jaringannya putus.
+    let (auth_remote, away) = (remotes[0].clone(), repos.beside("away.git"));
+    fs::rename(&auth_remote, &away).expect("test remote");
+    flow.with(|this, window, cx| this.fetch_all(&repos.root, window, cx));
+    flow.idle().await;
+    let (error, done) = (flow.error(), flow.done());
+    flow.with(|this, _, cx| this.open_settings(cx));
+    flow.draw();
+    flow.with(|this, _, cx| this.close_settings(cx));
+    let retained = flow.with(|this, _, _| {
+        this.batch_failure
+            .as_ref()
+            .map(|failure| (failure.batch, failure.repo.clone()))
+    });
+    fs::rename(&away, &auth_remote).expect("test remote");
+    flow.check(
+        "an unreachable remote stops the repositories after it",
+        error.contains("auth")
+            && error.contains("Not fetched yet")
+            && done.is_none()
+            && retained == Some((Batch::Fetch, auth.clone())),
+        format_args!("error {error:?}, done {done:?}, kept {retained:?}"),
+    );
+    // Tombolnya boleh ditekan lagi begitu remote-nya kembali.
+    flow.with(|this, window, cx| this.fetch_all(&repos.root, window, cx));
+    flow.idle().await;
+    let (error, done) = (flow.error(), flow.done());
+    flow.check(
+        "Fetch all again reaches every repository",
+        error.is_empty() && done == Some((Place::FetchAll, "Fetched 3 repos".into())),
+        format_args!("error {error:?}, done {done:?}"),
+    );
+    // Isi remote sudah masuk ke kedua repo, jadi kepala keduanya ikut maju
+    // supaya skenario berikutnya menjumpai keadaan yang bersih.
+    git(auth, &["merge", "--quiet", "--ff-only", "origin/main"]);
+    git(core, &["merge", "--quiet", "--ff-only", "origin/main"]);
+}
+
+/// Auto Commit all: pratinjau dan pilihan per repo, lalu kotak pesannya diisi
+/// satu per satu. Commit tetap milik pengguna.
+async fn auto_commit_all(flow: &mut Flow<'_>, repos: &Repos) {
+    let (auth, core, root) = (&repos.auth, &repos.core_repo, &repos.root);
+    // Isi berkas disimpan dulu, supaya bisa dikembalikan setelah percobaan
+    // supaya skenario berikutnya mulai dari kondisi yang bersih.
+    let keep = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+    let (was_auth, was_core, was_root) = (
+        keep(&auth.join("a.txt")),
+        keep(&core.join("a.txt")),
+        keep(&root.join("long.txt")),
+    );
+    fs::write(auth.join("a.txt"), "changed by Auto Commit all\n").expect("test file");
+    fs::write(core.join("a.txt"), "changed by Auto Commit all\n").expect("test file");
+    fs::write(root.join("long.txt"), "changed by Auto Commit all\n").expect("test file");
+    flow.with(|this, _, cx| {
+        this.open_settings(cx);
+        this.choose_agent(Some(Agent::Claude), cx);
+    });
+    flow.draw();
+    let saved = Settings::load(folders::settings()).0.agent();
+    flow.select(root);
+    flow.reload().await;
+    let ready = flow.with(|this, _, cx| {
+        let agent = this.settings.agent();
+        let all = this.project.workspace()?;
+        Some(
+            all.repos
+                .iter()
+                .filter(|repo| {
+                    this.new_auto_commit(&repo.path, agent, cx)
+                        .is_some_and(|action| this.refusal_of(&repo.path, &action).is_none())
+                })
+                .count(),
+        )
+    });
+    flow.with(|this, window, cx| this.edit_compose_all(window, cx));
+    let (rows, chosen) = flow.with(|this, _, cx| {
+        this.compose_all_editor
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map(|view| view.read(cx).preview())
+            .unwrap_or((0, 0))
+    });
+    flow.check(
+        "Auto Commit all previews every repository, choosing the ready ones",
+        saved == Some(Agent::Claude)
+            && rows == 3
+            && Some(chosen) == ready
+            && ready.is_some_and(|ready| ready >= 2),
+        format_args!("saved {saved:?}, rows {rows}, chosen {chosen}, ready {ready:?}"),
+    );
+    let (before_auth, before_root) = (flow.message(auth), flow.message(root));
+
+    // Satu repo tidak dipilih, dan satu lagi menolak. Baris dialognya
+    // mengikuti urutan workspace: repo utama, auth, core. Dialognya
+    // memperbarui Gitok saat disetujui, jadi tidak berjalan di dalam `with`.
+    let editor = flow.with(|this, _, _| {
+        this.compose_all_editor
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+    });
+    flow.with_window(|_, cx| {
+        if let Some(view) = &editor {
+            view.update(cx, |dialog, cx| dialog.toggle(1, cx));
+        }
+    });
+    // Jawaban pertama untuk repo utamanya, yang ditolak. Aturannya harus
+    // sempat ditelan sebelum diganti jawaban yang berhasil untuk repo
+    // berikutnya, sebab aturan itu dibaca sekali di awal tiap pemanggilan.
+    flow.agent_answers(Duration::from_millis(300), 1, "invalid key");
+    flow.with_window(|window, cx| {
+        if let Some(view) = &editor {
+            view.update(cx, |dialog, cx| dialog.submit(window, cx));
+        }
+    });
+    let started = Instant::now();
+    while !flow.agent_has_started() {
+        if started.elapsed() > PATIENCE {
+            check::fail("the agent never started");
+        }
+        flow.pause(PAUSE).await;
+    }
+    flow.agent_answers(Duration::ZERO, 0, "Message from the agent");
+    flow.idle().await;
+    let closed = flow.with_window(|window, cx| !window.has_active_dialog(cx));
+    let (after_auth, after_core, after_root) =
+        (flow.message(auth), flow.message(core), flow.message(root));
+    let (done, error) = (flow.done(), flow.error());
+    let name = flow.with(|this, _, _| this.repo_name(root));
+    let expected =
+        format!("The messages are ready for 1 of 2 repositories.\nWithout a message: {name}");
+    flow.check(
+        "Auto Commit all fills the chosen ones and reports the failure",
+        closed
+            && after_auth == before_auth
+            && after_core == "Message from the agent"
+            && after_root == before_root
+            && done == Some((Place::ComposeAll, expected))
+            && error.contains("invalid key"),
+        format_args!("closed {closed}, {after_auth:?} {after_core:?} {after_root:?}, done {done:?}, error {error:?}"),
+    );
+    // Kembalikan berkas percobaan supaya skenario berikutnya mulai bersih.
+    fs::write(auth.join("a.txt"), was_auth).expect("test file");
+    fs::write(core.join("a.txt"), was_core).expect("test file");
+    fs::write(root.join("long.txt"), was_root).expect("test file");
+    flow.with(|this, _, cx| this.choose_agent(None, cx));
 }
 
 /// Yang dikenal git kembali ke versi lamanya, dan yang belum pindah ke Trash.
@@ -2444,6 +2637,15 @@ impl Flow<'_> {
         }
     }
 
+    /// Untuk entitas lain di jendela ini, di luar pembaruan Gitok. Dialog
+    /// yang memperbarui Gitok lagi tidak boleh berjalan di dalam `with`.
+    fn with_window<T>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        match self.cx.update(f) {
+            Ok(value) => value,
+            Err(error) => check::fail(error),
+        }
+    }
+
     /// Gambar keadaan sekarang. Tanpa ini, keadaan yang hanya sebentar bisa
     /// luput digambar, dan galatnya baru terlihat oleh pengguna.
     fn draw(&mut self) {
@@ -2676,7 +2878,7 @@ impl Flow<'_> {
 
     fn error(&mut self) -> String {
         self.with(|this, _, _| {
-            let failure = this.push_failure.as_ref().map(|failure| &failure.text);
+            let failure = this.batch_failure.as_ref().map(|failure| &failure.text);
             let notice = this.notice.as_ref().map(|notice| &notice.text);
             let all = failure.into_iter().chain(notice);
             all.map(ToString::to_string).collect::<Vec<_>>().join("\n")
